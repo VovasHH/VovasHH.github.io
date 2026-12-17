@@ -8,7 +8,11 @@
       "type": "image",
       "src": "content/media/placeholder-astro-1.webp",
       "poster": "",
-      "tags": ["астрофото", "млечный путь", "ночь"],
+      "tags": [
+        "астрофото",
+        "млечный путь",
+        "ночь"
+      ],
       "date": "2026-12-08",
       "featured": true,
       "external": ""
@@ -21,7 +25,11 @@
       "type": "video",
       "src": "content/media/sample-video.mp4",
       "poster": "content/media/placeholder-video-1.webp",
-      "tags": ["эдит", "видео", "переходы"],
+      "tags": [
+        "эдит",
+        "видео",
+        "переходы"
+      ],
       "date": "2026-12-05",
       "featured": true,
       "external": ""
@@ -34,7 +42,11 @@
       "type": "image",
       "src": "content/media/placeholder-meme-1.webp",
       "poster": "",
-      "tags": ["мем", "тикток", "ютуб"],
+      "tags": [
+        "мем",
+        "тикток",
+        "ютуб"
+      ],
       "date": "2026-12-01",
       "featured": true,
       "external": ""
@@ -47,7 +59,11 @@
       "type": "image",
       "src": "content/media/placeholder-astro-2.webp",
       "poster": "",
-      "tags": ["астрофото", "туманность", "космос"],
+      "tags": [
+        "астрофото",
+        "туманность",
+        "космос"
+      ],
       "date": "2026-11-24",
       "featured": false,
       "external": ""
@@ -60,21 +76,12 @@
       "type": "video",
       "src": "content/media/sample-video.mp4",
       "poster": "content/media/placeholder-edits-2.webp",
-      "tags": ["эдит", "вертикальное видео", "тикток"],
+      "tags": [
+        "эдит",
+        "вертикальное видео",
+        "тикток"
+      ],
       "date": "2026-11-18",
-      "featured": false,
-      "external": ""
-    },
-    {
-      "id": "memes-2",
-      "title": "Мем: звук из тиктока",
-      "description": "Ещё одна заглушка для мема — чтобы было видно, как выглядит лента с несколькими постами.",
-      "category": "memes",
-      "type": "image",
-      "src": "content/media/placeholder-meme-2.webp",
-      "poster": "",
-      "tags": ["мем", "звук", "тикток"],
-      "date": "2026-11-10",
       "featured": false,
       "external": ""
     }
