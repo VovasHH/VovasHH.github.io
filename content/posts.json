@@ -14,23 +14,6 @@
       "external": "https://vt.tiktok.com/ZSGHas2UV/"
     },
     {
-      "id": "edits-1",
-      "title": "Эдит: неоновые волны",
-      "description": "Пример видео-поста. Нажми на карточку — откроется плеер. В админке можно загрузить свой ролик, он заменит этот пример (сейчас тут демо-видео).",
-      "category": "edits",
-      "type": "video",
-      "src": "content/media/sample-video.mp4",
-      "poster": "content/media/placeholder-video-1.webp",
-      "tags": [
-        "эдит",
-        "видео",
-        "переходы"
-      ],
-      "date": "2026-12-05",
-      "featured": true,
-      "external": ""
-    },
-    {
       "id": "astro-2",
       "title": "Туманность в бирюзе",
       "description": "Ещё один пример астрофото-поста: вертикальный кадр, который красиво ложится в ленту.",
