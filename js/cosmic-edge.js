@@ -53,10 +53,8 @@
   let reduceMotion = reduceQuery.matches;
 
   const MAX_DPR = 2;
-  // Доля скролла, за которую старый контент полностью гаснет.
-  const INTRO = 0.1;
-  // Портал начинает проявляться ещё во время затухания контента — без пустого
-  // кадра и без резкого появления после INTRO. p — прогресс портала 0..1:
+  // Старый экран (аватарка/текст) не гаснет: он стоит на месте, а портал
+  // накрывает его собой, как подвал накрывает лист. p — прогресс портала 0..1:
   // p = (q - PORTAL_START) / (1 - PORTAL_START); за первые PORTAL_FADE_IN доли
   // p его видимость плавно растёт 0..1 (fadeIn), а кромка уже входит в кадр.
   const PORTAL_START = 0.015;
@@ -885,7 +883,7 @@
     drawTs: 0,
     edgeT: 1e5,
     prev: turnEl.querySelector('.hero, .page-head'),
-    prevOp: '1.000'
+    prevPe: ''
   } : null;
 
   const sheets = sheetEls.map((el) => {
@@ -1431,15 +1429,15 @@
         drawTurn(turn, q, turn.time, ddt);
       }
 
-      // Содержимое старого экрана гаснет в начале скролла (q 0.004..INTRO),
-      // а снизу уже плавно проявляется портал (PORTAL_START..PORTAL_FADE_IN) —
-      // без пустого кадра и без резкого появления после исчезновения контента.
+      // Содержимое старого экрана не гаснет: аватарка и текст стоят на месте,
+      // а кромка портала проходит по ним снизу вверх и накрывает листом — тот
+      // же эффект, что у нижнего разлома, накрывающего лист подвалом. Клики по
+      // уже закрытому старому экрану выключаем на время прохода.
       if (turn.prev) {
-        const op = (1 - smoothstep(q, 0.004, INTRO)).toFixed(3);
-        if (turn.prevOp !== op) {
-          turn.prevOp = op;
-          turn.prev.style.opacity = op === '1.000' ? '' : op;
-          turn.prev.style.pointerEvents = Number(op) < 0.05 ? 'none' : '';
+        const pe = edgeVisible ? 'none' : '';
+        if (turn.prevPe !== pe) {
+          turn.prevPe = pe;
+          turn.prev.style.pointerEvents = pe;
         }
       }
 
