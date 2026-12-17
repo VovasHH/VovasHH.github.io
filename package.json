@@ -5,6 +5,7 @@
   "description": "Личный сайт-портфолио: эдиты, мемы, астрофото и браузерные эксперименты",
   "scripts": {
     "dev": "node server.mjs",
+    "dev:lan": "node server.mjs --lan",
     "start": "node server.mjs"
   }
 }

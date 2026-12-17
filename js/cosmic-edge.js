@@ -53,6 +53,34 @@
   let reduceMotion = reduceQuery.matches;
 
   const MAX_DPR = 2;
+  // На телефонах ограничиваем плотность канвасов: полноэкранный шейдер
+  // разрыва считается на каждый пиксель, и DPR 2 на мобильном GPU заметно
+  // тормозит прокрутку. 1.5 сохраняет чёткость градиентов и рваной кромки.
+  const MOBILE_DPR = 1.5;
+  const MOBILE_DPR_QUERY = '(max-width: 860px), (pointer: coarse)';
+  function dprCap() {
+    return window.matchMedia(MOBILE_DPR_QUERY).matches ? MOBILE_DPR : MAX_DPR;
+  }
+  function isHandheld() {
+    return window.matchMedia('(pointer: coarse)').matches && window.innerWidth <= 1024;
+  }
+  // Максимальная высота окна (large viewport): когда панель браузера на
+  // телефоне скрывается, innerHeight растёт, а 100lvh остаётся неизменной.
+  // Раскладку на телефоне привязываем к ней, чтобы при скрытии панели
+  // .turn, .sheet и подвал уже покрывали весь экран без пустой полосы снизу
+  // и без пересборки фонов/канвасов на каждом появлении панели.
+  function layoutHeight() {
+    const fallback = window.innerHeight || root.clientHeight || 1;
+    if (!isHandheld()) return fallback;
+    const probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:100vh;visibility:hidden;pointer-events:none;contain:strict;';
+    probe.style.height = '100lvh';
+    (document.body || root).appendChild(probe);
+    const h = probe.getBoundingClientRect().height || probe.offsetHeight;
+    probe.remove();
+    return h > 0 ? Math.ceil(h) : fallback;
+  }
   // Старый экран (аватарка/текст) не гаснет: он стоит на месте, а портал
   // накрывает его собой, как подвал накрывает лист. p — прогресс портала 0..1:
   // p = (q - PORTAL_START) / (1 - PORTAL_START); за первые PORTAL_FADE_IN доли
@@ -67,6 +95,9 @@
   const ITEM_CLEAR_PX = 24;
   // Запас для кликов по листу на нижнем разломе (гистерезис у кромки подвала).
   const FOOT_CLEAR_PX = 24;
+  // Постоянная времени догоняющей анимации (мс): разрыв следует за скроллом
+  // почти без задержки, но остаётся плавным на резких рывках.
+  const FOLLOW_TAU = 65;
   // FRINGE — переключатель мелкой детализации вдоль кромки. В WebGL-движке
   // (js/cloth-tear.js) это крошка-частицы в обе стороны (тёмные — в светлый
   // лист, светлые — в тёмный космос); при false остаются крупные обломки,
@@ -94,10 +125,12 @@
 
   // ---------- Размеры: высота экрана, размах кромки и длина перелистывания ----------
   const view = { w: 1, h: 1, amp: 90, spike: 76, lead: 140, reach: 230, track: 1350 };
+  let sheetsDirty = true;
+  let footGeomCache = null;
 
   function measure() {
     const w = window.innerWidth || root.clientWidth || 1;
-    const h = window.innerHeight || root.clientHeight || 1;
+    const h = layoutHeight();
     view.w = w;
     view.h = h;
     // Размах рваного шва вверх-вниз и высота узких выступов-лоскутов.
@@ -172,7 +205,7 @@
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
     if (!w || !h) return false;
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    const dpr = Math.min(window.devicePixelRatio || 1, dprCap());
     const pw = Math.round(w * dpr);
     const ph = Math.round(h * dpr);
     if (canvas.width !== pw || canvas.height !== ph) {
@@ -921,7 +954,7 @@
       canvas: canvas,
       body: el.querySelector('.sheet-body'),
       seed: Number(canvas.dataset.seed) || 1,
-      w: 0, h: 0, dpr: 1,
+      w: 0, h: 0, dpr: 1, bodyDocTop: 0,
       revealed: false, rising: false, clip: '',
       footRising: false, footDone: false, footPin: false
     };
@@ -989,7 +1022,7 @@
       const w = s.canvas.clientWidth;
       const h = s.canvas.clientHeight;
       if (!w || !h) continue;
-      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+      const dpr = Math.min(window.devicePixelRatio || 1, dprCap());
       const bg = getBg(s.seed, w, h, dpr);
       if (s.canvas.width !== bg.width || s.canvas.height !== bg.height) {
         s.canvas.width = bg.width;
@@ -999,12 +1032,16 @@
       s.h = h;
       s.dpr = s.canvas.width / w;
       s.bg = bg;
+      if (s.body) s.bodyDocTop = docTop(s.body);
       const ctx = s.canvas.getContext('2d');
       if (!ctx) continue;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, s.canvas.width, s.canvas.height);
       ctx.drawImage(bg, 0, 0);
     }
+    // Размеры листа изменились — кэш геометрии нижнего прохода больше не верен.
+    footGeomCache = null;
+    sheetsDirty = false;
     if (turn) turn.lastKey = null;
     if (footer) footer.lastKey = null;
   }
@@ -1030,21 +1067,26 @@
     return y;
   }
 
-  // Геометрия нижнего прохода по текущему scrollY: pinY — момент, когда лист
-  // в обычном потоке стоит низом ровно по низу окна (начало нижнего разрыва),
-  // span — сколько скролла осталось до конца документа (высота .foot-track).
+  // Геометрия нижнего прохода: pinY — момент, когда лист в обычном потоке
+  // стоит низом ровно по низу окна (начало нижнего разрыва), span — сколько
+  // скролла осталось до конца документа (высота .foot-track). Документные
+  // координаты не зависят от scrollY, поэтому считаем один раз до следующей
+  // смены размеров/раскладки (см. prepareSheets).
   function footGeometry(sY) {
     const s = sheets[0];
     if (!s) return null;
-    const bottom = footTrack
-      ? footTrack.getBoundingClientRect().top + sY
-      : docTop(s.el) + s.el.offsetHeight;
-    const doc = document.documentElement;
-    const docH = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
-    const maxScroll = Math.max(0, docH - view.h);
-    const pinY = bottom - view.h;
-    const span = maxScroll - pinY;
-    return { pinY: pinY, span: span > 0 ? span : 0, maxScroll: maxScroll };
+    if (!footGeomCache) {
+      const bottom = footTrack
+        ? footTrack.getBoundingClientRect().top + sY
+        : docTop(s.el) + s.el.offsetHeight;
+      const doc = document.documentElement;
+      const docH = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
+      const maxScroll = Math.max(0, docH - view.h);
+      const pinY = bottom - view.h;
+      const span = maxScroll - pinY;
+      footGeomCache = { pinY: pinY, span: span > 0 ? span : 0, maxScroll: maxScroll };
+    }
+    return footGeomCache;
   }
 
   // Фон листа в координатах закреплённого холста подвала (он лежит в (0,0)
@@ -1388,10 +1430,12 @@
 
   // Обрезаем содержимое листа по нижней точке разрыва: всё, что выше неё,
   // ещё не показано, всё, что ниже — уже видно на листе.
-  function updateClip(edgeT) {
+  function updateClip(edgeT, sY) {
     for (const s of sheets) {
       if (!s.body) continue;
-      const top = s.body.getBoundingClientRect().top;
+      // Верх .sheet-body в документных координатах кэширован в prepareSheets;
+      // так в кадре нет принудительного layout-чтения getBoundingClientRect.
+      const top = s.bodyDocTop ? s.bodyDocTop - sY : s.body.getBoundingClientRect().top;
       let clip = edgeT - top;
       if (clip < 0) clip = 0;
       const maxClip = (s.h || view.h) + 200;
@@ -1449,13 +1493,14 @@
   // шрифты) — тогда пересобираем фон под новую высоту, чтобы он всегда
   // покрывал лист целиком и совпадал с turn-canvas.
   function syncSheetSizes() {
+    sheetsDirty = false;
     for (const s of sheets) {
       if (!s.canvas.clientWidth) continue;
       if (s.w !== s.canvas.clientWidth || s.h !== s.canvas.clientHeight) {
-        prepareSheets();
         // Высота листа изменилась без resize окна (подгрузились работы,
-        // шрифты, сменился фильтр). Если лист уже закреплён, пересчитываем
-        // его pin-точку, иначе sticky будет держать старый top.
+        // шрифты, сменился фильтр). Пересобираем фон и сбрасываем кэш
+        // геометрии нижнего прохода; pin-точку пересчитываем, если лист закреплён.
+        prepareSheets();
         if (s.footPin) {
           const hh = s.el.getBoundingClientRect().height;
           s.el.style.setProperty('--foot-pin-top', (view.h - hh).toFixed(2) + 'px');
@@ -1473,7 +1518,7 @@
     const D = view.track;
     const sY = window.pageYOffset || root.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
     let needMore = false;
-    syncSheetSizes();
+    if (sheetsDirty || !window.ResizeObserver) syncSheetSizes();
 
     const footActivePrev = !!(footer && footer.ready && footer.q > 0);
     const rawTurnTarget = clamp01(sY / D);
@@ -1492,7 +1537,7 @@
         turn.q = turnTarget;
       } else if (turn.q !== turnTarget) {
         // Экспоненциальное сглаживание: разрыв «плывёт» за скроллом и мягко догоняет.
-        const k = 1 - Math.exp(-dt / 110);
+        const k = 1 - Math.exp(-dt / FOLLOW_TAU);
         turn.q += (turnTarget - turn.q) * k;
         if (Math.abs(turnTarget - turn.q) < 0.0006) turn.q = turnTarget;
         else needMore = true;
@@ -1575,7 +1620,7 @@
         setRising(false);
       } else if (edgeVisible) {
         setRising(true);
-        updateClip(turn.edgeT);
+        updateClip(turn.edgeT, sY);
       } else {
         setRising(false);
       }
@@ -1595,7 +1640,7 @@
       } else if (reduceMotion) {
         footer.q = target;
       } else if (footer.q !== target) {
-        const k = 1 - Math.exp(-dt / 110);
+        const k = 1 - Math.exp(-dt / FOLLOW_TAU);
         footer.q += (target - footer.q) * k;
         if (Math.abs(target - footer.q) < 0.0006) footer.q = target;
         else needMore = true;
@@ -1662,7 +1707,7 @@
             footer.noteVal = noteTarget;
             footer.noteReady = true;
           } else if (footer.noteVal !== noteTarget) {
-            const kn = 1 - Math.exp(-dt / 110);
+            const kn = 1 - Math.exp(-dt / FOLLOW_TAU);
             footer.noteVal += (noteTarget - footer.noteVal) * kn;
             if (Math.abs(noteTarget - footer.noteVal) < 0.002) footer.noteVal = noteTarget;
             else needMore = true;
@@ -1691,6 +1736,12 @@
   function onResize() {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
+      const w = window.innerWidth || root.clientWidth || 1;
+      // На телефоне раскладка считается по максимальной высоте (100lvh),
+      // поэтому скрытие/появление панели браузера (меняется только высота
+      // окна) не пересобирает фоны и холсты. Поворот/смена ширины
+      // применяются как обычно.
+      if (isHandheld() && w === view.w) return;
       bgCache.clear();
       measure();
       prepareTurn();
@@ -1723,7 +1774,10 @@
   window.addEventListener('load', requestTick);
   window.addEventListener('resize', onResize);
   if (window.ResizeObserver) {
-    const ro = new ResizeObserver(requestTick);
+    const ro = new ResizeObserver(() => {
+      sheetsDirty = true;
+      requestTick();
+    });
     for (const s of sheets) ro.observe(s.el);
   }
   if (document.fonts && document.fonts.ready) {

@@ -4,10 +4,13 @@
 import http from 'node:http';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
+import { networkInterfaces } from 'node:os';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 
 const root = resolve(process.cwd());
 const port = Number(process.env.PORT) || 5173;
+const lan = process.argv.includes('--lan');
+const host = lan ? '0.0.0.0' : '127.0.0.1';
 
 const types = {
   '.html': 'text/html; charset=utf-8',
@@ -93,6 +96,16 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(port, '127.0.0.1', () => {
+server.listen(port, host, () => {
   console.log(`Сайт запущен: http://localhost:${port}`);
+  if (lan) {
+    const nets = networkInterfaces();
+    for (const list of Object.values(nets)) {
+      for (const net of list || []) {
+        if (net.family === 'IPv4' && !net.internal) {
+          console.log(`Для телефона в той же сети: http://${net.address}:${port}`);
+        }
+      }
+    }
+  }
 });

@@ -1541,6 +1541,15 @@ body.crop-open { overflow: hidden; }
 }
 
 @media (max-width: 860px) {
+  /* Телефон/планшет: без дорогого backdrop-filter поверх анимированных канвасов —
+     плотный полупрозрачный фон вместо размытия. */
+  .site-header { background: rgba(6, 6, 11, 0.94); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .card-badge { background: rgba(8, 8, 16, 0.84); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .card-play { background: rgba(10, 10, 22, 0.74); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .lightbox { background: rgba(4, 4, 10, 0.95); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .lb-quality { background: rgba(20, 20, 36, 0.92); -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .lb-btn { background: rgba(20, 20, 36, 0.92); -webkit-backdrop-filter: none; backdrop-filter: none; }
+
   .feed-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .admin-grid { grid-template-columns: 1fr; }
   .profile-grid { grid-template-columns: 1fr; gap: 18px; }
