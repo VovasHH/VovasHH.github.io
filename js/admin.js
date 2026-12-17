@@ -27,6 +27,15 @@
   const postsList = $('admin-posts');
   const repoLabel = $('repo-label');
   const branchLabel = $('branch-label');
+  // Профиль на главной
+  const profileForm = $('profile-form');
+  const profileMsg = $('profile-msg');
+  const profileSaveBtn = $('profile-save');
+  const avatarInput = $('p-avatar');
+  const avatarImg = $('profile-avatar-img');
+  const bioInput = $('p-bio');
+  const tiktokInput = $('p-tiktok');
+  const steamInput = $('p-steam');
 
   const state = {
     token: localStorage.getItem(TOKEN_KEY) || '',
@@ -35,7 +44,12 @@
     mediaExt: '',
     posterBlob: null,
     previewUrl: '',
-    busy: false
+    busy: false,
+    // профиль
+    profile: null,
+    profileSha: null,
+    avatarBlob: null,
+    avatarPreviewUrl: ''
   };
 
   // ---------- Утилиты ----------
@@ -204,21 +218,31 @@
   }
 
   // Сжимает картинку в WebP (максимум 1600px по длинной стороне) — сайт остаётся быстрым.
-  async function compressImage(file) {
+  // opts.square — обрезать по центру до квадрата (для аватарки), opts.maxSide — максимальная сторона.
+  async function compressImage(file, opts) {
+    const o = opts || {};
     const img = await loadImage(file);
     const w0 = img.width || img.naturalWidth;
     const h0 = img.height || img.naturalHeight;
-    const scale = Math.min(1, 1600 / Math.max(w0, h0));
-    const w = Math.max(1, Math.round(w0 * scale));
-    const h = Math.max(1, Math.round(h0 * scale));
+    let sx = 0, sy = 0, sw = w0, sh = h0;
+    if (o.square) {
+      const side = Math.min(w0, h0);
+      sx = (w0 - side) / 2;
+      sy = (h0 - side) / 2;
+      sw = sh = side;
+    }
+    const maxSide = o.maxSide || 1600;
+    const scale = Math.min(1, maxSide / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * scale));
+    const h = Math.max(1, Math.round(sh * scale));
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, 0, 0, w, h);
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
     if (img.close) img.close();
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.82));
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.85));
     if (!blob) throw new Error('Браузер не смог сжать картинку в WebP');
     return blob;
   }
@@ -377,6 +401,146 @@
     renderAdminPosts();
   }
 
+  // ---------- Профиль на главной (аватарка, описание, ссылки) ----------
+  function normalizeProfile(p) {
+    const src = p || {};
+    const links = src.links || {};
+    return {
+      bio: typeof src.bio === 'string' ? src.bio : '',
+      avatar: typeof src.avatar === 'string' ? src.avatar : '',
+      links: {
+        tiktok: typeof links.tiktok === 'string' ? links.tiktok : '',
+        steam: typeof links.steam === 'string' ? links.steam : ''
+      }
+    };
+  }
+
+  async function fetchProfileFile() {
+    try {
+      const data = await api(contentsUrl(cfg.profilePath) + '?ref=' + encodeURIComponent(cfg.branch));
+      let parsed = null;
+      try { parsed = JSON.parse(b64ToUtf8(data.content)); } catch (e) { parsed = null; }
+      return { sha: data.sha, profile: normalizeProfile(parsed) };
+    } catch (err) {
+      // В репозитории ещё нет profile.json — создадим его при первом сохранении.
+      if (err.status === 404) return { sha: null, profile: normalizeProfile(null) };
+      throw err;
+    }
+  }
+
+  function renderAvatarPreview(url) {
+    avatarImg.src = url || 'content/media/avatar-placeholder.webp';
+  }
+
+  function renderProfileForm(profile) {
+    bioInput.value = profile.bio || '';
+    tiktokInput.value = (profile.links && profile.links.tiktok) || '';
+    steamInput.value = (profile.links && profile.links.steam) || '';
+    renderAvatarPreview(profile.avatar);
+  }
+
+  function clearAvatarChoice() {
+    if (state.avatarPreviewUrl) {
+      URL.revokeObjectURL(state.avatarPreviewUrl);
+      state.avatarPreviewUrl = '';
+    }
+    state.avatarBlob = null;
+  }
+
+  async function refreshProfile() {
+    const data = await fetchProfileFile();
+    state.profile = data.profile;
+    state.profileSha = data.sha;
+    clearAvatarChoice();
+    avatarInput.value = '';
+    renderProfileForm(data.profile);
+  }
+
+  async function onAvatarChange() {
+    const file = avatarInput.files && avatarInput.files[0];
+    setMsg(profileMsg, '');
+    clearAvatarChoice();
+    if (!file) {
+      renderAvatarPreview(state.profile && state.profile.avatar);
+      return;
+    }
+    const isImage = file.type.indexOf('image/') === 0 || /\.(jpe?g|png|webp|gif|avif)$/i.test(file.name);
+    if (!isImage) {
+      setMsg(profileMsg, 'Нужна картинка: jpg, png, webp, gif или avif.', 'error');
+      avatarInput.value = '';
+      return;
+    }
+    try {
+      setMsg(profileMsg, 'Готовлю аватарку…');
+      const blob = await compressImage(file, { square: true, maxSide: 1024 });
+      state.avatarBlob = blob;
+      state.avatarPreviewUrl = URL.createObjectURL(blob);
+      renderAvatarPreview(state.avatarPreviewUrl);
+      setMsg(profileMsg, 'Новая аватарка готова (' + fmtSize(blob.size) + '). Нажми «Сохранить профиль».');
+    } catch (err) {
+      clearAvatarChoice();
+      avatarInput.value = '';
+      renderAvatarPreview(state.profile && state.profile.avatar);
+      setMsg(profileMsg, (err && err.message) || 'Не удалось обработать картинку', 'error');
+    }
+  }
+
+  async function saveProfile() {
+    if (state.busy) return;
+
+    const bio = bioInput.value.trim();
+    const tiktok = tiktokInput.value.trim();
+    const steam = steamInput.value.trim();
+
+    if (!bio) { setMsg(profileMsg, 'Напиши пару слов о себе — это текст под аватаркой.', 'error'); bioInput.focus(); return; }
+    if (tiktok && !/^https?:\/\//i.test(tiktok)) { setMsg(profileMsg, 'Ссылка на TikTok должна начинаться с http:// или https://', 'error'); tiktokInput.focus(); return; }
+    if (steam && !/^https?:\/\//i.test(steam)) { setMsg(profileMsg, 'Ссылка на Steam должна начинаться с http:// или https://', 'error'); steamInput.focus(); return; }
+
+    state.busy = true;
+    profileSaveBtn.disabled = true;
+
+    try {
+      const current = await fetchProfileFile();
+      const currentProfile = normalizeProfile(current.profile);
+      let avatarPath = currentProfile.avatar;
+      const stamp = Date.now().toString(36);
+
+      if (state.avatarBlob) {
+        avatarPath = cfg.mediaDir + '/avatar-' + stamp + '.webp';
+        setMsg(profileMsg, 'Загружаю аватарку (' + fmtSize(state.avatarBlob.size) + ')…');
+        await putFile(avatarPath, await blobToB64(state.avatarBlob), 'avatar: обновление профиля');
+      }
+
+      const profile = {
+        bio: bio,
+        avatar: avatarPath,
+        links: { tiktok: tiktok, steam: steam }
+      };
+
+      setMsg(profileMsg, 'Сохраняю профиль…');
+      await putFile(cfg.profilePath, utf8ToB64(JSON.stringify(profile, null, 2) + '\n'), 'profile: обновление главной', current.sha || undefined);
+
+      // Старую аватарку удаляем, если она лежала в content/media и уже не нужна.
+      const prefix = cfg.mediaDir + '/';
+      if (state.avatarBlob && currentProfile.avatar && currentProfile.avatar !== avatarPath && currentProfile.avatar.indexOf(prefix) === 0) {
+        try { await deleteFile(currentProfile.avatar, 'delete old avatar'); } catch (e) { /* не критично */ }
+      }
+
+      const data = await fetchProfileFile();
+      state.profile = data.profile;
+      state.profileSha = data.sha;
+      clearAvatarChoice();
+      avatarInput.value = '';
+      renderProfileForm(data.profile);
+      setMsg(profileMsg, 'Готово! Профиль обновлён. На сайте изменения появятся после обновления GitHub Pages (~1 минута).', 'ok');
+    } catch (err) {
+      setMsg(profileMsg, friendlyError(err), 'error');
+    } finally {
+      state.busy = false;
+      profileSaveBtn.disabled = false;
+    }
+  }
+
   async function publish() {
     if (state.busy) return;
 
@@ -497,7 +661,7 @@
     }
     repoLabel.textContent = repo.full_name || (cfg.owner + '/' + cfg.repo);
     branchLabel.textContent = cfg.branch;
-    await refreshPosts();
+    await Promise.all([refreshPosts(), refreshProfile()]);
     show(loginEl, false);
     show(appEl, true);
   }
@@ -541,6 +705,7 @@
       tokenInput.value = '';
       setMsg(loginMsg, '');
       setMsg(postMsg, '');
+      setMsg(profileMsg, '');
     } catch (err) {
       state.token = '';
       localStorage.removeItem(TOKEN_KEY);
@@ -554,10 +719,19 @@
     localStorage.removeItem(TOKEN_KEY);
     state.token = '';
     state.posts = [];
+    clearAvatarChoice();
     show(appEl, false);
     show(loginEl, true);
     setMsg(postMsg, '');
+    setMsg(profileMsg, '');
     setMsg(loginMsg, 'Ты вышел. Токен удалён из этого браузера.');
+  });
+
+  avatarInput.addEventListener('change', onAvatarChange);
+
+  profileForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveProfile();
   });
 
   fileInput.addEventListener('change', onFileChange);

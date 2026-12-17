@@ -297,20 +297,91 @@ button { font-family: inherit; }
 }
 
 /* ================= Герой на главной ================= */
+/* ПК: большая аватарка слева, текст и кнопки справа. Телефон: всё друг под другом по центру. */
 .hero {
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
-  gap: 48px;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: clamp(32px, 5.5vw, 72px);
   align-items: center;
-  padding-top: 84px;
-  padding-bottom: 56px;
+  padding-top: 76px;
+  padding-bottom: 60px;
+}
+
+.hero-avatar {
+  position: relative;
+  width: min(100%, 380px);
+  aspect-ratio: 1;
+  margin-inline: auto;
+  justify-self: center;
+  animation: avatar-float 8s ease-in-out infinite;
+}
+.hero-avatar::before {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  z-index: -1;
+  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 30% 28%, rgba(139, 92, 246, 0.6), transparent 62%),
+    radial-gradient(circle at 72% 76%, rgba(34, 211, 238, 0.42), transparent 62%);
+  filter: blur(36px);
+}
+
+.avatar-frame {
+  width: 100%;
+  height: 100%;
+  padding: 6px;
+  border-radius: 50%;
+  background: conic-gradient(from 200deg, #8b5cf6, #22d3ee, #f472b6, #8b5cf6);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 26px 70px -22px rgba(124, 77, 255, 0.85),
+    0 0 70px rgba(34, 211, 238, 0.18);
+}
+.avatar-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  border: 4px solid #08070f;
+  background: #0d0d1a;
+}
+
+.avatar-dot {
+  position: absolute;
+  top: 14%;
+  right: 8%;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #67e8f9;
+  box-shadow: 0 0 18px #22d3ee, 0 0 40px rgba(34, 211, 238, 0.6);
+  animation: avatar-float 5.5s ease-in-out infinite;
+}
+.avatar-dot--2 {
+  top: auto;
+  right: auto;
+  bottom: 12%;
+  left: 8%;
+  width: 9px;
+  height: 9px;
+  background: #f0abfc;
+  box-shadow: 0 0 14px #e879f9, 0 0 30px rgba(232, 121, 249, 0.5);
+  animation-duration: 6.5s;
+  animation-direction: reverse;
+}
+
+@keyframes avatar-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-9px); }
 }
 
 .hero h1 {
-  margin: 20px 0 20px;
+  margin: 18px 0 16px;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: clamp(34px, 5.4vw, 62px);
+  font-size: clamp(32px, 4.4vw, 54px);
   line-height: 1.08;
   letter-spacing: -0.02em;
 }
@@ -319,22 +390,127 @@ button { font-family: inherit; }
   margin: 0;
   max-width: 54ch;
   color: var(--muted);
-  font-size: clamp(16px, 1.4vw, 19px);
+  font-size: clamp(16px, 1.35vw, 18.5px);
 }
 .lead strong { color: #e6e3ff; font-weight: 700; }
+#hero-bio { white-space: pre-line; }
 
-.hero-actions {
+/* Кнопки соцсетей в фирменном стиле TikTok и Steam */
+.hero-links {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin-top: 30px;
+  margin-top: 28px;
 }
+
+.app-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 24px 11px 13px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  overflow: hidden;
+  isolation: isolate;
+  transition: transform 0.2s, box-shadow 0.25s, border-color 0.2s;
+}
+.app-btn:hover { transform: translateY(-2px); }
+.app-btn:active { transform: translateY(0); }
+
+.app-btn-icon {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  transition: transform 0.25s;
+}
+.app-btn:hover .app-btn-icon { transform: scale(1.07) rotate(-3deg); }
+
+.app-btn-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+.app-btn-label {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+}
+.app-btn-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* --- TikTok: чёрная кнопка с «глитч»-логотипом и неоновой подсветкой --- */
+.app-btn--tiktok {
+  background: linear-gradient(135deg, #050507 0%, #14141c 60%, #1c1022 100%);
+  box-shadow: 0 12px 30px -16px rgba(254, 44, 85, 0.8);
+}
+.app-btn--tiktok::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0.55;
+  transition: opacity 0.25s;
+  background: linear-gradient(110deg, rgba(37, 244, 238, 0.2) 0%, transparent 38%, transparent 62%, rgba(254, 44, 85, 0.24) 100%);
+}
+.app-btn--tiktok:hover {
+  border-color: rgba(254, 44, 85, 0.55);
+  box-shadow: 0 16px 38px -16px rgba(254, 44, 85, 0.8), inset 0 0 0 1px rgba(37, 244, 238, 0.22);
+}
+.app-btn--tiktok:hover::before { opacity: 1; }
+.app-btn--tiktok .app-btn-icon {
+  background: #000;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+.app-btn--tiktok .app-btn-icon svg {
+  filter: drop-shadow(-1.6px -1.4px 0 rgba(37, 244, 238, 0.95)) drop-shadow(1.6px 1.4px 0 rgba(254, 44, 85, 0.95));
+}
+
+/* --- Steam: тёмно-синяя кнопка с фирменным голубым --- */
+.app-btn--steam {
+  background: linear-gradient(135deg, #171d25 0%, #1b2838 45%, #2a475e 100%);
+  box-shadow: 0 12px 30px -16px rgba(102, 192, 244, 0.65);
+}
+.app-btn--steam::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0.5;
+  transition: opacity 0.25s;
+  background: radial-gradient(130% 160% at 0% 0%, rgba(102, 192, 244, 0.4), transparent 55%);
+}
+.app-btn--steam:hover {
+  border-color: rgba(102, 192, 244, 0.6);
+  box-shadow: 0 16px 40px -16px rgba(102, 192, 244, 0.75);
+}
+.app-btn--steam:hover::before { opacity: 1; }
+.app-btn--steam .app-btn-icon {
+  background: linear-gradient(160deg, #1b2838, #2a475e);
+  border: 1px solid rgba(102, 192, 244, 0.35);
+  color: #66c0f4;
+}
+
+.app-btn.is-empty { cursor: default; }
+.app-btn.is-empty:hover { transform: none; }
 
 .hero-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 10px 26px;
-  margin-top: 34px;
+  margin-top: 28px;
   color: var(--muted);
   font-size: 13.5px;
 }
@@ -343,73 +519,6 @@ button { font-family: inherit; }
   font-family: var(--font-display);
   font-weight: 600;
   margin-right: 4px;
-}
-
-.hero-art {
-  position: relative;
-  width: 100%;
-  max-width: 400px;
-  aspect-ratio: 1;
-  margin-inline: auto;
-}
-
-.orb {
-  position: absolute;
-  inset: 20%;
-  border-radius: 50%;
-  background: radial-gradient(circle at 32% 28%, #c4b5fd 0%, #7c4dff 26%, #3b1e99 55%, #150a3a 78%, #090617 100%);
-  box-shadow:
-    inset -28px -34px 60px rgba(0, 0, 0, 0.65),
-    0 0 90px rgba(124, 77, 255, 0.45),
-    0 0 180px rgba(34, 211, 238, 0.12);
-  animation: float 7s ease-in-out infinite;
-}
-.orb::after {
-  content: "";
-  position: absolute;
-  top: 16%;
-  left: 22%;
-  width: 18%;
-  height: 10%;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.55);
-  filter: blur(8px);
-  transform: rotate(-25deg);
-}
-
-.orb-ring {
-  position: absolute;
-  inset: 26% -4%;
-  border-radius: 50%;
-  border: 1.5px solid rgba(167, 139, 250, 0.5);
-  box-shadow: 0 0 30px rgba(34, 211, 238, 0.18), inset 0 0 20px rgba(34, 211, 238, 0.08);
-  transform: rotate(-24deg) scaleY(0.34);
-}
-
-.orb-dot {
-  position: absolute;
-  top: 22%;
-  right: 12%;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #67e8f9;
-  box-shadow: 0 0 18px #22d3ee, 0 0 40px rgba(34, 211, 238, 0.6);
-}
-.orb-dot--2 {
-  top: auto;
-  right: auto;
-  bottom: 16%;
-  left: 14%;
-  width: 8px;
-  height: 8px;
-  background: #f0abfc;
-  box-shadow: 0 0 14px #e879f9;
-}
-
-@keyframes float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-12px); }
 }
 
 /* ================= Секции ================= */
@@ -1077,6 +1186,51 @@ button { font-family: inherit; }
 .admin-preview video { max-width: 100%; max-height: 240px; border-radius: 10px; }
 .admin-preview-note { font-size: 12.5px; color: var(--muted); text-align: center; }
 
+/* Профиль на главной в админке */
+.profile-panel { margin-bottom: 20px; }
+.profile-hint { margin: -8px 0 16px; }
+.profile-grid {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.profile-avatar-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.profile-avatar-col .admin-preview-note { margin: 0; }
+.profile-avatar {
+  width: 148px;
+  height: 148px;
+  margin: 0 auto 4px;
+  padding: 4px;
+  border-radius: 50%;
+  background: conic-gradient(from 200deg, #8b5cf6, #22d3ee, #f472b6, #8b5cf6);
+  box-shadow: 0 16px 40px -18px rgba(124, 77, 255, 0.8);
+}
+.profile-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  border: 3px solid #08070f;
+  background: #0d0d1a;
+}
+.profile-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+.profile-actions .form-msg { margin: 0; }
+
 .admin-posts {
   list-style: none;
   margin: 14px 0 0;
@@ -1127,15 +1281,32 @@ button { font-family: inherit; }
 
 /* ================= Адаптивность ================= */
 @media (max-width: 960px) {
-  .hero { grid-template-columns: 1fr; gap: 30px; padding-top: 56px; }
-  .hero-art { order: -1; max-width: 250px; }
-  .hero h1 { margin-top: 16px; }
+  /* Телефон / планшет: аватарка сверху по центру, под ней текст и кнопки друг за другом */
+  .hero {
+    grid-template-columns: 1fr;
+    gap: 26px;
+    padding-top: 48px;
+    padding-bottom: 48px;
+    text-align: center;
+  }
+  .hero-avatar { width: min(62vw, 228px); }
+  .hero-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .hero h1 { margin: 14px 0 14px; }
+  .hero .lead { margin-inline: auto; }
+  .hero-links { justify-content: center; margin-top: 24px; }
+  .hero-meta { justify-content: center; }
 }
 
 @media (max-width: 860px) {
   .directions { grid-template-columns: 1fr; }
   .feed-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .admin-grid { grid-template-columns: 1fr; }
+  .profile-grid { grid-template-columns: 1fr; gap: 18px; }
+  .profile-avatar { width: 124px; height: 124px; }
   .field-row { grid-template-columns: 1fr; }
   .panel { padding: 20px; }
 
@@ -1182,7 +1353,10 @@ button { font-family: inherit; }
   .site-header.nav-open .nav { opacity: 1; visibility: visible; transform: none; }
   .nav a { padding: 12px 14px; text-align: center; font-size: 15px; }
 
-  .hero-art { max-width: 210px; }
+  .hero-avatar { width: min(58vw, 196px); }
+  .hero-links { width: 100%; max-width: 360px; }
+  .app-btn { flex: 1 1 150px; padding: 9px 16px 9px 10px; gap: 10px; border-radius: 16px; }
+  .app-btn-icon { width: 38px; height: 38px; border-radius: 11px; }
   .section { padding-top: 42px; padding-bottom: 42px; }
   .section-head { flex-direction: column; align-items: flex-start; gap: 10px; }
   .card-title { font-size: 14.5px; }

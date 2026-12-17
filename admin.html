@@ -61,6 +61,46 @@
         <button class="btn btn-ghost btn-sm" id="logout-btn" type="button">Выйти</button>
       </div>
 
+      <!-- Профиль на главной: аватарка, описание и кнопки соцсетей -->
+      <div class="panel profile-panel">
+        <h2 class="admin-h2">Главная страница — профиль</h2>
+        <p class="muted small profile-hint">Аватарка, описание и кнопки TikTok / Steam на первом экране.</p>
+        <form class="form" id="profile-form" autocomplete="off">
+          <div class="profile-grid">
+            <div class="profile-avatar-col">
+              <div class="profile-avatar">
+                <img id="profile-avatar-img" alt="Аватарка" src="content/media/avatar-placeholder.webp">
+              </div>
+              <label class="field">
+                <span>Новая аватарка (сожмётся в WebP)</span>
+                <input id="p-avatar" type="file" accept="image/*">
+              </label>
+              <p class="admin-preview-note">Лучше квадратную — лишнее обрежется по центру.</p>
+            </div>
+            <div class="profile-fields">
+              <label class="field">
+                <span>Кто ты и что делаешь (текст под аватаркой)</span>
+                <textarea id="p-bio" rows="4" maxlength="400" placeholder="Пара слов о себе…" required></textarea>
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>Ссылка на TikTok</span>
+                  <input id="p-tiktok" type="url" placeholder="https://www.tiktok.com/@nickname">
+                </label>
+                <label class="field">
+                  <span>Ссылка на Steam</span>
+                  <input id="p-steam" type="url" placeholder="https://steamcommunity.com/id/nickname/">
+                </label>
+              </div>
+              <div class="profile-actions">
+                <button class="btn btn-primary" id="profile-save" type="submit">Сохранить профиль</button>
+                <p class="form-msg" id="profile-msg" role="status"></p>
+              </div>
+            </div>
+          </div>
+        </form>
+      </div>
+
       <div class="admin-grid">
         <div class="panel">
           <h2 class="admin-h2">Новый пост</h2>

@@ -23,6 +23,22 @@
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   }
 
+  // Читает content/profile.json — аватарку, описание и ссылки для первого экрана главной.
+  async function loadProfile() {
+    const res = await fetch('content/profile.json', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const p = (await res.json()) || {};
+    const links = p.links || {};
+    return {
+      bio: typeof p.bio === 'string' ? p.bio : '',
+      avatar: typeof p.avatar === 'string' ? p.avatar : '',
+      links: {
+        tiktok: typeof links.tiktok === 'string' ? links.tiktok : '',
+        steam: typeof links.steam === 'string' ? links.steam : ''
+      }
+    };
+  }
+
   function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -130,7 +146,7 @@
     nodes.forEach((n) => io.observe(n));
   }
 
-  window.Site = { CATEGORY_LABELS, formatDate, loadPosts, el, createCard, initReveal };
+  window.Site = { CATEGORY_LABELS, formatDate, loadPosts, loadProfile, el, createCard, initReveal };
   initHeader();
 
   if (document.readyState === 'loading') {
