@@ -394,6 +394,13 @@
     }
   }
 
+  // Ориентация ролика TikTok: oEmbed и плеер TikTok не сообщают размеры видео,
+  // поэтому горизонтальные ролики (16:9) помечаются в посте полем orientation.
+  function tiktokOrientation(post) {
+    if (!post) return 'portrait';
+    return post.orientation === 'landscape' || post.aspect === '16:9' ? 'landscape' : 'portrait';
+  }
+
   function tiktokEmbedUrl(id, options) {
     const o = options || {};
     const params = new URLSearchParams();
@@ -422,41 +429,50 @@
 
   const tiktokCache = new Map();
 
-  async function resolveTikTok(value) {
+  // Кэширует и готовый результат, и запрос в полёте: превью и публикация
+  // короткой ссылки не шлют два одинаковых запроса в oEmbed.
+  function resolveTikTok(value) {
     const url = String(value || '').trim();
-    if (!isTikTokUrl(url)) return null;
+    if (!isTikTokUrl(url)) return Promise.resolve(null);
     const cached = tiktokCache.get(url);
     if (cached) return cached;
-    let id = tiktokVideoId(url);
-    if (!id) {
-      // Короткая ссылка: oEmbed TikTok сам разрешит редирект и вернёт embed_product_id.
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 9000) : 0;
-      try {
-        const res = await fetch('https://www.tiktok.com/oembed?url=' + encodeURIComponent(url), controller ? { signal: controller.signal } : undefined);
-        if (!res.ok) return null;
-        const data = await res.json();
-        id = data && data.embed_product_id ? String(data.embed_product_id) : '';
-        if (!id && data && typeof data.html === 'string') {
-          const m = /player\/v1\/(\d{6,25})/.exec(data.html);
-          if (m) id = m[1];
+    const run = (async () => {
+      let id = tiktokVideoId(url);
+      if (!id) {
+        // Короткая ссылка: oEmbed TikTok сам разрешит редирект и вернёт embed_product_id.
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 9000) : 0;
+        try {
+          const res = await fetch('https://www.tiktok.com/oembed?url=' + encodeURIComponent(url), controller ? { signal: controller.signal } : undefined);
+          if (!res.ok) return null;
+          const data = await res.json();
+          id = data && data.embed_product_id ? String(data.embed_product_id) : '';
+          if (!id && data && typeof data.html === 'string') {
+            const m = /player\/v1\/(\d{6,25})/.exec(data.html);
+            if (m) id = m[1];
+          }
+        } catch (e) {
+          return null;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
-      } catch (e) {
-        return null;
-      } finally {
-        if (timer) clearTimeout(timer);
       }
-    }
-    if (!/^\d{6,25}$/.test(id)) return null;
-    const info = { id: id, url: url, embedUrl: tiktokEmbedUrl(id) };
-    tiktokCache.set(url, info);
-    return info;
+      if (!/^\d{6,25}$/.test(id)) return null;
+      return { id: id, url: url, embedUrl: tiktokEmbedUrl(id) };
+    })();
+    const pending = run.then((info) => {
+      if (info && info.id) tiktokCache.set(url, pending);
+      else tiktokCache.delete(url);
+      return info;
+    });
+    tiktokCache.set(url, pending);
+    return pending;
   }
 
   window.Site = {
     CATEGORY_LABELS, formatDate, loadPosts, loadProfile, el, createCard, initReveal,
     normalizeColor, colorsFromCanvas, colorsFromImage, applyAvatarPalette,
-    isTikTokUrl, tiktokVideoId, tiktokPostId, tiktokEmbedUrl, resolveTikTok
+    isTikTokUrl, tiktokVideoId, tiktokPostId, tiktokOrientation, tiktokEmbedUrl, resolveTikTok
   };
   initHeader();
 

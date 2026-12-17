@@ -833,6 +833,11 @@ button { font-family: inherit; }
   background: #000;
   box-shadow: 0 18px 50px -18px rgba(0, 0, 0, 0.9);
 }
+.lb-embed.is-wide {
+  width: min(100%, calc(min(78vh, 760px) * 1.7778));
+  width: min(100%, calc(min(78dvh, 760px) * 1.7778));
+  aspect-ratio: 16 / 9;
+}
 .lb-embed iframe { display: block; width: 100%; height: 100%; border: 0; }
 .lb-error {
   margin: 0;
@@ -1257,6 +1262,10 @@ main { position: relative; z-index: 1; }
   border-radius: 12px;
   background: #000;
 }
+.admin-preview iframe.is-wide {
+  width: min(100%, 460px);
+  aspect-ratio: 16 / 9;
+}
 .admin-preview-note { font-size: 12.5px; color: var(--muted); text-align: center; }
 
 /* Профиль на главной в админке */
@@ -1512,6 +1521,12 @@ body.crop-open { overflow: hidden; }
     height: 52vh;
     height: 52dvh;
     max-width: 100%;
+  }
+  .lb-embed.is-wide {
+    width: min(100%, calc(52vh * 1.7778));
+    width: min(100%, calc(52dvh * 1.7778));
+    height: auto;
+    aspect-ratio: 16 / 9;
   }
   .lightbox-info { padding: 18px 18px 76px; }
   .lb-hint { display: none; }

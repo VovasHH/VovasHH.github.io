@@ -23,6 +23,8 @@
   const fileInput = $('f-file');
   const urlInput = $('f-url');
   const posterUrlInput = $('f-poster');
+  const orientationField = $('f-orientation-field');
+  const orientationSelect = $('f-orientation');
   const typeSelect = $('f-type');
   const previewEl = $('admin-preview');
   const postsList = $('admin-posts');
@@ -224,6 +226,13 @@
     previewEl.hidden = false;
   }
 
+  // Поле ориентации нужно только для ссылок TikTok.
+  function syncTikTokField(url) {
+    const isTikTok = !!(url && window.Site && Site.isTikTokUrl && Site.isTikTokUrl(url));
+    if (orientationField) orientationField.hidden = !isTikTok;
+    if (!isTikTok && orientationSelect) orientationSelect.value = 'portrait';
+  }
+
   // Превью ролика TikTok: официальный встроенный плеер (тот же, что откроется на сайте).
   function showTikTokPreview(id) {
     resetPreview();
@@ -231,12 +240,13 @@
     const frame = document.createElement('iframe');
     frame.src = Site.tiktokEmbedUrl(id);
     frame.title = 'Превью ролика TikTok';
+    frame.classList.toggle('is-wide', !!(orientationSelect && orientationSelect.value === 'landscape'));
     frame.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share';
     frame.referrerPolicy = 'strict-origin-when-cross-origin';
     previewEl.appendChild(frame);
     const caption = document.createElement('div');
     caption.className = 'admin-preview-note';
-    caption.textContent = 'TikTok: на сайте ролик откроется во встроенном плеере TikTok. Обложку для карточки можно указать в поле выше.';
+    caption.textContent = 'TikTok: на сайте ролик откроется во встроенном плеере TikTok. Если ролик горизонтальный, выбери ориентацию выше. Обложку для карточки можно указать в поле выше.';
     previewEl.appendChild(caption);
     previewEl.hidden = false;
   }
@@ -365,6 +375,7 @@
 
     typeSelect.value = isVideo ? 'video' : 'image';
     urlInput.value = '';
+    syncTikTokField('');
 
     try {
       if (isImage) {
@@ -411,6 +422,7 @@
     state.mediaBlob = null;
     state.posterBlob = null;
     state.mediaExt = '';
+    syncTikTokField('');
     resetPreview();
   }
 
@@ -839,6 +851,7 @@
       // и сохраняем пост как встроенный плеер TikTok.
       let provider = '';
       let tiktokId = '';
+      let orientation = 'portrait';
       if (!state.mediaBlob && url && window.Site && Site.isTikTokUrl && Site.isTikTokUrl(url)) {
         setMsg(postMsg, 'Проверяю ссылку TikTok…');
         const info = await Site.resolveTikTok(url);
@@ -847,6 +860,7 @@
         }
         provider = 'tiktok';
         tiktokId = info.id;
+        orientation = orientationSelect && orientationSelect.value === 'landscape' ? 'landscape' : 'portrait';
         type = 'video';
         if (!external) external = url;
       }
@@ -885,6 +899,7 @@
       if (provider === 'tiktok') {
         post.provider = 'tiktok';
         post.tiktokId = tiktokId;
+        post.orientation = orientation;
       }
 
       setMsg(postMsg, 'Публикую пост…');
@@ -1111,6 +1126,7 @@
   urlInput.addEventListener('input', () => {
     const value = urlInput.value.trim();
     clearTimeout(urlPreviewTimer);
+    syncTikTokField(value);
     if (value) {
       fileInput.value = '';
       state.mediaBlob = null;
@@ -1123,6 +1139,17 @@
       resetPreview();
     }
   });
+
+  if (orientationSelect) {
+    orientationSelect.addEventListener('change', () => {
+      const frame = previewEl.querySelector('iframe');
+      if (frame && !previewEl.hidden) {
+        frame.classList.toggle('is-wide', orientationSelect.value === 'landscape');
+        return;
+      }
+      updateUrlPreview();
+    });
+  }
 
   postForm.addEventListener('submit', (e) => {
     e.preventDefault();

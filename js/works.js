@@ -104,7 +104,9 @@
     const tiktokId = post.type === 'video' && Site.tiktokPostId ? Site.tiktokPostId(post) : '';
     if (tiktokId) {
       // Ролик TikTok: официальный встроенный плеер внутри нашего окна.
-      const wrap = Site.el('div', 'lb-embed');
+      // Горизонтальные (orientation: "landscape") открываются в широкой рамке 16:9.
+      const orientation = Site.tiktokOrientation ? Site.tiktokOrientation(post) : 'portrait';
+      const wrap = Site.el('div', 'lb-embed' + (orientation === 'landscape' ? ' is-wide' : ''));
       const frame = document.createElement('iframe');
       frame.src = Site.tiktokEmbedUrl(tiktokId, { autoplay: true, loop: true });
       frame.title = post.title ? 'Видео TikTok: ' + post.title : 'Видео TikTok';
