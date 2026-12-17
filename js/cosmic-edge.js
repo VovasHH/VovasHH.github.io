@@ -1,19 +1,20 @@
-// Космическое «перелистывание страниц» в духе рваной туманной кромки Silver Palace.
+// Космическое «перелистывание страниц»: разрыв пространства.
 //
-// Первый экран страницы (.turn) «прилипает» к экрану, пока поверх него снизу
-// вверх накатывается лист: canvas.turn-canvas рисует фон листа и рваную кромку,
-// которая проходит всю высоту экрана (и обратно при скролле вверх). Движение
-// кромки привязано к скроллу, но слегка запаздывает (плавная инерция), а сама
-// кромка переливается и меняет форму. Содержимое старого экрана плавно гаснет.
+// `.turn` (герой или заголовок страницы) прилипает к экрану. Первые 10% скролла
+// только гаснет его содержимое — разрыв появляется уже после этого. Дальше снизу
+// вверх идёт угловатая рваная кромка листа: острые зубцы и «языки», раскалённая
+// кайма, осколки-треугольники, горизонтальные глитч-полосы, дуги и звёздная пыль.
+// Пока кромка видна, она живёт и без скролла: зубцы дышат, форма перетекает,
+// дуги мерцают, осколки и блики покачиваются (idle-анимация).
 //
-// Когда кромка уходит за верх, лист становится обычной секцией .sheet: её
-// sticky-canvas .sheet-bg держит тот же фон (кадр совпадает с последним кадром
-// turn-canvas), а содержимое проявляется и скроллится как обычно.
+// Содержимое листа (.sheet-body) уже движется в обычном потоке поверх
+// turn-canvas, но обрезается по нижней точке разрыва (clip-path). Поэтому
+// заголовки и карточки появляются из-под кромки сразу, как только она их
+// проходит, а не после полного завершения перелистывания. Когда разрыв уходит
+// за верх, turn прячется, а лист показывает тот же фон и то же содержимое без
+// обрезки — стык бесшовный.
 //
-// Форма кромки: крупные пологие «затёки» + средние рваные языки + мелкая
-// бумажная рвань, а поверх — россыпь крупинок, брызг и волосков, как у
-// чернильной/туманной дисперсии.
-// prefers-reduced-motion: без инерции и переливания, форма кромки статична.
+// prefers-reduced-motion: без инерции, idle-анимации и параллакса.
 (function () {
   'use strict';
 
@@ -28,10 +29,11 @@
   let reduceMotion = reduceQuery.matches;
 
   const MAX_DPR = 2;
+  // Доля скролла, за которую старый контент полностью гаснет до появления разрыва.
+  const INTRO = 0.1;
   const STAR_COLORS = [
     [255, 255, 255], [190, 220, 255], [190, 160, 255], [130, 230, 255], [255, 205, 235]
   ];
-  const MIST_COLORS = ['167,139,250', '103,232,249', '240,171,252', '129,140,248'];
 
   // ---------- Цвет листа из CSS-переменной --slab ----------
   const SLAB = (getComputedStyle(root).getPropertyValue('--slab') || '#120d33').trim() || '#120d33';
@@ -43,36 +45,35 @@
     }
     return [18, 13, 51];
   })(SLAB);
-  // Чуть более светлый «приподнятый» тон листа — для части крупинок.
   const LIFT_RGB = [
-    Math.min(255, SLAB_RGB[0] + 14),
-    Math.min(255, SLAB_RGB[1] + 11),
-    Math.min(255, SLAB_RGB[2] + 32)
+    Math.min(255, SLAB_RGB[0] + 16),
+    Math.min(255, SLAB_RGB[1] + 12),
+    Math.min(255, SLAB_RGB[2] + 36)
   ];
   const slabA = (a) => 'rgba(' + SLAB_RGB.join(',') + ',' + a + ')';
   const liftA = (a) => 'rgba(' + LIFT_RGB.join(',') + ',' + a + ')';
 
   // ---------- Размеры: высота экрана, размах кромки и длина перелистывания ----------
-  const view = { w: 1, h: 1, amp: 90, track: 1350 };
+  const view = { w: 1, h: 1, amp: 90, spike: 76, reach: 230, track: 1350 };
 
   function measure() {
     const w = window.innerWidth || root.clientWidth || 1;
     const h = window.innerHeight || root.clientHeight || 1;
     view.w = w;
     view.h = h;
-    // Размах «языков» кромки вверх-вниз.
+    // Размах зубцов кромки вверх-вниз и высота «языков» разрыва.
     view.amp = Math.max(76, Math.min(140, Math.round(h * 0.125)));
-    // Сколько скролла занимает проход кромки от низа до верха экрана.
+    view.spike = Math.round(view.amp * 0.85);
+    // Насколько кромка с языками выходит за базовую линию (для старта за экраном).
+    view.reach = view.amp + view.spike + 26;
+    // Сколько скролла занимает весь проход (включая вступление INTRO).
     view.track = Math.round(h * 1.5);
     root.style.setProperty('--vh', h + 'px');
     root.style.setProperty('--turn-track', view.track + 'px');
   }
 
   // Порог прогресса, начиная с которого кромка полностью ушла за верх экрана.
-  function doneQ() {
-    const AMP = view.amp;
-    return (view.h + 2 * AMP) / (view.h + 2 * AMP + 4);
-  }
+  function doneQ() { return 0.9995; }
 
   // ---------- Шум и детерминированные случайности ----------
   function hash(n, seed) {
@@ -99,26 +100,79 @@
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
+  // Остроконечный «гребень» 0..1: вершина-пик, склоны прямые (без мягких волн).
+  function ridge(n) { return 1 - Math.abs(n * 2 - 1); }
 
-  // Форма рваной кромки в точке x: 0..1 (0 — «язык» вверх, 1 — вниз).
-  // Крупные пологие затёки + средние языки + мелкая рвань; phase сдвигает
-  // рисунок по мере перелистывания, поэтому силуэт «перетекает» и меняется.
-  function tornShape(x, phase, seed, wave) {
-    // Крупные пологие «затёки»: 1–2 больших изгиба на всю ширину.
-    const macro = noise1((x + phase * 0.5) / (wave * 1.5) + 11.3, seed + 1.7);
-    const macro2 = noise1((x - phase * 0.28) / (wave * 0.72) + 47.9, seed + 5.3);
-    // Средние рваные языки (2 октавы fbm с лёгкой доменной деформацией).
-    const warp = (noise1((x + phase * 0.4) / (wave * 0.8) + 5.1, seed + 77) - 0.5) * 0.9;
-    const xm = (x + phase) / (wave * 0.36) + warp;
-    const n = 0.62 * noise1(xm + 17.3, seed + 4.1) + 0.38 * noise1(xm * 2.17 + 41.7, seed + 8.2);
-    // Мелкая «бумажная» рвань — лёгкая: основную зернистость дают крупинки.
-    const px = x + phase * 1.12;
-    const fine = (noise1(px / 27 + 3.3, seed + 31) - 0.5) * 0.1
-      + (noise1(px / 11.5 + 8.7, seed + 43) - 0.5) * 0.055
-      + (noise1(px / 4.4 + 1.9, seed + 57) - 0.5) * 0.03;
-    // Мягкое насыщение вместо жёсткого обрезания: без длинных плоских «полок».
-    const v = (macro - 0.5) * 1.15 + (macro2 - 0.5) * 0.55 + (n - 0.5) * 0.62 + fine;
-    return 0.5 + 0.5 * Math.tanh(v * 2.2);
+  // Языки-зубцы разрыва: в каждой ячейке по x вырастает острый асимметричный
+  // «клык», высота которого медленно дышит во времени (idle-анимация).
+  function spikeWave(x, flow, seed, time) {
+    const cell = 122;
+    const u = x + flow * 0.62;
+    const ci = Math.floor(u / cell);
+    let out = 0;
+    for (let k = -1; k <= 1; k++) {
+      const id = ci + k;
+      const r1 = hash(id, seed + 91.3);
+      const r2 = hash(id, seed + 137.7);
+      const r3 = hash(id, seed + 191.1);
+      const r4 = hash(id, seed + 229.9);
+      const r5 = hash(id, seed + 263.3);
+      const cx = (id + 0.18 + r1 * 0.64) * cell;
+      const dx = u - cx;
+      const wl = 7 + r2 * 19;
+      const wr = 6 + r3 * 15;
+      const w = dx < 0 ? wl : wr;
+      const ad = Math.abs(dx);
+      if (ad >= w) continue;
+      const env = 1 - ad / w;
+      const breath = 0.84 + 0.16 * Math.sin(time * (1.1 + r2 * 1.5) + id * 2.17 + r5 * 6.28);
+      const amp = (0.3 + r4 * r4 * 0.82) * breath;
+      const val = Math.pow(env, 1.75) * amp;
+      if (val > out) out = val;
+    }
+    return out;
+  }
+
+  // Угловатый силуэт разрыва (0..1): ступени-глитчи, рваные пики и мелкая крошка.
+  function riftShape(x, flow, seed, wave) {
+    const px = x + flow;
+    const coarse = noise1(px / (wave * 1.05) + 13.1, seed + 1.3) - 0.5;
+    const mid = ridge(noise1(px / (wave * 0.17) + 41.7, seed + 7.9)) - 0.5;
+    const mid2 = ridge(noise1(px / (wave * 0.067) + 7.3, seed + 13.1)) - 0.5;
+    const fineA = ridge(noise1(px / 23 + 3.3, seed + 31.7)) - 0.5;
+    const fineB = ridge(noise1(px / 9.1 + 8.7, seed + 43.1)) - 0.5;
+    const fineC = noise1(px / 3.3 + 1.9, seed + 57.7) - 0.5;
+    const cell = 11;
+    const gx = Math.floor((x + flow * 0.8) / cell) * cell;
+    const glitch = noise1(gx / (cell * 2.7) + 5.3, seed + 71.3) - 0.5;
+    return clamp01(
+      0.5 + coarse * 0.62 + mid * 0.58 + mid2 * 0.32
+      + fineA * 0.22 + fineB * 0.12 + fineC * 0.07 + glitch * 0.2
+    );
+  }
+
+  // Геометрия кромки: массив точек + фактические верх/низ силуэта.
+  function buildRift(cfg) {
+    const w = cfg.w, step = cfg.step, wave = cfg.wave, amp = cfg.amp, sh = cfg.spike;
+    const flow = cfg.flow, time = cfg.time, baseY = cfg.baseY, seed = cfg.seed;
+    const pts = [];
+    let sum = 0;
+    for (let x = -18; x <= w + 18 + step; x += step) {
+      const shape = riftShape(x, flow, seed, wave);
+      const sp = sh > 0 ? spikeWave(x, flow, seed, time) : 0;
+      const rel = (shape - 0.5) * 2 * amp - sp * sh;
+      pts.push({ x: x, y: 0, rel: rel, sp: sp });
+      sum += rel;
+    }
+    // Центрируем силуэт: средний уровень точно совпадает с базовой линией.
+    const mean = sum / pts.length;
+    let yMax = -1e9, yMin = 1e9;
+    for (const p of pts) {
+      p.y = baseY + (p.rel - mean);
+      if (p.y > yMax) yMax = p.y;
+      if (p.y < yMin) yMin = p.y;
+    }
+    return { pts: pts, yMax: yMax, yMin: yMin };
   }
 
   function fitCanvas(canvas) {
@@ -149,253 +203,410 @@
     ctx.restore();
   }
 
-  // Эллипс как отдельная подтраектория Path2D (без паразитных линий).
-  function addEllipse(p, cx, cy, rx, ry, rot) {
-    const c = Math.cos(rot), s = Math.sin(rot);
-    p.moveTo(cx + rx * c, cy + rx * s);
-    p.ellipse(cx, cy, rx, ry, rot, 0, Math.PI * 2);
-  }
-
-  // ---------- Общий художник рваной кромки ----------
-  // cfg: { w, h, pts, step, xStart, xEnd, line, amp, seed, dir, morphP, glowK, paintInner, postInner }
+  // ---------- Художник разрыва пространства ----------
+  // cfg: { w,h,pts,step,xStart,xEnd,line,amp,spike,seed,dir,morphP,glowK,t,flow,paintInner,postInner }
   // dir = 1  → лист ниже кромки (накатывается снизу вверх);
   // dir = -1 → лист выше кромки (перевёрнутая кромка подвала).
   function paintEdge(ctx, cfg) {
-    const w = cfg.w, h = cfg.h, pts = cfg.pts, step = cfg.step, xStart = cfg.xStart, xEnd = cfg.xEnd;
-    const LINE = cfg.line, AMP = cfg.amp, seed = cfg.seed, dir = cfg.dir, morphP = cfg.morphP;
-    const glowK = cfg.glowK == null ? 1 : cfg.glowK;
+    const w = cfg.w, h = cfg.h, pts = cfg.pts, step = cfg.step;
+    const xStart = cfg.xStart, xEnd = cfg.xEnd;
+    const LINE = cfg.line, AMP = cfg.amp, SH = cfg.spike || 0;
+    const seed = cfg.seed, dir = cfg.dir, glowK = cfg.glowK == null ? 1 : cfg.glowK;
+    const T = cfg.t || 0;
+    const FLOW = cfg.flow || 0;
     const outSign = -dir; // сторона «снаружи» листа (там, где виден предыдущий слой)
 
     function yAt(x) {
       const i = Math.max(0, Math.min(pts.length - 1, Math.round((x - xStart) / step)));
       return pts[i].y;
     }
-    function trace() {
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-    }
-    function clipInside() {
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-      if (dir > 0) {
-        ctx.lineTo(xEnd, h + 24);
-        ctx.lineTo(xStart, h + 24);
-      } else {
-        ctx.lineTo(xEnd, -24);
-        ctx.lineTo(xStart, -24);
-      }
-      ctx.closePath();
-      ctx.clip();
-    }
+    const linePath = new Path2D();
+    linePath.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) linePath.lineTo(pts[i].x, pts[i].y);
 
     const rim = ctx.createLinearGradient(0, 0, w, 0);
-    rim.addColorStop(0, '#a78bfa');
-    rim.addColorStop(0.42, '#67e8f9');
-    rim.addColorStop(0.72, '#c4b5fd');
-    rim.addColorStop(1, '#f0abfc');
+    rim.addColorStop(0, '#b9a2ff');
+    rim.addColorStop(0.28, '#f1edff');
+    rim.addColorStop(0.52, '#8df3ff');
+    rim.addColorStop(0.76, '#f3c8ff');
+    rim.addColorStop(1, '#a78bfa');
 
-    const fog = ctx.createLinearGradient(0, 0, w, 0);
-    fog.addColorStop(0, 'rgba(167, 139, 250, 0.17)');
-    fog.addColorStop(0.45, 'rgba(103, 232, 249, 0.15)');
-    fog.addColorStop(0.78, 'rgba(196, 181, 253, 0.13)');
-    fog.addColorStop(1, 'rgba(240, 171, 252, 0.17)');
-
-    // 1. Туманная дымка снаружи кромки (на предыдущем слое). Широкие мягкие
-    //    мазки без чёткой линии — туман «дышит» вдоль всей рваной границы.
+    // 1. Узкий энергетический ореол снаружи (на старом экране) — без «водяной» дымки.
     ctx.save();
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 2.2;
+    ctx.lineCap = 'butt';
+    ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = glowK;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    trace(); ctx.strokeStyle = 'rgba(110, 80, 230, 0.05)'; ctx.lineWidth = Math.max(48, AMP * 0.95); ctx.stroke();
-    trace(); ctx.strokeStyle = 'rgba(56, 189, 248, 0.055)'; ctx.lineWidth = Math.max(22, AMP * 0.46); ctx.stroke();
-    trace(); ctx.strokeStyle = fog; ctx.lineWidth = 11; ctx.stroke();
+    ctx.strokeStyle = 'rgba(109, 76, 255, 0.075)';
+    ctx.lineWidth = Math.max(30, AMP * 0.62);
+    ctx.stroke(linePath);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.085)';
+    ctx.lineWidth = Math.max(11, AMP * 0.2);
+    ctx.stroke(linePath);
+    ctx.globalAlpha = glowK * 0.18;
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 4.2;
+    ctx.stroke(linePath);
     ctx.restore();
 
-    // 2. Внутренности листа: фон, туманности у кромки, дымка, светящаяся кайма, пыль.
+    // 2. Внутренности листа — всё, что ниже/выше рваного контура, обрезается им.
     ctx.save();
-    clipInside();
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.lineTo(xEnd, dir > 0 ? h + 30 : -30);
+    ctx.lineTo(xStart, dir > 0 ? h + 30 : -30);
+    ctx.closePath();
+    ctx.clip();
+
     cfg.paintInner(ctx);
 
-    // Туманная пелена, наползающая с кромки внутрь листа (плавный градиент).
+    // Энергия вдоль самой кромки изнутри — идёт по всем зубцам и языкам.
     ctx.save();
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 2.2;
+    ctx.lineCap = 'butt';
     ctx.globalAlpha = glowK;
-    const span = AMP + 150;
+    // Разрывная энергия: штрих идёт не сплошной линией, а рваными сегментами,
+    // чтобы кромка читалась как трещина, а не как неоновая обводка.
+    ctx.setLineDash([30, 15, 10, 20, 54, 12]);
+    ctx.lineDashOffset = -FLOW * 1.4;
+    ctx.strokeStyle = 'rgba(124, 92, 246, 0.11)';
+    ctx.lineWidth = Math.max(20, AMP * 0.36);
+    ctx.stroke(linePath);
+    ctx.strokeStyle = 'rgba(103, 232, 249, 0.1)';
+    ctx.lineWidth = Math.max(6, AMP * 0.12);
+    ctx.stroke(linePath);
+    ctx.setLineDash([]);
+
+    // Короткая пелена у кромки — только чтобы смягчить стык с фоном листа.
+    const span = AMP * 0.55 + 40;
     const haze = ctx.createLinearGradient(0, LINE, 0, LINE + dir * span);
-    haze.addColorStop(0, 'rgba(170, 150, 255, 0.2)');
-    haze.addColorStop(0.18, 'rgba(128, 110, 245, 0.11)');
-    haze.addColorStop(0.5, 'rgba(110, 96, 235, 0.04)');
-    haze.addColorStop(1, 'rgba(128, 110, 245, 0)');
+    haze.addColorStop(0, 'rgba(196, 181, 253, 0.2)');
+    haze.addColorStop(0.28, 'rgba(139, 92, 246, 0.1)');
+    haze.addColorStop(0.65, 'rgba(56, 189, 248, 0.04)');
+    haze.addColorStop(1, 'rgba(56, 189, 248, 0)');
     ctx.fillStyle = haze;
     ctx.fillRect(0, 0, w, h);
-
-    // Мягкая светящаяся кайма изнутри (без резкой неоновой обводки).
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    trace(); ctx.strokeStyle = 'rgba(139, 92, 246, 0.11)'; ctx.lineWidth = 16; ctx.stroke();
-    trace(); ctx.strokeStyle = 'rgba(103, 232, 249, 0.12)'; ctx.lineWidth = 6; ctx.stroke();
-    trace(); ctx.strokeStyle = rim; ctx.globalAlpha = glowK * 0.26; ctx.lineWidth = 1.6; ctx.stroke();
     ctx.restore();
 
-    // Необязательная пост-обработка внутри листа (например, бесшовный стык подвала).
+    // Кристаллические грани-осколки, «впаянные» в лист вдоль разрыва.
+    const rngS = mulberry32(seed * 40503 + 149);
+    const shardN = Math.max(20, Math.round(w / 46));
+    const facets = [
+      'rgba(167, 139, 250, 0.16)', 'rgba(103, 232, 249, 0.13)',
+      'rgba(240, 171, 252, 0.11)', 'rgba(255, 255, 255, 0.075)',
+      'rgba(7, 5, 24, 0.32)', 'rgba(196, 181, 253, 0.1)'
+    ];
+    for (let i = 0; i < shardN; i++) {
+      const sx = rngS() * w;
+      const y0 = yAt(sx);
+      const depth = 6 + Math.pow(rngS(), 1.7) * (AMP * 0.8 + 28);
+      const len = 7 + rngS() * 40;
+      const skew = (rngS() - 0.5) * len * 1.7;
+      ctx.fillStyle = facets[Math.floor(rngS() * facets.length)];
+      ctx.beginPath();
+      ctx.moveTo(sx, y0 + dir);
+      ctx.lineTo(sx + len * 0.55, y0 + dir * depth * 0.42);
+      ctx.lineTo(sx + skew, y0 + dir * depth);
+      ctx.lineTo(sx - len * 0.45, y0 + dir * depth * 0.3);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Тонкие трещины, расходящиеся от разрыва внутрь листа.
+    const rngC = mulberry32(seed * 2246822519 + 37);
+    const crackN = Math.max(8, Math.round(w / 130));
+    ctx.save();
+    ctx.strokeStyle = 'rgba(233, 228, 255, 0.4)';
+    ctx.lineWidth = 1;
+    ctx.lineJoin = 'miter';
+    for (let i = 0; i < crackN; i++) {
+      let cx = rngC() * w;
+      let cy = yAt(cx) + dir * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      const segs = 2 + Math.floor(rngC() * 2);
+      for (let s = 0; s < segs; s++) {
+        const len = 8 + rngC() * 20;
+        cx += (rngC() - 0.5) * len * 1.25;
+        cy += dir * len * (0.62 + rngC() * 0.5);
+        ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Искры-пиксели и звёздная пыль внутри листа вдоль кромки.
+    const sparkBins = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    const sparkStyles = [
+      'rgba(255, 255, 255, 0.92)', 'rgba(206, 242, 255, 0.82)',
+      'rgba(196, 181, 253, 0.72)', 'rgba(240, 171, 252, 0.55)'
+    ];
+    const rngP = mulberry32(seed * 104729 + 503);
+    const sparkN = Math.min(520, Math.max(140, Math.round(w * 0.36)));
+    const sparkFall = AMP * 0.95 + 34;
+    for (let i = 0; i < sparkN; i++) {
+      const sx = rngP() * w;
+      const dist = 1 + Math.pow(rngP(), 1.8) * sparkFall;
+      const sy = yAt(sx) + dir * dist;
+      if (sy < -6 || sy > h + 6) continue;
+      const size = 0.7 + Math.pow(rngP(), 2.4) * 2.2;
+      const wide = size * (1 + rngP() * 1.8);
+      const pick = rngP();
+      const b = pick < 0.42 ? 0 : pick < 0.68 ? 1 : pick < 0.88 ? 2 : 3;
+      sparkBins[b].rect(sx, sy, wide, size);
+    }
+    ctx.save();
+    ctx.globalAlpha = glowK * (0.86 + (T ? 0.14 * Math.sin(T * 2.1) : 0));
+    for (let b = 0; b < sparkBins.length; b++) {
+      ctx.fillStyle = sparkStyles[b];
+      ctx.fill(sparkBins[b]);
+    }
+    ctx.restore();
+
     if (cfg.postInner) cfg.postInner(ctx);
+    ctx.restore(); // конец внутренностей
 
-    // Светлая «пена» и звёздная пыль внутри листа вдоль кромки.
-    const foamDefs = [
-      { style: 'rgba(234, 228, 255, 0.82)', path: new Path2D() },
-      { style: 'rgba(206, 196, 255, 0.58)', path: new Path2D() },
-      { style: 'rgba(160, 226, 255, 0.5)', path: new Path2D() },
-      { style: 'rgba(150, 135, 250, 0.4)', path: new Path2D() }
+    // 3. Электрические дуги-трещины, вырывающиеся наружу.
+    const rngA = mulberry32(seed * 3571 + 307);
+    const arcN = Math.max(12, Math.round(w / 72));
+    const arcCols = [
+      'rgba(241, 237, 255, 0.9)', 'rgba(141, 243, 255, 0.8)',
+      'rgba(196, 181, 253, 0.8)', 'rgba(243, 200, 255, 0.7)'
     ];
-    const rngF = mulberry32(seed * 104729 + 503);
-    const foamCount = Math.min(1500, Math.max(320, Math.round(w * 0.95)));
-    const inFall = AMP * 1.0 + 28;
-    for (let i = 0; i < foamCount; i++) {
-      const fx = rngF() * w;
-      const u = rngF();
-      const dist = 0.5 + Math.pow(u, 2.3) * inFall;
-      const fs = 0.4 + Math.pow(rngF(), 2.6) * 1.9;
-      const sx = fs * (1 + rngF() * 1.6);
-      const fy = yAt(fx) - dir * dist;
-      if (fy < -8 || fy > h + 8) continue;
-      const b = Math.floor(rngF() * foamDefs.length);
-      addEllipse(foamDefs[b].path, fx, fy, sx, fs, 0);
-    }
-
-    // Звёздная пыль вокруг кромки (внутри листа).
-    const rngD = mulberry32(seed * 2654435761 + 347);
-    const dustCount = Math.min(260, Math.round(w / 4.6));
-    const dustSpan = AMP * 2.2 + 120;
-    for (let i = 0; i < dustCount; i++) {
-      const x = rngD() * w;
-      const dy = (rngD() + rngD() - 1) * dustSpan;
-      const r = 0.35 + rngD() * rngD() * 1.7;
-      const col = STAR_COLORS[Math.floor(rngD() * STAR_COLORS.length)];
-      const aBase = 0.3 + rngD() * 0.6;
-      const y = yAt(x) + dy;
-      if (y < 2 || y > h - 2) continue;
-      const alpha = Math.max(0.06, aBase * (1 - Math.abs(dy) / (dustSpan * 1.15)));
-      ctx.fillStyle = 'rgba(' + col.join(',') + ',' + alpha.toFixed(3) + ')';
-      ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fill();
-      if (r > 1.3) {
-        ctx.fillStyle = 'rgba(' + col.join(',') + ',' + (alpha * 0.16).toFixed(3) + ')';
-        ctx.beginPath();
-        ctx.arc(x, y, r * 3.2, 0, Math.PI * 2);
-        ctx.fill();
+    ctx.save();
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 3;
+    for (let i = 0; i < arcN; i++) {
+      const ax = rngA() * w;
+      const ay = yAt(ax) + outSign * 1.5;
+      const len = 7 + Math.pow(rngA(), 1.7) * (AMP * 0.72 + 10);
+      const skew = (rngA() - 0.5) * len * 0.9;
+      const jx = (rngA() - 0.5) * 7;
+      const mx = ax + skew * 0.5 + jx;
+      const my = ay + outSign * len * 0.55;
+      const bx = ax + skew;
+      const by = ay + outSign * len;
+      const col = arcCols[Math.floor(rngA() * arcCols.length)];
+      const speed = 1.7 + rngA() * 2.8;
+      const phase = rngA() * 6.283;
+      const base = 0.35 + rngA() * 0.55;
+      const wd = 0.9 + rngA() * 0.7;
+      const pulse = T ? 0.55 + 0.45 * Math.sin(T * speed + phase) : 0.85;
+      const alpha = glowK * base * pulse;
+      if (T && pulse > 0.62) {
+        ctx.globalAlpha = alpha * 0.32;
+        ctx.strokeStyle = 'rgba(124, 92, 246, 0.9)';
+        ctx.lineWidth = 4.4;
+        ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(mx, my); ctx.lineTo(bx, by); ctx.stroke();
       }
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = wd;
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(mx, my); ctx.lineTo(bx, by); ctx.stroke();
     }
-    for (const d of foamDefs) { ctx.fillStyle = d.style; ctx.fill(d.path); }
     ctx.restore();
 
-    // 3. Туманные клочья снаружи, парящие над кромкой.
-    const rngM = mulberry32(seed * 911 + 401);
-    const puffCount = Math.max(4, Math.round(w / 210));
-    for (let i = 0; i < puffCount; i++) {
-      const cx = (0.05 + rngM() * 0.9) * w;
-      const r = 66 + rngM() * 96;
-      const dy = 12 + rngM() * (AMP * 0.5 + 6);
-      const cy = yAt(cx) + outSign * dy;
-      if (cy < -r || cy > h + r) continue;
-      const col = MIST_COLORS[Math.floor(rngM() * MIST_COLORS.length)];
-      const a = 0.045 + rngM() * 0.05;
-      const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-      gr.addColorStop(0, 'rgba(' + col + ',' + a.toFixed(3) + ')');
-      gr.addColorStop(0.6, 'rgba(' + col + ',' + (a * 0.35).toFixed(3) + ')');
-      gr.addColorStop(1, 'rgba(' + col + ',0)');
-      ctx.fillStyle = gr;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, r * 1.45, r * 0.66, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 4. Россыпь крупинок цвета листа, «отлетающих» на предыдущий слой.
-    const slabDefs = [
-      { style: slabA(0.96), path: new Path2D() },
-      { style: slabA(0.74), path: new Path2D() },
-      { style: slabA(0.52), path: new Path2D() },
-      { style: slabA(0.34), path: new Path2D() },
-      { style: liftA(0.9), path: new Path2D() },
-      { style: liftA(0.55), path: new Path2D() }
+    // 4. Осколки-треугольники, отлетающие от разрыва наружу.
+    const rngF = mulberry32(seed * 7919 + 211);
+    const shardCount = Math.max(18, Math.round(w / 52));
+    const shardFills = [
+      slabA(0.94), slabA(0.84), liftA(0.92), 'rgba(167, 139, 250, 0.56)',
+      'rgba(103, 232, 249, 0.5)', 'rgba(244, 244, 255, 0.72)'
     ];
+    const shardEdges = [
+      null, null, 'rgba(196, 181, 253, 0.55)', 'rgba(196, 181, 253, 0.7)',
+      'rgba(141, 243, 255, 0.65)', 'rgba(255, 255, 255, 0.85)'
+    ];
+    ctx.save();
+    ctx.lineJoin = 'miter';
+    for (let i = 0; i < shardCount; i++) {
+      const cx = rngF() * w;
+      const baseDy = 4 + Math.pow(rngF(), 1.45) * (AMP * 0.98 + 10);
+      const len = 3 + Math.pow(rngF(), 1.9) * (AMP * 0.42 + 8);
+      const wid = len * (0.2 + rngF() * 0.3);
+      const ang = outSign * Math.PI / 2 + (rngF() - 0.5) * 1.6;
+      const ph = rngF() * 6.283;
+      const sp = 0.5 + rngF() * 1.1;
+      const wob = 1 + rngF() * 0.9;
+      // Тёмных осколков ткани больше, чем ярких — светятся только единицы.
+      const bin = Math.floor(rngF() * rngF() * shardFills.length);
+      const ox = T ? Math.sin(T * sp + ph) * 4 * wob : 0;
+      const oy = T ? Math.cos(T * sp * 0.8 + ph) * 3 : 0;
+      const px = cx + ox;
+      const py = yAt(cx) + outSign * (baseDy + oy);
+      if (py < -30 || py > h + 30) continue;
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(len * 0.55, 0);
+      ctx.lineTo(-len * 0.38, wid);
+      ctx.lineTo(-len * 0.12, 0);
+      ctx.lineTo(-len * 0.42, -wid * 0.85);
+      ctx.closePath();
+      ctx.fillStyle = shardFills[bin];
+      ctx.fill();
+      if (shardEdges[bin]) {
+        ctx.strokeStyle = shardEdges[bin];
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // 5. Горизонтальные глитч-полосы — «пространство рвётся по строкам».
     const rngG = mulberry32(seed * 2654435761 + 131);
-    const grainCount = Math.min(2400, Math.max(520, Math.round(w * 1.2)));
-    const grainFall = Math.max(AMP * 1.7 + 16, 74);
-    for (let i = 0; i < grainCount; i++) {
-      const gx = rngG() * w;
-      const u = rngG();
-      const dist = 1 + Math.pow(u, 2.15) * grainFall;
-      const gs = 0.45 + Math.pow(rngG(), 2.7) * 2.5;
-      const sx = gs * (1 + rngG() * 1.9);
-      const gy = yAt(gx) + outSign * dist;
-      if (gy < -10 || gy > h + 10) continue;
-      const pick = rngG();
-      const b = pick < 0.24 ? 0 : pick < 0.5 ? 1 : pick < 0.76 ? 2 : pick < 0.89 ? 3 : pick < 0.95 ? 4 : 5;
-      addEllipse(slabDefs[b].path, gx, gy, sx, gs, 0);
-    }
-
-    // Отдельные «брызги»-островки: стайки капель, оторвавшихся от кромки.
-    const rngCl = mulberry32(seed * 7919 + 211);
-    const clCount = Math.max(5, Math.round(w / 105));
-    for (let i = 0; i < clCount; i++) {
-      const cx = rngCl() * w;
-      const baseDy = 6 + rngCl() * (AMP * 0.95 + 8);
-      const r0 = 1.5 + rngCl() * rngCl() * 4.4;
-      const n = 3 + Math.floor(rngCl() * 10);
-      const cy0 = yAt(cx) + outSign * (baseDy + morphP * 4);
-      for (let j = 0; j < n; j++) {
-        const ox = (rngCl() + rngCl() - 1) * r0 * 4.6;
-        const oy = (rngCl() + rngCl() - 1) * r0 * 3.4;
-        const gx = cx + ox;
-        const gy = cy0 + outSign * (Math.abs(oy) * 0.55 + oy * 0.45);
-        if (gx < -8 || gx > w + 8 || gy < -8 || gy > h + 8) continue;
-        const rr = Math.max(0.4, r0 * (0.16 + rngCl() * rngCl() * 0.62));
-        const st = 1 + rngCl() * 1.2;
-        const rot = (rngCl() - 0.5) * 0.9;
-        const pick = rngCl();
-        const b = pick < 0.5 ? 0 : pick < 0.76 ? 1 : pick < 0.92 ? 2 : 3;
-        addEllipse(slabDefs[b].path, gx, gy, rr * st, rr, rot);
-      }
-    }
-    for (const d of slabDefs) { ctx.fillStyle = d.style; ctx.fill(d.path); }
-
-    // 5. Сухие «волоски»/мазки, тянущиеся от кромки наружу (эффект рваной бумаги).
-    const rngH = mulberry32(seed * 3571 + 307);
-    const hairCount = Math.max(36, Math.round(w / 13));
-    const hairDefs = [
-      { style: slabA(0.8), wd: 1.3, path: new Path2D() },
-      { style: slabA(0.62), wd: 2.3, path: new Path2D() },
-      { style: slabA(0.45), wd: 3.6, path: new Path2D() },
-      { style: liftA(0.62), wd: 1.5, path: new Path2D() }
+    const barBins = [new Path2D(), new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    const barStyles = [
+      'rgba(255, 255, 255, 0.86)', 'rgba(190, 232, 255, 0.72)',
+      'rgba(196, 181, 253, 0.66)', liftA(0.82), slabA(0.88)
     ];
-    for (let i = 0; i < hairCount; i++) {
-      const hx = rngH() * w;
-      const hy = yAt(hx) + outSign * 1;
-      const len = 4 + Math.pow(rngH(), 1.9) * (AMP * 0.62 + 12);
-      const dx = (rngH() - 0.5) * len * 0.5;
-      const bend = (rngH() - 0.5) * len * 0.35;
-      const d = hairDefs[Math.floor(rngH() * hairDefs.length)];
-      d.path.moveTo(hx, hy);
-      d.path.quadraticCurveTo(hx + dx * 0.35 + bend, hy + outSign * len * 0.55, hx + dx, hy + outSign * len);
+    const barN = Math.min(420, Math.max(90, Math.round(w * 0.28)));
+    const barFall = AMP * 1.55 + 30;
+    for (let i = 0; i < barN; i++) {
+      const gx = rngG() * w;
+      const dist = 2 + Math.pow(rngG(), 1.85) * barFall;
+      const gy = yAt(gx) + outSign * dist;
+      const len = 2 + Math.pow(rngG(), 2.1) * 26;
+      const th = 0.8 + Math.pow(rngG(), 2) * 1.7;
+      const ph = rngG() * 6.283;
+      const sp = 0.5 + rngG() * 0.9;
+      const drift = T ? Math.sin(T * sp + ph) * 5 : 0;
+      const pick = rngG();
+      const b = pick < 0.34 ? 0 : pick < 0.56 ? 1 : pick < 0.76 ? 2 : pick < 0.9 ? 3 : 4;
+      if (gy < -8 || gy > h + 8) continue;
+      barBins[b].rect(gx + drift, gy, len, th);
     }
     ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const d of hairDefs) {
-      ctx.strokeStyle = d.style;
-      ctx.lineWidth = d.wd;
-      ctx.stroke(d.path);
+    ctx.globalAlpha = glowK;
+    for (let b = 0; b < barBins.length; b++) {
+      ctx.fillStyle = barStyles[b];
+      ctx.fill(barBins[b]);
     }
     ctx.restore();
 
-    // 6. Тонкий светящийся контур по самой рваной границе (едва заметный).
+    // 6. Звёздная пыль и пиксельные искры, выброшенные наружу.
+    const rngD = mulberry32(seed * 15485863 + 71);
+    const dustBins = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    const dustStyles = [
+      'rgba(255, 255, 255, 0.95)', 'rgba(190, 226, 255, 0.82)',
+      'rgba(196, 181, 253, 0.72)', 'rgba(240, 171, 252, 0.55)'
+    ];
+    const dustN = Math.min(420, Math.max(100, Math.round(w * 0.24)));
+    const dustFall = AMP * 1.45 + 26;
+    for (let i = 0; i < dustN; i++) {
+      const sx = rngD() * w;
+      const dist = 2 + Math.pow(rngD(), 1.55) * dustFall;
+      const sy = yAt(sx) + outSign * dist;
+      const size = 0.7 + Math.pow(rngD(), 3) * 2.3;
+      const ph = rngD() * 6.283;
+      const pick = rngD();
+      const b = pick < 0.46 ? 0 : pick < 0.72 ? 1 : pick < 0.9 ? 2 : 3;
+      if (sy < -8 || sy > h + 8) continue;
+      const dx = T ? Math.sin(T * 0.7 + ph) * 1.6 : 0;
+      dustBins[b].rect(sx + dx, sy, size, size);
+    }
     ctx.save();
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.globalAlpha = glowK;
-    trace(); ctx.strokeStyle = 'rgba(200, 190, 255, 0.2)'; ctx.lineWidth = 1.3; ctx.stroke();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = glowK * (0.85 + (T ? 0.15 * Math.sin(T * 1.7 + 1.1) : 0));
+    for (let b = 0; b < dustBins.length; b++) {
+      ctx.fillStyle = dustStyles[b];
+      ctx.fill(dustBins[b]);
+    }
+    ctx.restore();
+
+    // 7. Крупные блики-звёздочки на кромке (мерцают в покое).
+    const rngL = mulberry32(seed * 49979687 + 17);
+    const glintN = Math.max(4, Math.round(w / 240));
+    for (let i = 0; i < glintN; i++) {
+      const gx = (0.06 + rngL() * 0.88) * w;
+      const dist = 3 + rngL() * (AMP * 0.42);
+      const gy = yAt(gx) + outSign * dist;
+      const rad = 7 + rngL() * 13;
+      const speed = 1.4 + rngL() * 2.2;
+      const ph = rngL() * 6.283;
+      const base = 0.35 + rngL() * 0.45;
+      const tw = T ? 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(T * speed + ph), 1.6) : 0.85;
+      if (gy < -rad * 2 || gy > h + rad * 2) continue;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = glowK * base * tw;
+      const gr = ctx.createRadialGradient(gx, gy, 0, gx, gy, rad);
+      gr.addColorStop(0, 'rgba(255,255,255,0.95)');
+      gr.addColorStop(0.25, 'rgba(190,220,255,0.55)');
+      gr.addColorStop(0.6, 'rgba(139,92,246,0.2)');
+      gr.addColorStop(1, 'rgba(139,92,246,0)');
+      ctx.fillStyle = gr;
+      ctx.beginPath(); ctx.arc(gx, gy, rad, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(gx - rad * 0.85, gy); ctx.lineTo(gx + rad * 0.85, gy);
+      ctx.moveTo(gx, gy - rad * 1.35); ctx.lineTo(gx, gy + rad * 1.35);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 8. Раскалённая кайма по самому контуру разрыва + белые пики.
+    ctx.save();
+    ctx.lineJoin = 'miter';
+    ctx.miterLimit = 2.4;
+    ctx.lineCap = 'butt';
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = glowK * 0.55;
+    ctx.strokeStyle = 'rgba(124, 92, 246, 0.7)';
+    ctx.lineWidth = Math.max(8, AMP * 0.17);
+    ctx.stroke(linePath);
+    ctx.globalAlpha = glowK * 0.62;
+    ctx.strokeStyle = 'rgba(103, 232, 249, 0.6)';
+    ctx.lineWidth = Math.max(3, AMP * 0.06);
+    ctx.stroke(linePath);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = glowK * 0.9;
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 1.7;
+    // Кайма тоже рвётся: длинные и короткие штрихи с пропусками.
+    ctx.setLineDash([52, 6, 16, 9, 80, 13, 24, 7, 9, 11]);
+    ctx.lineDashOffset = -FLOW * 2.1;
+    ctx.stroke(linePath);
+    ctx.setLineDash([]);
+
+    // Белая «раскалённая» кромка на языках и высоких зубцах.
+    let hot = null;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+    ctx.lineWidth = 1.25;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const isHot = p.sp > 0.26 || (p.rel < -(AMP * 0.3 + SH * 0.35));
+      if (isHot) {
+        if (!hot) { hot = new Path2D(); hot.moveTo(p.x, p.y); } else hot.lineTo(p.x, p.y);
+      } else if (hot) {
+        ctx.stroke(hot);
+        hot = null;
+      }
+    }
+    if (hot) ctx.stroke(hot);
+
+    // Светящиеся кончики самых высоких языков.
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 2; i < pts.length - 2; i++) {
+      const p = pts[i];
+      if (p.sp > 0.52 && p.sp >= pts[i - 1].sp && p.sp > pts[i + 1].sp) {
+        const rr = 7 + p.sp * 14;
+        const gr = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rr);
+        gr.addColorStop(0, 'rgba(255,255,255,' + (0.7 * glowK).toFixed(3) + ')');
+        gr.addColorStop(0.35, 'rgba(180,225,255,' + (0.32 * glowK).toFixed(3) + ')');
+        gr.addColorStop(1, 'rgba(139,92,246,0)');
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = gr;
+        ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, Math.PI * 2); ctx.fill();
+      }
+    }
     ctx.restore();
   }
 
@@ -484,7 +695,8 @@
     canvas: turnCanvas,
     seed: Number(turnCanvas.dataset.seed) || 1,
     w: 0, h: 0, dpr: 1,
-    q: 0, ready: false, lastKey: null, done: false,
+    q: 0, time: 0, ready: false, lastKey: null, done: false,
+    edgeT: 1e5,
     prev: turnEl.querySelector('.hero, .page-head'),
     prevOp: '1.000'
   } : null;
@@ -495,10 +707,10 @@
     return {
       el: el,
       canvas: canvas,
+      body: el.querySelector('.sheet-body'),
       seed: Number(canvas.dataset.seed) || 1,
       w: 0, h: 0, dpr: 1,
-      revealed: false,
-      drawnKey: ''
+      revealed: false, rising: false, clip: ''
     };
   }).filter(Boolean);
 
@@ -525,12 +737,13 @@
     }
   }
 
-  // Полный кадр перелистывания при прогрессе q (0 — кромка у нижнего края
-  // экрана, 1 — кромка полностью ушла за верх и виден чистый фон листа).
-  function drawTurn(t, q) {
+  // Полный кадр перелистывания при прогрессе q и времени idle-анимации time.
+  // q = 0 — старый экран; q = INTRO — контент погас, разрыв ещё за экраном;
+  // q = 1 — разрыв ушёл за верх, виден чистый фон листа.
+  function drawTurn(t, q, time) {
     const ctx = t.canvas.getContext('2d');
     if (!ctx) return;
-    const w = t.w, h = t.h, dpr = t.dpr, AMP = view.amp;
+    const w = t.w, h = t.h, dpr = t.dpr, AMP = view.amp, SH = view.spike;
     const bg = getBg(t.seed, w, h, dpr);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -538,55 +751,56 @@
 
     if (q >= doneQ()) {
       ctx.drawImage(bg, 0, 0, w, h);
+      t.edgeT = -1e5;
+      return;
+    }
+    const p = clamp01((q - INTRO) / (1 - INTRO));
+    if (p <= 0) {
+      // Разрыв ещё не начался: холст прозрачный, виден только старый экран.
+      t.edgeT = h + 400;
       return;
     }
 
-    // Базовый уровень кромки в координатах экрана: от «чуть ниже низа» до «чуть выше верха».
-    const E = (h + AMP) - q * (h + 2 * AMP + 4);
-    const morphP = reduceMotion ? 0.5 : q;
-    const phase = morphP * 320;
+    const reduce = reduceMotion;
+    const T = reduce ? 0 : time;
+    const flow = (reduce ? 0 : p * 300 + T * 13);
+    // Базовая линия идёт от «чуть ниже низа» до «чуть выше верха».
+    const E = (h + view.reach) - p * (h + 2 * view.reach);
     const wave = Math.max(340, Math.min(w * 0.9, 1080));
     const step = w > 760 ? 3 : 2.6;
-    const pts = [];
-    let meanY = 0;
-    for (let x = -16; x <= w + 16 + step; x += step) {
-      const y = E + (tornShape(x, phase, t.seed, wave) - 0.5) * 2 * AMP;
-      pts.push({ x: x, y: y });
-      meanY += y;
-    }
-    // Центрируем силуэт относительно E: средний уровень кромки всегда точно
-    // совпадает с базовой линией (иначе у разных seed/фаз кромка «уплывает»
-    // вверх-вниз и теряет размах).
-    const centerShift = E - meanY / pts.length;
-    for (const p of pts) p.y += centerShift;
-    const glowK = 1 - smoothstep(q, 0.86, 0.995);
+    const geo = buildRift({
+      w: w, baseY: E, amp: AMP, spike: SH, seed: t.seed, flow: flow, wave: wave, step: step, time: T
+    });
+    // Нижняя точка кромки: по ней обрезается содержимое листа, чтобы карточки
+    // не вылезали поверх разрыва.
+    t.edgeT = geo.yMax + 10;
+    const morphP = reduce ? 0.5 : p;
 
     paintEdge(ctx, {
-      w: w, h: h, pts: pts, step: step, xStart: pts[0].x, xEnd: pts[pts.length - 1].x,
-      line: E, amp: AMP, seed: t.seed, dir: 1, morphP: morphP, glowK: glowK,
+      w: w, h: h, pts: geo.pts, step: step,
+      xStart: geo.pts[0].x, xEnd: geo.pts[geo.pts.length - 1].x,
+      line: E, amp: AMP, spike: SH, seed: t.seed, dir: 1,
+      morphP: morphP, glowK: 1, t: T, flow: flow,
       paintInner: function (c) {
-        // Лёгкая вертикальная параллакс-подложка: фон листа «наезжает» снизу
-        // вместе с кромкой и плавно встаёт на место к концу прохода, поэтому
-        // лист ощущается движущимся вверх, а не просто открывающимся маской.
-        const bgShift = reduceMotion ? 0 : (1 - q) * (1 - q) * h * 0.35;
+        // Лёгкий параллакс фона листа: он наезжает снизу и встаёт на место к концу.
+        const bgShift = reduce ? 0 : (1 - q) * (1 - q) * h * 0.2;
         c.fillStyle = SLAB;
         c.fillRect(0, 0, w, h);
         c.drawImage(bg, 0, bgShift, w, h);
-        // Туманности, «переливающиеся» вдоль кромки (внутри листа).
+        // Туманности, «переливающиеся» вдоль разрыва (внутри листа).
         c.save();
-        c.globalAlpha = glowK;
-        glow(c, w * (0.16 + 0.03 * morphP), E + AMP * 0.25, Math.max(320, w * 0.36), AMP * 2.1 + 90, [
-          [0, 'rgba(139, 92, 246, 0.4)'],
-          [0.55, 'rgba(139, 92, 246, 0.13)'],
+        glow(c, w * (0.14 + 0.05 * morphP), E + AMP * 0.35, Math.max(300, w * 0.34), AMP * 1.7 + 70, [
+          [0, 'rgba(139, 92, 246, 0.34)'],
+          [0.55, 'rgba(139, 92, 246, 0.11)'],
           [1, 'rgba(139, 92, 246, 0)']
         ]);
-        glow(c, w * (0.8 - 0.04 * morphP), E + AMP * 0.55, Math.max(280, w * 0.32), AMP * 1.9 + 76, [
-          [0, 'rgba(34, 211, 238, 0.23)'],
-          [0.6, 'rgba(34, 211, 238, 0.07)'],
+        glow(c, w * (0.84 - 0.06 * morphP), E + AMP * 0.6, Math.max(260, w * 0.3), AMP * 1.5 + 60, [
+          [0, 'rgba(34, 211, 238, 0.2)'],
+          [0.6, 'rgba(34, 211, 238, 0.06)'],
           [1, 'rgba(34, 211, 238, 0)']
         ]);
-        glow(c, w * (0.52 + 0.05 * (morphP - 0.5)), E + AMP * 0.65, Math.max(230, w * 0.26), AMP * 1.7 + 56, [
-          [0, 'rgba(244, 114, 182, 0.18)'],
+        glow(c, w * (0.52 + 0.06 * (morphP - 0.5)), E + AMP * 0.7, Math.max(220, w * 0.24), AMP * 1.4 + 48, [
+          [0, 'rgba(244, 114, 182, 0.15)'],
           [0.6, 'rgba(244, 114, 182, 0.05)'],
           [1, 'rgba(244, 114, 182, 0)']
         ]);
@@ -595,7 +809,7 @@
     });
   }
 
-  // ---------- Рваная кромка подвала (лист → тёмный космос) ----------
+  // ---------- Кромка подвала (лист → тёмный космос) ----------
   function drawFooter() {
     if (!footerCanvas) return;
     const w = footerCanvas.clientWidth;
@@ -610,23 +824,19 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const center = h * 0.54;
-    const amp = Math.min(h * 0.27, 54);
+    const center = h * 0.6;
+    const amp = Math.max(16, Math.min(h * 0.2, 42));
+    const spike = Math.round(amp * 0.85);
     const wave = Math.max(280, Math.min(w * 0.8, 900));
     const step = w > 760 ? 3 : 2.6;
-    const pts = [];
-    let meanY = 0;
-    for (let x = -16; x <= w + 16 + step; x += step) {
-      const y = center + (tornShape(x, 73, seed, wave) - 0.5) * 2 * amp;
-      pts.push({ x: x, y: y });
-      meanY += y;
-    }
-    const centerShift = center - meanY / pts.length;
-    for (const p of pts) p.y += centerShift;
+    const flow = 73;
+    const geo = buildRift({ w: w, baseY: center, amp: amp, spike: spike, seed: seed, flow: flow, wave: wave, step: step, time: 0 });
 
     paintEdge(ctx, {
-      w: w, h: h, pts: pts, step: step, xStart: pts[0].x, xEnd: pts[pts.length - 1].x,
-      line: center, amp: amp, seed: seed, dir: -1, morphP: 0.5, glowK: 1,
+      w: w, h: h, pts: geo.pts, step: step,
+      xStart: geo.pts[0].x, xEnd: geo.pts[geo.pts.length - 1].x,
+      line: center, amp: amp, spike: spike, seed: seed, dir: -1,
+      morphP: 0.5, glowK: 1, t: 0, flow: flow,
       paintInner: function (c) {
         c.fillStyle = SLAB;
         c.fillRect(0, 0, w, h);
@@ -665,8 +875,7 @@
           c.fill();
         }
       },
-      // Верхние 34px — ровно цвет --slab (бесшовный стык с низом листа,
-      // перекрывает дымку и кайму, чтобы на стыке не было видно шва).
+      // Верхние 34px — ровно цвет --slab (бесшовный стык с низом листа).
       postInner: function (c) {
         const fade = c.createLinearGradient(0, 0, 0, 34);
         fade.addColorStop(0, slabA(1));
@@ -677,10 +886,41 @@
     });
   }
 
-  // ---------- Скролл: кромка следует за скроллом с лёгкой инерцией ----------
+  // ---------- Скролл: кромка следует за скроллом с инерцией и живёт в покое ----------
   let rafId = 0;
   let lastTs = 0;
   let resizeTimer = 0;
+
+  function setRising(flag) {
+    for (const s of sheets) {
+      if (s.rising === flag) continue;
+      s.rising = flag;
+      s.el.classList.toggle('is-rising', flag);
+      if (!flag && s.body) {
+        s.clip = '';
+        s.body.style.clipPath = '';
+      }
+    }
+  }
+
+  // Обрезаем содержимое листа по нижней точке разрыва: всё, что выше неё,
+  // ещё не показано, всё, что ниже — уже видно на листе.
+  function updateClip(edgeT) {
+    for (const s of sheets) {
+      if (!s.body) continue;
+      const top = s.body.getBoundingClientRect().top;
+      let clip = edgeT - top;
+      if (clip < 0) clip = 0;
+      const maxClip = (s.h || view.h) + 200;
+      if (clip > maxClip) clip = maxClip;
+      const v = Math.round(clip * 2) / 2;
+      const val = 'inset(' + v + 'px 0px 0px 0px)';
+      if (s.clip !== val) {
+        s.clip = val;
+        s.body.style.clipPath = val;
+      }
+    }
+  }
 
   function tick(ts) {
     rafId = 0;
@@ -708,15 +948,30 @@
 
       const q = turn.q;
       const dq = doneQ();
-      const key = q >= dq ? '1' : q.toFixed(4);
-      if (turn.lastKey !== key) {
-        turn.lastKey = key;
-        drawTurn(turn, q);
+      const done = q >= dq;
+      const p = clamp01((q - INTRO) / (1 - INTRO));
+      const edgeVisible = p > 0 && !done;
+
+      // Idle-анимация: пока кромка на экране и пользователь не скроллит, время
+      // продолжает идти, и разрыв «живёт» (зубцы дышат, дуги мерцают и т.д.).
+      if (edgeVisible && !reduceMotion) {
+        turn.time += dt / 1000;
+        needMore = true;
+      } else if (!edgeVisible) {
+        turn.time = 0;
       }
 
-      // Пока лист наползает, содержимое старого экрана плавно гаснет.
+      const frame = edgeVisible && !reduceMotion ? String(Math.floor(turn.time * 30)) : '';
+      const key = done ? '1' : edgeVisible ? q.toFixed(4) + '|' + frame : 'off';
+      if (turn.lastKey !== key) {
+        turn.lastKey = key;
+        drawTurn(turn, q, turn.time);
+      }
+
+      // Сначала (за первые INTRO пути) гаснет содержимое старого экрана —
+      // только после этого в кадре появляется разрыв.
       if (turn.prev) {
-        const op = (1 - smoothstep(q, 0.03, 0.5)).toFixed(3);
+        const op = (1 - smoothstep(q, 0.004, INTRO)).toFixed(3);
         if (turn.prevOp !== op) {
           turn.prevOp = op;
           turn.prev.style.opacity = op === '1.000' ? '' : op;
@@ -724,10 +979,8 @@
         }
       }
 
-      // Когда кромка ушла за верх: показываем лист (его фон совпадает с кадром
-      // turn-canvas) и проявляем содержимое; сам turn прячем, чтобы он не выглядывал
-      // из-под прозрачного подвала.
-      const done = q >= dq;
+      // Когда кромка ушла за верх: turn прячется, лист показывает тот же фон
+      // и то же содержимое уже без обрезки.
       if (turn.done !== done) {
         turn.done = done;
         turn.el.classList.toggle('is-done', done);
@@ -735,6 +988,14 @@
           s.revealed = done;
           s.el.classList.toggle('is-revealed', done);
         }
+      }
+      if (done) {
+        setRising(false);
+      } else if (edgeVisible) {
+        setRising(true);
+        updateClip(turn.edgeT);
+      } else {
+        setRising(false);
       }
     }
 
@@ -761,13 +1022,13 @@
   if (reduceQuery.addEventListener) {
     reduceQuery.addEventListener('change', (e) => {
       reduceMotion = e.matches;
-      if (turn) turn.lastKey = null;
+      if (turn) { turn.lastKey = null; turn.time = 0; }
       requestTick();
     });
   } else if (reduceQuery.addListener) {
     reduceQuery.addListener((e) => {
       reduceMotion = e.matches;
-      if (turn) turn.lastKey = null;
+      if (turn) { turn.lastKey = null; turn.time = 0; }
       requestTick();
     });
   }
