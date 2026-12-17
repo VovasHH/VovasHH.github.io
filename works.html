@@ -35,13 +35,17 @@
   </header>
 
   <main>
-    <section class="container page-head">
-      <span class="eyebrow">лента</span>
-      <h1 class="page-title">Работы</h1>
-      <p class="page-lead">Эдиты, мемы и астрофото — всё в одном месте. Нажми на карточку, чтобы открыть видео или кадр.</p>
+    <!-- Заголовок «прилипает» к экрану, пока поверх него снизу вверх накатывается лист -->
+    <section class="turn">
+      <div class="container page-head">
+        <span class="eyebrow">лента</span>
+        <h1 class="page-title">Работы</h1>
+        <p class="page-lead">Эдиты, мемы и астрофото — всё в одном месте. Нажми на карточку, чтобы открыть видео или кадр.</p>
+      </div>
+      <canvas class="turn-canvas" data-seed="11" aria-hidden="true"></canvas>
     </section>
 
-    <!-- Лента на «листе», который наплывает снизу рваной туманной кромкой -->
+    <!-- Лента на листе, который накрывает заголовок рваной туманной кромкой -->
     <section class="sheet" aria-label="Лента работ">
       <div class="sheet-scene" aria-hidden="true">
         <canvas class="sheet-bg" data-seed="11"></canvas>

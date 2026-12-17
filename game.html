@@ -35,13 +35,17 @@
   </header>
 
   <main>
-    <section class="container page-head">
-      <span class="eyebrow">эксперименты</span>
-      <h1 class="page-title">Играть</h1>
-      <p class="page-lead">Здесь живут мои браузерные эксперименты. Первая игра уже в разработке — а пока загляни в звёздное поле.</p>
+    <!-- Заголовок «прилипает» к экрану, пока поверх него снизу вверх накатывается лист -->
+    <section class="turn">
+      <div class="container page-head">
+        <span class="eyebrow">эксперименты</span>
+        <h1 class="page-title">Играть</h1>
+        <p class="page-lead">Здесь живут мои браузерные эксперименты. Первая игра уже в разработке — а пока загляни в звёздное поле.</p>
+      </div>
+      <canvas class="turn-canvas" data-seed="21" aria-hidden="true"></canvas>
     </section>
 
-    <!-- Сцена игры на «листе», который наплывает снизу рваной туманной кромкой -->
+    <!-- Сцена игры на листе, который накрывает заголовок рваной туманной кромкой -->
     <section class="sheet" aria-label="Сцена игры">
       <div class="sheet-scene" aria-hidden="true">
         <canvas class="sheet-bg" data-seed="21"></canvas>

@@ -47,10 +47,10 @@
   --pink: #f472b6;
   --grad: linear-gradient(120deg, #8b5cf6 0%, #6d7cff 45%, #22d3ee 100%);
   --slab: #120d33; /* фон космических «листов» (его же читает js/cosmic-edge.js) */
-  /* Высота экрана и высота «захода» листа за верх. js/cosmic-edge.js уточняет обе в px. */
+  /* Высота экрана и длина «перелистывания» (сколько скролла занимает проход кромки).
+     js/cosmic-edge.js уточняет обе величины в px. */
   --vh: 100vh;
-  --edge-line: clamp(170px, 34vh, 330px);
-  --sheet-h: calc(var(--vh) + var(--edge-line));
+  --turn-track: 150vh;
   --radius: 20px;
   --font-body: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Unbounded', 'Manrope', system-ui, sans-serif;
@@ -307,8 +307,9 @@ button { font-family: inherit; }
   grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
   gap: clamp(32px, 5.5vw, 72px);
   align-items: center;
+  height: 100%;
   padding-top: 76px;
-  padding-bottom: 60px;
+  padding-bottom: 36px;
 }
 
 .hero-avatar {
@@ -695,16 +696,16 @@ button { font-family: inherit; }
 }
 
 /* ================= Фильтры и заголовки страниц ================= */
-/* Первый экран внутренних страниц занимает почти всю высоту: лист с лентой
-   начинается у нижнего края, и при скролле его кромка проходит экран целиком. */
+/* Первый экран внутренних страниц занимает всю высоту: он «прилипает» к экрану,
+   пока поверх него снизу вверх накатывается лист с рваной кромкой. */
 .page-head {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
-  min-height: calc(var(--vh) - 270px);
-  padding-top: 40px;
-  padding-bottom: 44px;
+  height: 100%;
+  padding-top: 92px;
+  padding-bottom: 40px;
 }
 
 .page-title {
@@ -935,37 +936,73 @@ button { font-family: inherit; }
   font-size: clamp(13.5px, 1.5vw, 16px);
 }
 
-/* ================= Космические «листы» (перелистывание страниц) =================
-   .sheet-bg — sticky-canvas на весь экран: он рисует фон листа и рваную туманную
-   кромку, которая при скролле проходит по всей высоте экрана снизу вверх (и обратно).
-   Пока кромка не дошла, верх canvas прозрачный — видна предыдущая секция. */
+/* ================= Космическое «перелистывание страниц» =================
+   .turn — «прилипший» первый экран (герой на главной, заголовок на внутренних
+   страницах). Пока он закреплён на экране, поверх него снизу вверх накатывается
+   лист: canvas.turn-canvas рисует фон листа и рваную туманную кромку, которая
+   проходит всю высоту экрана (и обратно при скролле вверх).
+   Когда кромка уходит за верх, лист становится обычной секцией .sheet:
+   sticky-canvas .sheet-bg держит фон, а содержимое проявляется и скроллится. */
+.turn {
+  position: sticky;
+  top: 0;
+  z-index: 0;
+  height: var(--vh);
+  overflow: hidden;
+}
+.turn.is-done { visibility: hidden; }
+
+.turn-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
 .sheet {
   position: relative;
   z-index: 1;
-  min-height: var(--sheet-h);
+  min-height: var(--vh);
 }
 
-/* Сцена занимает весь лист и не участвует в потоке: sticky-canvas внутри неё
-   «прилипает» к верху экрана и уезжает вместе с низом листа, когда приходит подвал. */
+/* Сцена занимает весь лист: sticky-canvas «прилипает» к верху экрана и уезжает
+   вместе с низом листа, когда приходит подвал. Пока идёт перелистывание, сцена
+   скрыта (её заменяет turn-canvas), а после прохода кромки показывается кадр,
+   попиксельно совпадающий с последним кадром turn-canvas. */
 .sheet-scene {
   position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
+  opacity: 0;
 }
+.sheet.is-revealed .sheet-scene { opacity: 1; }
 
 .sheet-bg {
   position: sticky;
-  top: calc(var(--edge-line) * -1);
+  top: 0;
   display: block;
   width: 100%;
-  height: var(--sheet-h);
+  height: var(--vh);
 }
 
 .sheet-body {
   position: relative;
   z-index: 1;
-  padding-top: calc(var(--edge-line) + 98px);
+  padding-top: calc(var(--turn-track) - var(--vh) + 22vh);
+  opacity: 0;
+  transform: translateY(22px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.3s ease;
+}
+.sheet.is-revealed .sheet-body {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  transition: opacity 0.55s ease 0.05s, transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) 0.05s;
 }
 .sheet-body > .section { padding-top: 0; padding-bottom: 64px; }
 
@@ -1227,6 +1264,7 @@ button { font-family: inherit; }
   /* Телефон / планшет: аватарка сверху по центру, под ней текст и кнопки друг за другом */
   .hero {
     grid-template-columns: 1fr;
+    align-content: center;
     gap: 26px;
     padding-top: 48px;
     padding-bottom: 48px;
@@ -1300,7 +1338,7 @@ button { font-family: inherit; }
   .app-btn { flex: 1 1 150px; padding: 9px 16px 9px 10px; gap: 10px; border-radius: 16px; }
   .app-btn-icon { width: 38px; height: 38px; border-radius: 11px; }
   .section { padding-top: 42px; padding-bottom: 42px; }
-  .sheet-body { padding-top: calc(var(--edge-line) + 86px); }
+  .sheet-body { padding-top: calc(var(--turn-track) - var(--vh) + 17vh); }
   .sheet-body > .section { padding-bottom: 48px; }
   .sheet .works-section { padding-bottom: 60px; }
   .sheet .section-tight { padding-bottom: 54px; }
@@ -1311,7 +1349,110 @@ button { font-family: inherit; }
   .card-play { width: 46px; height: 46px; }
   .card-play svg { width: 20px; height: 20px; }
   .game-stage { aspect-ratio: 4 / 5; }
-  .page-head { padding-top: 44px; }
+  .page-head { padding-top: 84px; }
+}
+
+/* Короткие экраны (телефон с открытой клавиатурой/панелями, планшет, окно поменьше):
+   герой должен целиком помещаться в видимую часть .turn и в начале страницы
+   (под шапкой), и после прилипания (под ней же) — то есть в [69px, VH-69px]. */
+@media (max-width: 960px) and (max-height: 760px) {
+  .hero {
+    gap: 14px;
+    padding-top: 28px;
+    padding-bottom: 28px;
+  }
+  .hero-avatar { width: min(23vh, 156px); }
+  .hero h1 {
+    margin: 8px 0;
+    font-size: clamp(23px, 4.8vh, 36px);
+  }
+  .hero .lead { font-size: 13.5px; line-height: 1.5; }
+  .hero .eyebrow { padding: 5px 11px; font-size: 10.5px; gap: 6px; }
+  .hero .pulse-dot { width: 5px; height: 5px; }
+  .hero-links { margin-top: 12px; gap: 8px; }
+  .hero-meta { margin-top: 10px; font-size: 12.5px; }
+  .app-btn { padding: 6px 14px 6px 8px; gap: 8px; border-radius: 14px; }
+  .app-btn-icon { width: 32px; height: 32px; border-radius: 10px; }
+  .app-btn-icon svg { width: 18px; height: 18px; }
+  .app-btn-label { font-size: 13.5px; }
+  .app-btn-sub { font-size: 10.5px; }
+}
+
+/* Узкий высокий телефон: прячем мета-строку, а кнопки соцсетей держим в один ряд
+   (иначе на 320px они переносятся и съедают лишние 50px высоты). */
+@media (max-width: 400px) and (max-height: 600px) {
+  .hero-avatar { width: min(19vh, 110px); }
+  .hero .lead { font-size: 13px; }
+  .hero-meta { display: none; }
+  .hero-links { flex-wrap: nowrap; gap: 6px; }
+  .hero-links .app-btn { flex: 1 1 0; min-width: 0; padding: 6px 8px 6px 6px; gap: 6px; }
+  .hero-links .app-btn-icon { width: 30px; height: 30px; border-radius: 9px; }
+  .hero-links .app-btn-label { font-size: 13px; }
+  .hero-links .app-btn-sub { font-size: 10px; }
+}
+
+/* Невысокое окно на ПК (ноутбук 1024×600 и т.п.): герой остаётся в две колонки,
+   но становится компактнее, чтобы целиком помещаться в [69px, VH-69px]. */
+@media (min-width: 961px) and (max-height: 700px) {
+  .hero {
+    gap: clamp(22px, 3.6vw, 48px);
+    padding-top: 54px;
+    padding-bottom: 16px;
+  }
+  .hero-avatar { width: min(100%, 380px, 54vh); }
+  .hero .eyebrow { padding: 5px 12px; font-size: 11px; gap: 7px; }
+  .hero h1 {
+    margin: 10px 0;
+    font-size: clamp(28px, 4vw, 44px);
+  }
+  .hero .lead { font-size: clamp(14.5px, 1.25vw, 16.5px); line-height: 1.5; }
+  .hero-links { margin-top: 16px; gap: 10px; }
+  .hero-meta { margin-top: 14px; font-size: 12.5px; }
+  .hero .app-btn { padding: 8px 18px 8px 10px; gap: 10px; border-radius: 14px; }
+  .hero .app-btn-icon { width: 34px; height: 34px; border-radius: 10px; }
+  .hero .app-btn-icon svg { width: 18px; height: 18px; }
+  .hero .app-btn-label { font-size: 14px; }
+  .hero .app-btn-sub { font-size: 11px; }
+}
+
+/* Низкий ландшафтный экран (телефон боком, невысокое окно): герой снова в две
+   колонки — маленькая аватарка слева, компактный текст справа. */
+
+@media (max-height: 520px) and (min-width: 480px) and (orientation: landscape) {
+  .hero {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 18px;
+    padding-top: 70px;
+    padding-bottom: 70px;
+    text-align: left;
+  }
+  .hero-avatar {
+    width: min(24vh, 110px);
+    margin-inline: 0;
+  }
+  .hero-copy { align-items: flex-start; }
+  .hero .eyebrow { padding: 4px 9px; font-size: 9.5px; gap: 5px; }
+  .hero h1 {
+    margin: 4px 0 5px;
+    font-size: clamp(18px, 5vh, 26px);
+  }
+  .hero .lead {
+    margin-inline: 0;
+    max-width: 64ch;
+    font-size: 12px;
+    line-height: 1.42;
+  }
+  .hero-links {
+    justify-content: flex-start;
+    margin-top: 7px;
+    gap: 7px;
+  }
+  .hero-meta { display: none; }
+  .app-btn { padding: 4px 11px 4px 5px; gap: 6px; border-radius: 11px; }
+  .app-btn-icon { width: 26px; height: 26px; border-radius: 7px; }
+  .app-btn-icon svg { width: 15px; height: 15px; }
+  .app-btn-label { font-size: 11.5px; }
+  .app-btn-sub { font-size: 9px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

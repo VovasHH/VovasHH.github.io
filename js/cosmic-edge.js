@@ -1,23 +1,27 @@
 // Космическое «перелистывание страниц» в духе рваной туманной кромки Silver Palace.
 //
-// Каждая секция .sheet — это «лист» со sticky-canvas .sheet-bg на весь экран.
-// Canvas рисует фон листа (цвет --slab, туманные свечения и звёзды) и рваную
-// кромку: выше кромки — прозрачно (видна предыдущая секция), ниже — лист.
-// Пока лист проезжает экран, кромка проходит по всей его высоте снизу вверх,
-// а при скролле назад — обратно. Когда лист «прилип», canvas замирает и
-// показывает чистый фон без перерисовки; вне экрана тоже ничего не рисуется.
+// Первый экран страницы (.turn) «прилипает» к экрану, пока поверх него снизу
+// вверх накатывается лист: canvas.turn-canvas рисует фон листа и рваную кромку,
+// которая проходит всю высоту экрана (и обратно при скролле вверх). Движение
+// кромки привязано к скроллу, но слегка запаздывает (плавная инерция), а сама
+// кромка переливается и меняет форму. Содержимое старого экрана плавно гаснет.
+//
+// Когда кромка уходит за верх, лист становится обычной секцией .sheet: её
+// sticky-canvas .sheet-bg держит тот же фон (кадр совпадает с последним кадром
+// turn-canvas), а содержимое проявляется и скроллится как обычно.
 //
 // Форма кромки: крупные пологие «затёки» + средние рваные языки + мелкая
 // бумажная рвань, а поверх — россыпь крупинок, брызг и волосков, как у
-// чернильной/туманной дисперсии (крупинки цвета листа улетают на предыдущую
-// секцию, светлая звёздная пыль — внутрь листа).
-// prefers-reduced-motion: форма кромки статична (не перестраивается при скролле).
+// чернильной/туманной дисперсии.
+// prefers-reduced-motion: без инерции и переливания, форма кромки статична.
 (function () {
   'use strict';
 
+  const turnEl = document.querySelector('.turn');
+  const turnCanvas = turnEl ? turnEl.querySelector('canvas.turn-canvas') : null;
   const sheetEls = Array.from(document.querySelectorAll('.sheet'));
   const footerCanvas = document.querySelector('canvas.footer-edge');
-  if (!sheetEls.length && !footerCanvas) return;
+  if (!turnCanvas && !sheetEls.length && !footerCanvas) return;
 
   const root = document.documentElement;
   const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -48,22 +52,26 @@
   const slabA = (a) => 'rgba(' + SLAB_RGB.join(',') + ',' + a + ')';
   const liftA = (a) => 'rgba(' + LIFT_RGB.join(',') + ',' + a + ')';
 
-  // ---------- Размеры: высота экрана и «заход» листа за верх ----------
-  const view = { w: 1, h: 1, line: 160, amp: 64, topHide: 226 };
+  // ---------- Размеры: высота экрана, размах кромки и длина перелистывания ----------
+  const view = { w: 1, h: 1, amp: 90, track: 1350 };
 
   function measure() {
     const w = window.innerWidth || root.clientWidth || 1;
     const h = window.innerHeight || root.clientHeight || 1;
     view.w = w;
     view.h = h;
-    // Локальная высота, на которой живёт середина рваной кромки.
-    view.line = Math.max(120, Math.min(230, h * 0.24));
     // Размах «языков» кромки вверх-вниз.
-    view.amp = Math.round(view.line * 0.44);
-    // На сколько canvas прячется над верхом экрана в прилипшем состоянии.
-    view.topHide = Math.round(view.line + view.amp + 2);
+    view.amp = Math.max(76, Math.min(140, Math.round(h * 0.125)));
+    // Сколько скролла занимает проход кромки от низа до верха экрана.
+    view.track = Math.round(h * 1.5);
     root.style.setProperty('--vh', h + 'px');
-    root.style.setProperty('--edge-line', view.topHide + 'px');
+    root.style.setProperty('--turn-track', view.track + 'px');
+  }
+
+  // Порог прогресса, начиная с которого кромка полностью ушла за верх экрана.
+  function doneQ() {
+    const AMP = view.amp;
+    return (view.h + 2 * AMP) / (view.h + 2 * AMP + 4);
   }
 
   // ---------- Шум и детерминированные случайности ----------
@@ -93,8 +101,8 @@
   }
 
   // Форма рваной кромки в точке x: 0..1 (0 — «язык» вверх, 1 — вниз).
-  // Крупные пологие затёки + средние языки + мелкая рвань; phase медленно
-  // сдвигает рисунок при скролле, поэтому кромка «переливается», а не едет статично.
+  // Крупные пологие затёки + средние языки + мелкая рвань; phase сдвигает
+  // рисунок по мере перелистывания, поэтому силуэт «перетекает» и меняется.
   function tornShape(x, phase, seed, wave) {
     // Крупные пологие «затёки»: 1–2 больших изгиба на всю ширину.
     const macro = noise1((x + phase * 0.5) / (wave * 1.5) + 11.3, seed + 1.7);
@@ -149,12 +157,13 @@
   }
 
   // ---------- Общий художник рваной кромки ----------
-  // cfg: { w, h, pts, step, xStart, xEnd, line, amp, seed, dir, morphP, paintInner }
-  // dir = 1  → лист ниже кромки (обычный лист, наступает снизу вверх);
+  // cfg: { w, h, pts, step, xStart, xEnd, line, amp, seed, dir, morphP, glowK, paintInner, postInner }
+  // dir = 1  → лист ниже кромки (накатывается снизу вверх);
   // dir = -1 → лист выше кромки (перевёрнутая кромка подвала).
   function paintEdge(ctx, cfg) {
     const w = cfg.w, h = cfg.h, pts = cfg.pts, step = cfg.step, xStart = cfg.xStart, xEnd = cfg.xEnd;
     const LINE = cfg.line, AMP = cfg.amp, seed = cfg.seed, dir = cfg.dir, morphP = cfg.morphP;
+    const glowK = cfg.glowK == null ? 1 : cfg.glowK;
     const outSign = -dir; // сторона «снаружи» листа (там, где виден предыдущий слой)
 
     function yAt(x) {
@@ -196,6 +205,7 @@
     // 1. Туманная дымка снаружи кромки (на предыдущем слое). Широкие мягкие
     //    мазки без чёткой линии — туман «дышит» вдоль всей рваной границы.
     ctx.save();
+    ctx.globalAlpha = glowK;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     trace(); ctx.strokeStyle = 'rgba(110, 80, 230, 0.05)'; ctx.lineWidth = Math.max(48, AMP * 0.95); ctx.stroke();
@@ -208,8 +218,9 @@
     clipInside();
     cfg.paintInner(ctx);
 
-    // Туманная пелена, наползающая с кромки внутрь листа (плавный градиент,
-    // без резких полос — кромка «дышит» туманом).
+    // Туманная пелена, наползающая с кромки внутрь листа (плавный градиент).
+    ctx.save();
+    ctx.globalAlpha = glowK;
     const span = AMP + 150;
     const haze = ctx.createLinearGradient(0, LINE, 0, LINE + dir * span);
     haze.addColorStop(0, 'rgba(170, 150, 255, 0.2)');
@@ -224,8 +235,8 @@
     ctx.lineCap = 'round';
     trace(); ctx.strokeStyle = 'rgba(139, 92, 246, 0.11)'; ctx.lineWidth = 16; ctx.stroke();
     trace(); ctx.strokeStyle = 'rgba(103, 232, 249, 0.12)'; ctx.lineWidth = 6; ctx.stroke();
-    trace(); ctx.strokeStyle = rim; ctx.globalAlpha = 0.26; ctx.lineWidth = 1.6; ctx.stroke();
-    ctx.globalAlpha = 1;
+    trace(); ctx.strokeStyle = rim; ctx.globalAlpha = glowK * 0.26; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.restore();
 
     // Необязательная пост-обработка внутри листа (например, бесшовный стык подвала).
     if (cfg.postInner) cfg.postInner(ctx);
@@ -383,69 +394,47 @@
     ctx.save();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+    ctx.globalAlpha = glowK;
     trace(); ctx.strokeStyle = 'rgba(200, 190, 255, 0.2)'; ctx.lineWidth = 1.3; ctx.stroke();
     ctx.restore();
   }
 
-  // ---------- Листы ----------
-  const sheets = sheetEls.map((el) => {
-    const canvas = el.querySelector('canvas.sheet-bg');
-    if (!canvas) return null;
-    const prev = el.previousElementSibling;
-    return {
-      el: el,
-      canvas: canvas,
-      seed: Number(canvas.dataset.seed) || 1,
-      bg: null,
-      w: 0,
-      h: 0,
-      dpr: 1,
-      lastKey: null,
-      prev: prev && !prev.classList.contains('sheet') && prev.tagName !== 'MAIN' && prev.tagName !== 'BODY' ? prev : null,
-      prevOp: '1.000'
-    };
-  }).filter(Boolean);
-
-  // Статичный фон листа: цвет --slab, туманности и звёзды. Рисуется один раз
-  // в offscreen-canvas, а при скролле только переиспользуется (быстро).
-  function buildSheetBackground(s, w, h, dpr) {
-    const bg = s.bg;
-    const ctx = bg.getContext('2d');
-    if (!ctx) return;
-
+  // ---------- Статичный фон листа (кэш по seed + размерам) ----------
+  // Рисуется один раз в offscreen-canvas: цвет --slab, туманности, звёзды и
+  // нижний фейд к цвету --slab (бесшовный стык с подвалом).
+  const bgCache = new Map();
+  function buildBg(seed, w, h, dpr) {
+    const c = document.createElement('canvas');
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+    const ctx = c.getContext('2d');
+    if (!ctx) return c;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = SLAB;
     ctx.fillRect(0, 0, w, h);
 
-    // Координаты свечений привязаны к экрану в прилипшем состоянии:
-    // local y = topHide + доля высоты экрана.
-    const top = view.topHide;
-    const vh = view.h;
-
-    glow(ctx, w * 0.14, top + vh * 0.16, Math.max(560, w * 0.54), Math.max(420, vh * 0.46), [
+    glow(ctx, w * 0.14, h * 0.16, Math.max(560, w * 0.54), Math.max(420, h * 0.46), [
       [0, 'rgba(139, 92, 246, 0.44)'],
       [0.45, 'rgba(124, 92, 246, 0.16)'],
       [1, 'rgba(124, 92, 246, 0)']
     ]);
-    glow(ctx, w * 0.92, top + vh * 0.66, Math.max(460, w * 0.43), Math.max(360, vh * 0.44), [
+    glow(ctx, w * 0.92, h * 0.66, Math.max(460, w * 0.43), Math.max(360, h * 0.44), [
       [0, 'rgba(34, 211, 238, 0.25)'],
       [0.5, 'rgba(34, 211, 238, 0.09)'],
       [1, 'rgba(34, 211, 238, 0)']
     ]);
-    glow(ctx, w * 0.58, top + vh * 1.02, Math.max(440, w * 0.42), Math.max(320, vh * 0.36), [
+    glow(ctx, w * 0.58, h * 1.02, Math.max(440, w * 0.42), Math.max(320, h * 0.36), [
       [0, 'rgba(244, 114, 182, 0.19)'],
       [0.55, 'rgba(244, 114, 182, 0.06)'],
       [1, 'rgba(244, 114, 182, 0)']
     ]);
-    glow(ctx, w * 0.5, top + vh * 0.44, Math.max(420, w * 0.5), Math.max(300, vh * 0.36), [
+    glow(ctx, w * 0.5, h * 0.44, Math.max(420, w * 0.5), Math.max(300, h * 0.36), [
       [0, 'rgba(79, 70, 229, 0.2)'],
       [0.6, 'rgba(79, 70, 229, 0.06)'],
       [1, 'rgba(79, 70, 229, 0)']
     ]);
 
-    // Звёзды по всему листу; у нижнего края плавно гаснут, чтобы стык с подвалом был чистым.
-    const rng = mulberry32(s.seed * 2654435761 + 5);
+    const rng = mulberry32(seed * 2654435761 + 5);
     const starCount = Math.max(70, Math.min(320, Math.round((w * h) / 6200)));
     for (let i = 0; i < starCount; i++) {
       const x = rng() * w;
@@ -468,80 +457,140 @@
       }
     }
 
-    // Низ canvas делаем ровно цвета --slab — бесшовный переход к рваной кромке подвала.
     const fade = ctx.createLinearGradient(0, h - 150, 0, h - 22);
     fade.addColorStop(0, slabA(0));
     fade.addColorStop(1, slabA(1));
     ctx.fillStyle = fade;
     ctx.fillRect(0, h - 150, w, 150);
+    return c;
   }
-
-  function prepareSheet(s) {
-    const canvas = s.canvas;
-    const w = canvas.clientWidth;
-    const h = canvas.clientHeight;
-    if (!w || !h) return;
-    fitCanvas(canvas);
-    const dpr = canvas.width / w;
-    if (!s.bg) s.bg = document.createElement('canvas');
-    if (s.bg.width !== canvas.width || s.bg.height !== canvas.height) {
-      s.bg.width = canvas.width;
-      s.bg.height = canvas.height;
-      buildSheetBackground(s, w, h, dpr);
+  function getBg(seed, w, h, dpr) {
+    const key = seed + '|' + w + '|' + h + '|' + dpr;
+    let c = bgCache.get(key);
+    if (!c) {
+      c = buildBg(seed, w, h, dpr);
+      bgCache.set(key, c);
+      if (bgCache.size > 10) {
+        const first = bgCache.keys().next().value;
+        bgCache.delete(first);
+      }
     }
-    s.w = w;
-    s.h = h;
-    s.dpr = dpr;
-    s.lastKey = null;
+    return c;
   }
 
-  // Полный кадр листа при данном прогрессе p (0 — кромка только показалась снизу,
-  // 1 — лист полностью накрыл экран и сейчас прилипнет).
-  function drawSheet(s, p) {
-    const ctx = s.canvas.getContext('2d');
+  // ---------- Состояние перелистывания и листов ----------
+  const turn = turnCanvas ? {
+    el: turnEl,
+    canvas: turnCanvas,
+    seed: Number(turnCanvas.dataset.seed) || 1,
+    w: 0, h: 0, dpr: 1,
+    q: 0, ready: false, lastKey: null, done: false,
+    prev: turnEl.querySelector('.hero, .page-head'),
+    prevOp: '1.000'
+  } : null;
+
+  const sheets = sheetEls.map((el) => {
+    const canvas = el.querySelector('canvas.sheet-bg');
+    if (!canvas) return null;
+    return {
+      el: el,
+      canvas: canvas,
+      seed: Number(canvas.dataset.seed) || 1,
+      w: 0, h: 0, dpr: 1,
+      revealed: false,
+      drawnKey: ''
+    };
+  }).filter(Boolean);
+
+  function prepareTurn() {
+    if (!turn) return;
+    if (!fitCanvas(turn.canvas)) return;
+    turn.w = turn.canvas.clientWidth;
+    turn.h = turn.canvas.clientHeight;
+    turn.dpr = turn.canvas.width / turn.w;
+    turn.lastKey = null;
+  }
+
+  function prepareSheets() {
+    for (const s of sheets) {
+      if (!fitCanvas(s.canvas)) continue;
+      s.w = s.canvas.clientWidth;
+      s.h = s.canvas.clientHeight;
+      s.dpr = s.canvas.width / s.w;
+      const ctx = s.canvas.getContext('2d');
+      if (!ctx) continue;
+      ctx.setTransform(s.dpr, 0, 0, s.dpr, 0, 0);
+      ctx.clearRect(0, 0, s.w, s.h);
+      ctx.drawImage(getBg(s.seed, s.w, s.h, s.dpr), 0, 0, s.w, s.h);
+    }
+  }
+
+  // Полный кадр перелистывания при прогрессе q (0 — кромка у нижнего края
+  // экрана, 1 — кромка полностью ушла за верх и виден чистый фон листа).
+  function drawTurn(t, q) {
+    const ctx = t.canvas.getContext('2d');
     if (!ctx) return;
-    const w = s.w, h = s.h, dpr = s.dpr;
-    const LINE = view.line, AMP = view.amp;
+    const w = t.w, h = t.h, dpr = t.dpr, AMP = view.amp;
+    const bg = getBg(t.seed, w, h, dpr);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    // Кромка ушла за верх — показываем чистый фон листа.
-    if (p >= 0.9999) {
-      ctx.drawImage(s.bg, 0, 0, w, h);
+    if (q >= doneQ()) {
+      ctx.drawImage(bg, 0, 0, w, h);
       return;
     }
 
-    const morphP = reduceMotion ? 0.5 : p;
-    const phase = morphP * 210;
+    // Базовый уровень кромки в координатах экрана: от «чуть ниже низа» до «чуть выше верха».
+    const E = (h + AMP) - q * (h + 2 * AMP + 4);
+    const morphP = reduceMotion ? 0.5 : q;
+    const phase = morphP * 320;
     const wave = Math.max(340, Math.min(w * 0.9, 1080));
     const step = w > 760 ? 3 : 2.6;
     const pts = [];
+    let meanY = 0;
     for (let x = -16; x <= w + 16 + step; x += step) {
-      pts.push({ x: x, y: LINE + (tornShape(x, phase, s.seed, wave) - 0.5) * 2 * AMP });
+      const y = E + (tornShape(x, phase, t.seed, wave) - 0.5) * 2 * AMP;
+      pts.push({ x: x, y: y });
+      meanY += y;
     }
+    // Центрируем силуэт относительно E: средний уровень кромки всегда точно
+    // совпадает с базовой линией (иначе у разных seed/фаз кромка «уплывает»
+    // вверх-вниз и теряет размах).
+    const centerShift = E - meanY / pts.length;
+    for (const p of pts) p.y += centerShift;
+    const glowK = 1 - smoothstep(q, 0.86, 0.995);
 
     paintEdge(ctx, {
       w: w, h: h, pts: pts, step: step, xStart: pts[0].x, xEnd: pts[pts.length - 1].x,
-      line: LINE, amp: AMP, seed: s.seed, dir: 1, morphP: morphP,
+      line: E, amp: AMP, seed: t.seed, dir: 1, morphP: morphP, glowK: glowK,
       paintInner: function (c) {
-        c.drawImage(s.bg, 0, 0, w, h);
+        // Лёгкая вертикальная параллакс-подложка: фон листа «наезжает» снизу
+        // вместе с кромкой и плавно встаёт на место к концу прохода, поэтому
+        // лист ощущается движущимся вверх, а не просто открывающимся маской.
+        const bgShift = reduceMotion ? 0 : (1 - q) * (1 - q) * h * 0.35;
+        c.fillStyle = SLAB;
+        c.fillRect(0, 0, w, h);
+        c.drawImage(bg, 0, bgShift, w, h);
         // Туманности, «переливающиеся» вдоль кромки (внутри листа).
-        glow(c, w * (0.16 + 0.03 * morphP), LINE + AMP * 0.25, Math.max(320, w * 0.36), AMP * 2.1 + 90, [
+        c.save();
+        c.globalAlpha = glowK;
+        glow(c, w * (0.16 + 0.03 * morphP), E + AMP * 0.25, Math.max(320, w * 0.36), AMP * 2.1 + 90, [
           [0, 'rgba(139, 92, 246, 0.4)'],
           [0.55, 'rgba(139, 92, 246, 0.13)'],
           [1, 'rgba(139, 92, 246, 0)']
         ]);
-        glow(c, w * (0.8 - 0.04 * morphP), LINE + AMP * 0.55, Math.max(280, w * 0.32), AMP * 1.9 + 76, [
+        glow(c, w * (0.8 - 0.04 * morphP), E + AMP * 0.55, Math.max(280, w * 0.32), AMP * 1.9 + 76, [
           [0, 'rgba(34, 211, 238, 0.23)'],
           [0.6, 'rgba(34, 211, 238, 0.07)'],
           [1, 'rgba(34, 211, 238, 0)']
         ]);
-        glow(c, w * (0.52 + 0.05 * (morphP - 0.5)), LINE + AMP * 0.65, Math.max(230, w * 0.26), AMP * 1.7 + 56, [
+        glow(c, w * (0.52 + 0.05 * (morphP - 0.5)), E + AMP * 0.65, Math.max(230, w * 0.26), AMP * 1.7 + 56, [
           [0, 'rgba(244, 114, 182, 0.18)'],
           [0.6, 'rgba(244, 114, 182, 0.05)'],
           [1, 'rgba(244, 114, 182, 0)']
         ]);
+        c.restore();
       }
     });
   }
@@ -566,14 +615,18 @@
     const wave = Math.max(280, Math.min(w * 0.8, 900));
     const step = w > 760 ? 3 : 2.6;
     const pts = [];
+    let meanY = 0;
     for (let x = -16; x <= w + 16 + step; x += step) {
-      const shape = tornShape(x, 73, seed, wave);
-      pts.push({ x: x, y: center + (shape - 0.5) * 2 * amp });
+      const y = center + (tornShape(x, 73, seed, wave) - 0.5) * 2 * amp;
+      pts.push({ x: x, y: y });
+      meanY += y;
     }
+    const centerShift = center - meanY / pts.length;
+    for (const p of pts) p.y += centerShift;
 
     paintEdge(ctx, {
       w: w, h: h, pts: pts, step: step, xStart: pts[0].x, xEnd: pts[pts.length - 1].x,
-      line: center, amp: amp, seed: seed, dir: -1, morphP: 0.5,
+      line: center, amp: amp, seed: seed, dir: -1, morphP: 0.5, glowK: 1,
       paintInner: function (c) {
         c.fillStyle = SLAB;
         c.fillRect(0, 0, w, h);
@@ -611,7 +664,6 @@
           c.arc(x, y, r, 0, Math.PI * 2);
           c.fill();
         }
-
       },
       // Верхние 34px — ровно цвет --slab (бесшовный стык с низом листа,
       // перекрывает дымку и кайму, чтобы на стыке не было видно шва).
@@ -625,41 +677,68 @@
     });
   }
 
-  // ---------- Скролл: перерисовываем только когда прогресс реально изменился ----------
+  // ---------- Скролл: кромка следует за скроллом с лёгкой инерцией ----------
   let rafId = 0;
+  let lastTs = 0;
   let resizeTimer = 0;
 
-  function tick() {
+  function tick(ts) {
     rafId = 0;
-    const VH = view.h;
-    for (const s of sheets) {
-      if (!s.w || !s.h) continue;
-      const rect = s.el.getBoundingClientRect();
-      // p = 0: середина кромки у нижнего края экрана; p = 1: рваная кромка
-      // полностью ушла за верх и canvas сейчас «прилипнет».
-      const rawP = ((VH - view.line) - rect.top) / (VH + view.amp);
-      const p = Math.max(0, Math.min(1, rawP));
+    const now = typeof ts === 'number' ? ts : performance.now();
+    const dt = Math.min(50, Math.max(1, now - (lastTs || now - 16)));
+    lastTs = now;
+    const D = view.track;
+    const sY = window.pageYOffset || root.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
+    let needMore = false;
 
-      // Пока лист наползает, содержимое предыдущей секции плавно гаснет
-      // (как в референсе), а при скролле назад — возвращается.
-      if (s.prev && (p > 0 || s.prevOp !== '1.000')) {
-        const op = (1 - smoothstep(p, 0.0, 0.5)).toFixed(3);
-        if (s.prevOp !== op) {
-          s.prevOp = op;
-          s.prev.style.opacity = op === '1.000' ? '' : op;
-          s.prev.style.pointerEvents = op === '1.000' ? '' : 'none';
+    if (turn && turn.w) {
+      const target = clamp01(sY / D);
+      if (!turn.ready) {
+        turn.q = target;
+        turn.ready = true;
+      } else if (reduceMotion) {
+        turn.q = target;
+      } else if (turn.q !== target) {
+        // Экспоненциальное сглаживание: кромка «плывёт» за скроллом и мягко догоняет.
+        const k = 1 - Math.exp(-dt / 110);
+        turn.q += (target - turn.q) * k;
+        if (Math.abs(target - turn.q) < 0.0006) turn.q = target;
+        else needMore = true;
+      }
+
+      const q = turn.q;
+      const dq = doneQ();
+      const key = q >= dq ? '1' : q.toFixed(4);
+      if (turn.lastKey !== key) {
+        turn.lastKey = key;
+        drawTurn(turn, q);
+      }
+
+      // Пока лист наползает, содержимое старого экрана плавно гаснет.
+      if (turn.prev) {
+        const op = (1 - smoothstep(q, 0.03, 0.5)).toFixed(3);
+        if (turn.prevOp !== op) {
+          turn.prevOp = op;
+          turn.prev.style.opacity = op === '1.000' ? '' : op;
+          turn.prev.style.pointerEvents = Number(op) < 0.05 ? 'none' : '';
         }
       }
 
-      const onCanvas = rect.bottom > -2 && rect.top < VH + 2;
-      const edgeNear = p > 0 || rect.top < VH - view.line + view.amp;
-      if (!onCanvas || !edgeNear) continue;
-
-      const key = reduceMotion ? (p >= 1 ? '1' : '0') : p.toFixed(4);
-      if (s.lastKey === key) continue;
-      s.lastKey = key;
-      drawSheet(s, p);
+      // Когда кромка ушла за верх: показываем лист (его фон совпадает с кадром
+      // turn-canvas) и проявляем содержимое; сам turn прячем, чтобы он не выглядывал
+      // из-под прозрачного подвала.
+      const done = q >= dq;
+      if (turn.done !== done) {
+        turn.done = done;
+        turn.el.classList.toggle('is-done', done);
+        for (const s of sheets) {
+          s.revealed = done;
+          s.el.classList.toggle('is-revealed', done);
+        }
+      }
     }
+
+    if (needMore) requestTick();
   }
 
   function requestTick() {
@@ -670,11 +749,11 @@
   function onResize() {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
+      bgCache.clear();
       measure();
-      for (const s of sheets) prepareSheet(s);
+      prepareTurn();
+      prepareSheets();
       drawFooter();
-      // Сброс кэша, чтобы кадр перерисовался после изменения размеров.
-      for (const s of sheets) s.lastKey = null;
       tick();
     }, 120);
   }
@@ -682,19 +761,20 @@
   if (reduceQuery.addEventListener) {
     reduceQuery.addEventListener('change', (e) => {
       reduceMotion = e.matches;
-      for (const s of sheets) s.lastKey = null;
+      if (turn) turn.lastKey = null;
       requestTick();
     });
   } else if (reduceQuery.addListener) {
     reduceQuery.addListener((e) => {
       reduceMotion = e.matches;
-      for (const s of sheets) s.lastKey = null;
+      if (turn) turn.lastKey = null;
       requestTick();
     });
   }
 
   measure();
-  for (const s of sheets) prepareSheet(s);
+  prepareTurn();
+  prepareSheets();
   drawFooter();
   tick();
 

@@ -35,8 +35,10 @@
   </header>
 
   <main>
-    <!-- ===== Первый экран: аватарка, описание и кнопки соцсетей (меняются в админке) ===== -->
-    <section class="hero container">
+    <!-- ===== Первый экран: аватарка, описание и кнопки соцсетей (меняются в админке).
+         Секция «прилипает» к экрану, пока поверх неё снизу вверх накатывается лист. ===== -->
+    <section class="turn">
+      <div class="hero container">
       <div class="hero-avatar">
         <div class="avatar-frame">
           <img id="hero-avatar-img" src="content/media/avatar-placeholder.webp" alt="Аватарка nickname" width="640" height="640" decoding="async">
@@ -77,9 +79,11 @@
           <span><strong id="post-count">6</strong> работ в ленте</span>
         </div>
       </div>
+      </div>
+      <canvas class="turn-canvas" data-seed="3" aria-hidden="true"></canvas>
     </section>
 
-    <!-- ===== Избранные работы: «лист», который наплывает снизу рваной туманной кромкой ===== -->
+    <!-- ===== Избранные работы: лист, который накрывает первый экран рваной туманной кромкой ===== -->
     <section class="sheet" aria-labelledby="featured-title">
       <div class="sheet-scene" aria-hidden="true">
         <canvas class="sheet-bg" data-seed="3"></canvas>
