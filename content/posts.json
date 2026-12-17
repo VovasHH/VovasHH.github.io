@@ -1,6 +1,19 @@
 {
   "posts": [
     {
+      "id": "papaaaaa-mxrhkg4e",
+      "title": "Папааааа",
+      "description": "",
+      "category": "memes",
+      "type": "video",
+      "src": "content/media/papaaaaa-mxrhkg4e.mp4",
+      "poster": "content/media/papaaaaa-mxrhkg4e-poster.webp",
+      "tags": [],
+      "date": "2026-12-17",
+      "featured": true,
+      "external": "https://vt.tiktok.com/ZSGHas2UV/"
+    },
+    {
       "id": "edits-1",
       "title": "Эдит: неоновые волны",
       "description": "Пример видео-поста. Нажми на карточку — откроется плеер. В админке можно загрузить свой ролик, он заменит этот пример (сейчас тут демо-видео).",
