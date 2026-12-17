@@ -861,13 +861,19 @@
   }
 
   function applyPreviewPalette(colors) {
-    if (window.Site && Site.applyAvatarPalette && avatarImg.parentElement) {
-      Site.applyAvatarPalette(avatarImg.parentElement, colors);
+    if (window.Site && Site.applyAvatarPalette) {
+      if (avatarImg.parentElement) Site.applyAvatarPalette(avatarImg.parentElement, colors);
+      // Превью новой аватарки сразу перекрашивает градиент и свечение кнопок.
+      if (colors && colors.length) {
+        if (Site.applySitePalette) Site.applySitePalette(colors);
+        else Site.applyAvatarPalette(document.documentElement, colors);
+      }
     }
   }
 
   function renderAvatarPreview(url) {
-    avatarImg.src = url || 'content/media/avatar-placeholder.webp';
+    if (url) avatarImg.src = url;
+    else avatarImg.removeAttribute('src');
   }
 
   function renderProfileForm(profile) {

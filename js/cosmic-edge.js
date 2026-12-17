@@ -73,8 +73,11 @@
   // рваная граница, свет из прорехи, зерно и пыль в шейдере. В 2D-фолбэке
   // это бахрома-волокна. Поставь false, чтобы отключить всё это разом.
   const FRINGE = true;
-  const STAR_COLORS = [
-    [255, 255, 255], [190, 220, 255], [190, 160, 255], [130, 230, 255], [255, 205, 235]
+  // Единый стиль звёзд: мелкие мягкие белые/бледно-голубые точки, как у
+  // исходных звёзд body::after (и их копий в WebGL/2D-плитках).
+  const STAR_TINTS = [
+    [255, 255, 255],
+    [200, 220, 255]
   ];
 
   // ---------- Цвет листа из CSS-переменной --slab ----------
@@ -614,12 +617,13 @@
     const yAt = c.geo.yAt;
     const rng = mulberry32(seed * 15485863 + 71);
     const bins = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    // Единый стиль звёзд: белые и бледно-голубые точки, как у body::after.
     const styles = [
-      'rgba(255,255,255,0.95)', 'rgba(214,226,255,0.82)',
-      'rgba(196,181,253,0.72)', 'rgba(160,150,230,0.55)'
+      'rgba(255,255,255,0.95)', 'rgba(200,220,255,0.82)',
+      'rgba(200,220,255,0.62)', 'rgba(255,255,255,0.5)'
     ];
     const band = amp * 1.5 + 50;
-    const n = Math.min(460, Math.max(130, Math.round(w * 0.32)));
+    const n = Math.min(260, Math.max(70, Math.round(w * 0.15)));
     for (let i = 0; i < n; i++) {
       const x = rng() * w;
       const d = 1 + Math.pow(rng(), 1.55) * band;
@@ -683,7 +687,7 @@
       lights[b].arc(x, y, r, 0, 6.2832);
     }
     drawSpecks(ctx, darks, ['rgba(9,7,26,0.66)', 'rgba(9,7,26,0.4)'], 1);
-    drawSpecks(ctx, lights, ['rgba(255,255,255,0.85)', 'rgba(214,204,255,0.72)'], 1);
+    drawSpecks(ctx, lights, ['rgba(255,255,255,0.85)', 'rgba(200,220,255,0.72)'], 1);
   }
 
   // Бахрома (отключается константой FRINGE): тонкие рваные волокна, торчащие из
@@ -837,27 +841,37 @@
       [1, 'rgba(79, 70, 229, 0)']
     ]);
 
+    // Звёзды листа — в том же стиле, что исходные звёзды body::after: мелкие
+    // мягкие белые/бледно-голубые точки (радиус 1.0–1.6 px, радиальный
+    // градиент от цвета к прозрачному). Плотность выше у верхней кромки листа
+    // (со стороны портала) и спадает вглубь; позиции — чистый случайный
+    // разброс без сеток, рядов и симметричных цепочек (rejection sampling).
     const rng = mulberry32(seed * 1000003 + 5);
-    const starCount = Math.max(70, Math.min(320, Math.round((w * h) / 6200)));
-    for (let i = 0; i < starCount; i++) {
+    const candidates = Math.max(140, Math.min(1800, Math.round((w * h) / 2600)));
+    for (let i = 0; i < candidates; i++) {
       const x = rng() * w;
       const y = rng() * h;
-      const r = 0.4 + rng() * rng() * 1.55;
-      const col = STAR_COLORS[Math.floor(rng() * STAR_COLORS.length)];
-      const aBase = 0.22 + rng() * 0.58;
+      const ty = clamp01(y / h);
+      // У портала (верх листа) — максимум, вдали — примерно в 4–5 раз реже.
+      const portalDensity = 0.14 + 0.52 * Math.pow(1 - ty, 2.1);
+      const pick = rng();
+      const rPick = rng();
+      const aPick = rng();
+      const tintPick = rng();
+      if (pick > portalDensity) continue;
+      const r = 1.0 + rPick * 0.6;
+      const tint = STAR_TINTS[tintPick < 0.62 ? 0 : 1];
+      const aBase = 0.42 + aPick * 0.4;
       const fadeBottom = clamp01((h - 24 - y) / 140);
       const a = aBase * fadeBottom;
       if (a <= 0.01) continue;
-      ctx.fillStyle = 'rgba(' + col.join(',') + ',' + a.toFixed(3) + ')';
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+      grad.addColorStop(0, 'rgba(' + tint.join(',') + ',' + a.toFixed(3) + ')');
+      grad.addColorStop(1, 'rgba(' + tint.join(',') + ',0)');
+      ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
-      if (r > 1.2) {
-        ctx.fillStyle = 'rgba(' + col.join(',') + ',' + (a * 0.14).toFixed(3) + ')';
-        ctx.beginPath();
-        ctx.arc(x, y, r * 3.2, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
 
     const fade = ctx.createLinearGradient(0, h - 150, 0, h - 22);

@@ -11,8 +11,22 @@
   const avatarWrap = document.querySelector('.hero-avatar');
   let avatarPaletteReq = 0;
 
+  // Пока фото не загрузилось, .hero-avatar остаётся тёмной заглушкой; класс
+  // is-ready проявляет фото, кольцо/подсветку и точки в цветах аватарки.
+  function setAvatarReady(ready) {
+    if (avatarWrap) avatarWrap.classList.toggle('is-ready', !!ready);
+  }
+  if (avatarImg) {
+    avatarImg.addEventListener('load', () => {
+      if (avatarImg.getAttribute('src')) setAvatarReady(true);
+    });
+    avatarImg.addEventListener('error', () => setAvatarReady(false));
+  }
+
   function applyAvatarColors(colors) {
-    if (Site.applyAvatarPalette && avatarWrap) Site.applyAvatarPalette(avatarWrap, colors);
+    if (!window.Site) return;
+    if (Site.applySitePalette) Site.applySitePalette(colors);
+    else if (Site.applyAvatarPalette && avatarWrap) Site.applyAvatarPalette(avatarWrap, colors);
   }
 
   // Если в profile.json палитра ещё не сохранена (старая аватарка), считаем

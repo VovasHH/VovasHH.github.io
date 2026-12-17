@@ -45,7 +45,12 @@
   --violet: #8b5cf6;
   --cyan: #22d3ee;
   --pink: #f472b6;
-  --grad: linear-gradient(120deg, #8b5cf6 0%, #6d7cff 45%, #22d3ee 100%);
+  /* Палитра аватарки (RGB-триплеты). Её выставляют js/site.js и js/home.js;
+     отсюда же берут цвет кольцо/свечение аватарки, градиент и свечение кнопок. */
+  --av-1: 139 92 246;
+  --av-2: 34 211 238;
+  --av-3: 244 114 182;
+  --grad: linear-gradient(120deg, rgb(var(--av-1)) 0%, rgb(var(--av-2)) 50%, rgb(var(--av-3)) 100%);
   --slab: #120d33; /* фон космических «листов» (его же читает js/cosmic-edge.js) */
   /* Высота экрана и длина «перелистывания» (сколько скролла занимает проход разрыва).
      js/cosmic-edge.js уточняет обе величины в px. */
@@ -167,15 +172,6 @@ button { font-family: inherit; }
   white-space: nowrap;
 }
 
-.logo-mark {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--grad);
-  box-shadow: 0 0 18px rgba(139, 92, 246, 0.65);
-  flex: none;
-}
-
 .nav { display: flex; align-items: center; gap: 4px; }
 
 .nav a {
@@ -244,11 +240,13 @@ button { font-family: inherit; }
 
 .btn-primary {
   background: var(--grad);
-  box-shadow: 0 12px 32px -12px rgba(139, 92, 246, 0.8);
+  box-shadow: 0 12px 32px -12px rgb(var(--av-1) / 0.82);
 }
 .btn-primary:hover {
   transform: translateY(-2px);
-  box-shadow: 0 18px 42px -14px rgba(34, 211, 238, 0.65);
+  box-shadow:
+    0 18px 42px -14px rgb(var(--av-1) / 0.7),
+    0 0 28px -6px rgb(var(--av-2) / 0.55);
 }
 .btn-ghost {
   border-color: var(--line);
@@ -314,9 +312,10 @@ button { font-family: inherit; }
 }
 
 .hero-avatar {
-  --av-1: 139 92 246;
-  --av-2: 34 211 238;
-  --av-3: 244 114 182;
+  /* Пока фото не загрузилось, кольцо, свечение и середина — тёмные. */
+  --ring-1: 34 34 52;
+  --ring-2: 18 18 30;
+  --ring-3: 44 44 66;
   position: relative;
   width: min(100%, 380px);
   aspect-ratio: 1;
@@ -324,8 +323,13 @@ button { font-family: inherit; }
   justify-self: center;
   animation: avatar-float 8s ease-in-out infinite;
 }
-/* Цвета свечения, кольца и точек вокруг аватарки (--av-1..3) выставляет
-   js/home.js по палитре самой аватарки; здесь — фирменный запасной вариант. */
+/* Когда аватарка загружена, кольцо и подсветка берут её палитру (--av-1..3
+   на :root; их выставляют js/home.js и js/site.js). */
+.hero-avatar.is-ready {
+  --ring-1: var(--av-1);
+  --ring-2: var(--av-2);
+  --ring-3: var(--av-3);
+}
 .hero-avatar::before {
   content: "";
   position: absolute;
@@ -334,31 +338,49 @@ button { font-family: inherit; }
   border-radius: 50%;
   pointer-events: none;
   background:
-    radial-gradient(circle at 30% 28%, rgb(var(--av-1) / 0.6), transparent 62%),
-    radial-gradient(circle at 72% 76%, rgb(var(--av-2) / 0.42), transparent 62%);
+    radial-gradient(circle at 30% 28%, rgb(var(--ring-1) / 0.6), transparent 62%),
+    radial-gradient(circle at 72% 76%, rgb(var(--ring-2) / 0.42), transparent 62%);
   filter: blur(36px);
   transition: opacity 0.5s;
 }
 
 .avatar-frame {
+  position: relative;
   width: 100%;
   height: 100%;
   padding: 6px;
   border-radius: 50%;
-  background: conic-gradient(from 200deg, rgb(var(--av-1)), rgb(var(--av-2)), rgb(var(--av-3)), rgb(var(--av-1)));
+  background: conic-gradient(from 200deg, rgb(var(--ring-1)), rgb(var(--ring-2)), rgb(var(--ring-3)), rgb(var(--ring-1)));
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.08),
-    0 26px 70px -22px rgb(var(--av-1) / 0.85),
-    0 0 70px rgb(var(--av-2) / 0.18);
+    0 26px 70px -22px rgb(var(--ring-1) / 0.85),
+    0 0 56px rgb(var(--ring-2) / 0.22);
+}
+/* Тёмная середина кольца видна, пока аватарка не загрузилась. */
+.avatar-frame::before {
+  content: "";
+  position: absolute;
+  inset: 10px;
+  z-index: 0;
+  border-radius: 50%;
+  background: #0b0b14;
+  box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.55);
 }
 .avatar-frame img {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: cover;
   border-radius: 50%;
   border: 4px solid #08070f;
-  background: #0d0d1a;
+  background: transparent;
+  color: transparent;
+  font-size: 0;
+  opacity: 0;
+  transition: opacity 0.35s ease;
 }
+.hero-avatar.is-ready .avatar-frame img { opacity: 1; }
 
 .avatar-dot {
   position: absolute;
@@ -367,8 +389,11 @@ button { font-family: inherit; }
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: rgb(var(--av-2));
-  box-shadow: 0 0 18px rgb(var(--av-2)), 0 0 40px rgb(var(--av-2) / 0.6);
+  background: rgb(var(--ring-2));
+  box-shadow: 0 0 18px rgb(var(--ring-2)), 0 0 40px rgb(var(--ring-2) / 0.6);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s ease;
   animation: avatar-float 5.5s ease-in-out infinite;
 }
 .avatar-dot--2 {
@@ -378,11 +403,12 @@ button { font-family: inherit; }
   left: 8%;
   width: 9px;
   height: 9px;
-  background: rgb(var(--av-3));
-  box-shadow: 0 0 14px rgb(var(--av-3)), 0 0 30px rgb(var(--av-3) / 0.5);
+  background: rgb(var(--ring-3));
+  box-shadow: 0 0 14px rgb(var(--ring-3)), 0 0 30px rgb(var(--ring-3) / 0.5);
   animation-duration: 6.5s;
   animation-direction: reverse;
 }
+.hero-avatar.is-ready .avatar-dot { opacity: 1; }
 
 @keyframes avatar-float {
   0%, 100% { transform: translateY(0); }
@@ -757,7 +783,7 @@ button { font-family: inherit; }
   color: #fff;
   background: var(--grad);
   border-color: transparent;
-  box-shadow: 0 8px 24px -10px rgba(139, 92, 246, 0.7);
+  box-shadow: 0 8px 24px -10px rgb(var(--av-1) / 0.7);
 }
 .filter .count { opacity: 0.7; font-size: 12px; }
 
@@ -1302,9 +1328,6 @@ main { position: relative; z-index: 1; }
 }
 .profile-avatar-col .admin-preview-note { margin: 0; }
 .profile-avatar {
-  --av-1: 139 92 246;
-  --av-2: 34 211 238;
-  --av-3: 244 114 182;
   width: 148px;
   height: 148px;
   margin: 0 auto 4px;
@@ -1319,7 +1342,9 @@ main { position: relative; z-index: 1; }
   object-fit: cover;
   border-radius: 50%;
   border: 3px solid #08070f;
-  background: #0d0d1a;
+  background: #0b0b14;
+  color: transparent;
+  font-size: 0;
 }
 .profile-fields {
   display: flex;

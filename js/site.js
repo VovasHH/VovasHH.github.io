@@ -24,7 +24,10 @@
   }
 
   // Читает content/profile.json — аватарку, описание и ссылки для первого экрана главной.
-  async function loadProfile() {
+  // Запрос кэшируется на время жизни страницы, чтобы главная и общая палитра не
+  // скачивали profile.json дважды.
+  let profileRequest = null;
+  async function fetchProfile() {
     const res = await fetch('content/profile.json', { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const p = (await res.json()) || {};
@@ -41,6 +44,15 @@
         steam: typeof links.steam === 'string' ? links.steam : ''
       }
     };
+  }
+  function loadProfile() {
+    if (!profileRequest) {
+      profileRequest = fetchProfile().catch((err) => {
+        profileRequest = null;
+        throw err;
+      });
+    }
+    return profileRequest;
   }
 
   function el(tag, className, text) {
@@ -367,6 +379,35 @@
     }
   }
 
+  // Глобальная палитра сайта: --grad и свечения фирменных кнопок на всех
+  // страницах строятся из тех же --av-1..3, что кольцо и подсветка аватарки.
+  function applySitePalette(colors) {
+    applyAvatarPalette(document.documentElement, colors);
+  }
+
+  // Загружает палитру для всех страниц: из profile.json, а если её там ещё нет —
+  // считает по картинке аватарки. Без палитры остаётся запасной градиент из :root.
+  function loadSitePalette() {
+    return loadProfile().then((profile) => {
+      if (profile.avatarColors && profile.avatarColors.length) {
+        applySitePalette(profile.avatarColors);
+        return profile.avatarColors;
+      }
+      if (!profile.avatar || !colorsFromImage) return null;
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          colorsFromImage(img).then((colors) => {
+            if (colors && colors.length) applySitePalette(colors);
+            resolve(colors && colors.length ? colors : null);
+          }).catch(() => resolve(null));
+        };
+        img.onerror = () => resolve(null);
+        img.src = profile.avatar;
+      });
+    }).catch(() => null);
+  }
+
   // ---------- Общий лайтбокс (главная и страница работ) ----------
   // Разметка #lightbox должна быть на странице (index.html / works.html).
   // Для видео с originalSrc сначала играет сжатый src, а кнопка «Оригинал»
@@ -634,9 +675,10 @@
 
   window.Site = {
     CATEGORY_LABELS, formatDate, loadPosts, loadProfile, el, createCard, initReveal, createLightbox,
-    normalizeColor, colorsFromCanvas, colorsFromImage, applyAvatarPalette
+    normalizeColor, colorsFromCanvas, colorsFromImage, applyAvatarPalette, applySitePalette, loadSitePalette
   };
   initHeader();
+  loadSitePalette();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => initReveal());
