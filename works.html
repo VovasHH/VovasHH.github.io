@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Работы — nickname</title>
+  <meta name="description" content="Лента работ: эдиты, мемы и астрофотографии.">
+  <meta name="theme-color" content="#06060b">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/manrope-cyr.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/config.js" defer></script>
+  <script src="js/site.js" defer></script>
+  <script src="js/works.js" defer></script>
+  <script src="js/cosmic-edge.js" defer></script>
+</head>
+<body data-page="works">
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="logo" href="index.html" aria-label="nickname — на главную">
+        <span class="logo-mark" aria-hidden="true"></span>
+        <span>nickname</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="site-nav">
+        <span></span><span></span><span></span>
+      </button>
+      <nav class="nav" id="site-nav" aria-label="Основная навигация">
+        <a href="index.html" data-nav="home">Главная</a>
+        <a href="works.html" data-nav="works">Работы</a>
+        <a href="game.html" data-nav="game">Играть</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="container page-head">
+      <span class="eyebrow">лента</span>
+      <h1 class="page-title">Работы</h1>
+      <p class="page-lead">Эдиты, мемы и астрофото — всё в одном месте. Нажми на карточку, чтобы открыть видео или кадр.</p>
+    </section>
+
+    <!-- Лента лежит на космической плите с рваными краями -->
+    <div class="cosmic-slab">
+      <canvas class="cosmic-edge" data-edge="top" data-seed="11" aria-hidden="true"></canvas>
+      <div class="cosmic-slab-body">
+        <section class="container works-section">
+          <div class="filters" id="filters" role="group" aria-label="Фильтр по категориям"></div>
+          <div class="feed-grid" id="feed"></div>
+          <p class="empty" id="feed-status">Загружаю работы…</p>
+        </section>
+      </div>
+      <canvas class="cosmic-edge" data-edge="bottom" data-seed="14" aria-hidden="true"></canvas>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-note">© 2026 nickname · сделано вручную, без конструкторов</p>
+      <div class="socials">
+        <a href="#" data-social="tiktok">TikTok</a>
+        <a href="#" data-social="telegram">Telegram</a>
+        <a href="#" data-social="youtube">YouTube</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ===== Просмотрщик работы (открывается по клику на карточку) ===== -->
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <div class="lightbox-panel" role="dialog" aria-modal="true" aria-labelledby="lb-title">
+      <div class="lightbox-media" id="lb-media"></div>
+      <aside class="lightbox-info">
+        <span class="badge" id="lb-badge"></span>
+        <h2 class="lb-title" id="lb-title"></h2>
+        <p class="lb-date" id="lb-date"></p>
+        <p class="lb-desc" id="lb-desc"></p>
+        <div class="tags" id="lb-tags"></div>
+        <a class="btn btn-primary lb-ext" id="lb-ext" target="_blank" rel="noopener" hidden>Смотреть оригинал ↗</a>
+        <p class="lb-hint">← → — листать · Esc — закрыть</p>
+      </aside>
+    </div>
+    <button class="lb-btn lb-close" id="lb-close" type="button" aria-label="Закрыть">✕</button>
+    <button class="lb-btn lb-prev" id="lb-prev" type="button" aria-label="Предыдущая работа">‹</button>
+    <button class="lb-btn lb-next" id="lb-next" type="button" aria-label="Следующая работа">›</button>
+  </div>
+
+</body>
+</html>

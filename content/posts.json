@@ -1,0 +1,82 @@
+{
+  "posts": [
+    {
+      "id": "astro-1",
+      "title": "Млечный путь над городом",
+      "description": "Первая проба астрофото: копил свет около часа, потом долго боролся с шумом. Это заглушка — замени на свою работу через админку или в content/posts.json.",
+      "category": "astro",
+      "type": "image",
+      "src": "content/media/placeholder-astro-1.webp",
+      "poster": "",
+      "tags": ["астрофото", "млечный путь", "ночь"],
+      "date": "2026-12-08",
+      "featured": true,
+      "external": ""
+    },
+    {
+      "id": "edits-1",
+      "title": "Эдит: неоновые волны",
+      "description": "Пример видео-поста. Нажми на карточку — откроется плеер. В админке можно загрузить свой ролик, он заменит этот пример (сейчас тут демо-видео).",
+      "category": "edits",
+      "type": "video",
+      "src": "content/media/sample-video.mp4",
+      "poster": "content/media/placeholder-video-1.webp",
+      "tags": ["эдит", "видео", "переходы"],
+      "date": "2026-12-05",
+      "featured": true,
+      "external": ""
+    },
+    {
+      "id": "memes-1",
+      "title": "Мем: когда сессия в 4 утра",
+      "description": "Заглушка для мема. Тут будет картинка или видео с твоей шуткой — замени через админку.",
+      "category": "memes",
+      "type": "image",
+      "src": "content/media/placeholder-meme-1.webp",
+      "poster": "",
+      "tags": ["мем", "тикток", "ютуб"],
+      "date": "2026-12-01",
+      "featured": true,
+      "external": ""
+    },
+    {
+      "id": "astro-2",
+      "title": "Туманность в бирюзе",
+      "description": "Ещё один пример астрофото-поста: вертикальный кадр, который красиво ложится в ленту.",
+      "category": "astro",
+      "type": "image",
+      "src": "content/media/placeholder-astro-2.webp",
+      "poster": "",
+      "tags": ["астрофото", "туманность", "космос"],
+      "date": "2026-11-24",
+      "featured": false,
+      "external": ""
+    },
+    {
+      "id": "edits-2",
+      "title": "Эдит: вертикальный формат",
+      "description": "Пример вертикального видео-поста в стиле коротких роликов. В плеере откроется тот же демо-ролик — потом заменишь на свой.",
+      "category": "edits",
+      "type": "video",
+      "src": "content/media/sample-video.mp4",
+      "poster": "content/media/placeholder-edits-2.webp",
+      "tags": ["эдит", "вертикальное видео", "тикток"],
+      "date": "2026-11-18",
+      "featured": false,
+      "external": ""
+    },
+    {
+      "id": "memes-2",
+      "title": "Мем: звук из тиктока",
+      "description": "Ещё одна заглушка для мема — чтобы было видно, как выглядит лента с несколькими постами.",
+      "category": "memes",
+      "type": "image",
+      "src": "content/media/placeholder-meme-2.webp",
+      "poster": "",
+      "tags": ["мем", "звук", "тикток"],
+      "date": "2026-11-10",
+      "featured": false,
+      "external": ""
+    }
+  ]
+}

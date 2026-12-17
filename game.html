@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Играть — nickname</title>
+  <meta name="description" content="Браузерные игры и эксперименты.">
+  <meta name="theme-color" content="#06060b">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/manrope-cyr.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/config.js" defer></script>
+  <script src="js/site.js" defer></script>
+  <script src="js/game.js" defer></script>
+  <script src="js/cosmic-edge.js" defer></script>
+</head>
+<body data-page="game">
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="logo" href="index.html" aria-label="nickname — на главную">
+        <span class="logo-mark" aria-hidden="true"></span>
+        <span>nickname</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="site-nav">
+        <span></span><span></span><span></span>
+      </button>
+      <nav class="nav" id="site-nav" aria-label="Основная навигация">
+        <a href="index.html" data-nav="home">Главная</a>
+        <a href="works.html" data-nav="works">Работы</a>
+        <a href="game.html" data-nav="game">Играть</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="container page-head">
+      <span class="eyebrow">эксперименты</span>
+      <h1 class="page-title">Играть</h1>
+      <p class="page-lead">Здесь живут мои браузерные эксперименты. Первая игра уже в разработке — а пока загляни в звёздное поле.</p>
+    </section>
+
+    <!-- Сцена игры на космической плите с рваными краями -->
+    <div class="cosmic-slab">
+      <canvas class="cosmic-edge" data-edge="top" data-seed="21" aria-hidden="true"></canvas>
+      <div class="cosmic-slab-body">
+        <section class="container section-tight">
+          <div class="game-stage reveal" id="game-stage">
+            <canvas id="game-canvas" aria-label="Анимированное звёздное поле"></canvas>
+            <div class="game-overlay">
+              <div>
+                <span class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> скоро</span>
+                <h2 class="game-title">Здесь скоро появится <span class="grad">игра</span></h2>
+                <p class="game-sub">Идея уже есть — осталось собрать её в браузере. Пока что тут просто летят звёзды.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+      <canvas class="cosmic-edge" data-edge="bottom" data-seed="26" aria-hidden="true"></canvas>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p class="footer-note">© 2026 nickname · сделано вручную, без конструкторов</p>
+      <div class="socials">
+        <a href="#" data-social="tiktok">TikTok</a>
+        <a href="#" data-social="telegram">Telegram</a>
+        <a href="#" data-social="youtube">YouTube</a>
+      </div>
+    </div>
+  </footer>
+
+</body>
+</html>
