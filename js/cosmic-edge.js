@@ -30,10 +30,12 @@
 // обрезки — стык бесшовный.
 //
 // Низ страницы — зеркальный разлом: лист замирает у нижнего края окна, пока
-// скроллится спейсер .foot-track, а canvas.footer-edge (в закреплённом подвале
-// за main) тем же таймлайном поднимает линию снизу вверх: светлый лист сверху
-// срезается по edgeB (clip-path .sheet-body + скрытая .sheet-scene), снизу из
-// тёмного космоса проявляется подвал с одной строкой текста по центру.
+// скроллится спейсер .foot-track, а canvas.footer-edge в закреплённом подвале
+// (на время прохода подвал поднимается поверх main) тем же таймлайном двигает
+// линию снизу вверх: сверху остаётся лист с содержимым (холст там прозрачен),
+// а непрозрачная тёмная сторона — космос подвала — накрывает лист по рваной
+// кромке без всякой прямой обрезки. Строка подвала проявляется только после
+// того, как кромка прошла выше неё по всей ширине строки.
 //
 // prefers-reduced-motion: без инерции и idle-анимации; разрыв рисуется
 // детерминированной статикой (T = 0).
@@ -182,6 +184,52 @@
     ctx.beginPath();
     ctx.arc(0, 0, rx, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+
+  // ---------- Фон подвала (совпадает с body::before / body::after) ----------
+  // Космос подвала рисуется в 2D-фолбэке непрозрачной тёмной стороной
+  // разлома, поэтому повторяет CSS-фон body: цвет #06060b, три радиальных
+  // свечения и звёздная плитка 420×420 с прозрачностью 0.6.
+  let cosmicTileCache = null;
+  function cosmicTile() {
+    if (cosmicTileCache) return cosmicTileCache;
+    const c = document.createElement('canvas');
+    c.width = c.height = 420;
+    const x = c.getContext('2d');
+    if (!x) return null;
+    const stars = [
+      [30, 40, 1.4, 0.9, 255, 255, 255], [130, 90, 1.0, 0.6, 255, 255, 255],
+      [220, 160, 1.2, 0.75, 200, 220, 255], [340, 70, 1.0, 0.5, 255, 255, 255],
+      [80, 260, 1.6, 0.8, 255, 255, 255], [190, 320, 1.0, 0.55, 200, 220, 255],
+      [370, 240, 1.0, 0.5, 255, 255, 255], [280, 350, 1.2, 0.65, 200, 220, 255]
+    ];
+    for (const st of stars) {
+      const g = x.createRadialGradient(st[0], st[1], 0, st[0], st[1], st[2]);
+      g.addColorStop(0, 'rgba(' + st[4] + ',' + st[5] + ',' + st[6] + ',' + st[3] + ')');
+      g.addColorStop(1, 'rgba(' + st[4] + ',' + st[5] + ',' + st[6] + ',0)');
+      x.fillStyle = g;
+      x.beginPath();
+      x.arc(st[0], st[1], st[2], 0, Math.PI * 2);
+      x.fill();
+    }
+    cosmicTileCache = c;
+    return c;
+  }
+  function paintCosmic2D(ctx, w, h) {
+    ctx.fillStyle = '#06060b';
+    ctx.fillRect(0, 0, w, h);
+    glow(ctx, w * 0.50, h * 1.12, 720, 640, [[0, 'rgba(244, 114, 182, 0.11)'], [0.62, 'rgba(244, 114, 182, 0)']]);
+    glow(ctx, w * 0.96, h * 0.12, 760, 560, [[0, 'rgba(34, 211, 238, 0.13)'], [0.62, 'rgba(34, 211, 238, 0)']]);
+    glow(ctx, w * 0.10, -h * 0.08, 900, 620, [[0, 'rgba(139, 92, 246, 0.26)'], [0.62, 'rgba(139, 92, 246, 0)']]);
+    const tile = cosmicTile();
+    if (!tile) return;
+    const pat = ctx.createPattern(tile, 'repeat');
+    if (!pat) return;
+    ctx.save();
+    ctx.globalAlpha = 0.6;
+    ctx.fillStyle = pat;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   }
 
@@ -850,7 +898,7 @@
       seed: Number(canvas.dataset.seed) || 1,
       w: 0, h: 0, dpr: 1,
       revealed: false, rising: false, clip: '',
-      footRising: false, footDone: false, footClip: ''
+      footRising: false, footDone: false, footPin: false
     };
   }).filter(Boolean);
 
@@ -859,10 +907,12 @@
   const footer = footerCanvas ? {
     el: footerEl,
     canvas: footerCanvas,
+    noteEl: footerEl ? footerEl.querySelector('.footer-inner') : null,
     seed: Number(footerCanvas.dataset.seed) || 1,
     w: 0, h: 0, dpr: 1,
     q: 0, time: 0, ready: false, lastKey: null, drawTs: 0,
-    edgeB: 1e5, live: false
+    seamTop: 1e5, seamNote: 1e5, live: false,
+    noteVal: 0, noteReady: false, noteOp: ''
   } : null;
 
   function prepareTurn() {
@@ -1097,9 +1147,12 @@
 
   // ---------- Разрыв в подвале (лист → тёмный космос, перевёрнут) ----------
   // Тот же таймлайн, что у верхнего портала, но линия едет снизу вверх
-  // (dir = -1): светлый лист сверху, тёмный космос снизу. Фон листа — тот же
-  // кэшированный рисунок .sheet-bg в его реальных экранных координатах.
-  // edgeB — самая верхняя точка тёмной стороны: до неё обрезается лист снизу.
+  // (dir = -1): лист сверху, тёмный космос снизу. Холст лежит поверх листа:
+  // непрозрачная тёмная сторона (космос подвала) накрывает лист по рваной
+  // кромке, светлая сторона прозрачна — сквозь неё виден сам лист, а холст
+  // добавляет поверх него только свет из прорехи, туманности и осколки.
+  // seamTop — верхняя точка шва; seamNote — самая нижняя точка шва в пределах
+  // ширины строки подвала (по ней JS проявляет текст, когда строка накрыта).
   function drawFooterFrame(f, q, time, dt) {
     if (!f || !f.w || !f.h) return;
     const place = footerBgPlace();
@@ -1107,17 +1160,22 @@
     const bgTop = place ? place.top : 0;
     const bgH = place ? place.h : f.h;
     const w = f.w, h = f.h, dpr = f.dpr;
+    const nr = f.noteEl ? f.noteEl.getBoundingClientRect() : null;
+    const nx0 = nr ? nr.left : 0;
+    const nx1 = nr ? nr.right : w;
 
     if (footerEngine) {
       if (q >= doneQ()) {
         footerEngine.clear();
-        f.edgeB = -1e5;
+        f.seamTop = -1e5;
+        f.seamNote = -1e5;
         return;
       }
       const p = portalP(q);
       if (p <= 0) {
         footerEngine.clear();
-        f.edgeB = h + 400;
+        f.seamTop = h + 400;
+        f.seamNote = h + 400;
         return;
       }
       const E = (h + view.lead) - p * (h + view.lead + view.reach);
@@ -1127,9 +1185,10 @@
         bg: bg, bgTop: bgTop, bgH: bgH,
         q: q, p: p, E: E, amp: view.amp, fade: fade, fadeIn: portalFadeIn(p),
         T: reduceMotion ? 0 : time, reduce: reduceMotion,
-        dt: dt || 16.7
+        dt: dt || 16.7, noteX0: nx0, noteX1: nx1
       });
-      f.edgeB = res && typeof res.edgeB === 'number' ? res.edgeB : -1e5;
+      f.seamTop = res && typeof res.seamTop === 'number' ? res.seamTop : -1e5;
+      f.seamNote = res && typeof res.seamNote === 'number' ? res.seamNote : -1e5;
       return;
     }
 
@@ -1138,9 +1197,9 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    if (q >= doneQ()) { f.edgeB = -1e5; return; }
+    if (q >= doneQ()) { f.seamTop = -1e5; f.seamNote = -1e5; return; }
     const p = portalP(q);
-    if (p <= 0) { f.edgeB = h + 400; return; }
+    if (p <= 0) { f.seamTop = h + 400; f.seamNote = h + 400; return; }
     const fade = 1 - smoothstep(p, 0.94, 0.995);
     const fadeIn = portalFadeIn(p);
     const AMP = view.amp, SH = view.spike;
@@ -1150,25 +1209,38 @@
     const geo = buildTear({
       w: w, baseY: E, amp: AMP, spike: SH, seed: f.seed, dir: -1, time: T, step: step
     });
-    f.edgeB = Math.min(geo.yMin - 14, geo.insideMinY - 10);
+    f.seamTop = geo.yMin;
+    let noteY = geo.yMax;
+    let noteFound = false;
+    for (let i = 0; i < geo.pts.length; i++) {
+      const pt = geo.pts[i];
+      if (pt.x >= nx0 && pt.x <= nx1) {
+        if (!noteFound || pt.y > noteY) noteY = pt.y;
+        noteFound = true;
+      }
+    }
+    f.seamNote = noteY;
+
+    // 1. Непрозрачная тёмная сторона (низ, под швом) — космос подвала как у
+    //    body; накрывает лист с содержимым по рваной кромке без clip-path.
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(geo.pts[0].x, geo.pts[0].y);
+    for (let i = 1; i < geo.pts.length; i++) ctx.lineTo(geo.pts[i].x, geo.pts[i].y);
+    ctx.lineTo(geo.xEnd, h + 40);
+    ctx.lineTo(geo.xStart, h + 40);
+    ctx.closePath();
+    ctx.clip();
+    paintCosmic2D(ctx, w, h);
+    ctx.restore();
+
+    // 2. Светлая сторона (верх, лист) прозрачна: paintInner рисует только
+    //    туманности у кромки поверх листа, не дублируя его фон.
     if (fade <= 0.001) return;
-
     const morphP = reduceMotion ? 0.5 : p;
-    const paintBg = function (c) {
-      c.fillStyle = SLAB;
-      c.fillRect(0, 0, w, h);
-      c.save();
-      c.beginPath();
-      c.rect(0, bgTop, w, bgH);
-      c.clip();
-      c.drawImage(bg, 0, bgTop, w, bgH);
-      c.restore();
-    };
-
     paintTear(ctx, {
       w: w, h: h, geo: geo, amp: AMP, seed: f.seed, dir: -1, t: T, leakK: fade,
       paintInner: function (c) {
-        paintBg(c);
         // Те же туманности у разрыва, что и в верхнем переходе, но зеркально:
         // для dir = -1 они лежат выше шва, в листе.
         const gA = (v) => 'rgba(139, 92, 246,' + (v * fade).toFixed(3) + ')';
@@ -1234,15 +1306,13 @@
     }
   }
 
+  // Лист на нижнем проходе остаётся видимым (его накрывает холст подвала по
+  // рваной кромке); is-foot-rising только выключает клики по листу.
   function setFootRising(flag) {
     for (const s of sheets) {
       if (s.footRising === flag) continue;
       s.footRising = flag;
       s.el.classList.toggle('is-foot-rising', flag);
-      if (!flag) {
-        s.footClip = '';
-        if (s.body) s.body.style.clipPath = '';
-      }
     }
   }
 
@@ -1256,34 +1326,23 @@
 
   // Нижний проход: с pinY (лист встал низом ровно по низу окна) лист замирает,
   // скролл едет по .foot-track дальше, а разлом поднимается по неподвижному
-  // листу. В обычном потоке лист уезжал бы вверх 1:1, поэтому компенсируем
-  // скролл transform-ом, пока scrollY не вернётся к pinY (реверс).
-  function updateFootFreeze(delta) {
-    const v = delta > 0.5 ? Math.round(delta) : 0;
+  // листу. Замирание — нативный CSS sticky (position: sticky) с отрицательным
+  // top = view.h - высота листа: низ листа держится ровно по низу окна, пока
+  // лист едет внутри main (вместе с .foot-track). Sticky считает композитор и
+  // не отстаёт от скролла (JS-transform давал дёрганье на каждом кадре). Пока
+  // normal-top выше pin-точки, sticky ничего не сдвигает, поэтому реверс
+  // отпускает лист непрерывно, без гистерезиса.
+  function setFootPin(flag) {
     for (const s of sheets) {
-      if (s.freeze === v) continue;
-      s.freeze = v;
-      s.el.style.transform = v ? 'translate3d(0,' + v + 'px,0)' : '';
-    }
-  }
-
-  // Нижний разрыв: содержимое листа видно только выше edgeB, поэтому обрезаем
-  // .sheet-body снизу (clip-path: inset(0 0 X 0)), а сцену листа прячет CSS
-  // (.is-foot-rising .sheet-scene): фон рисует footer-edge в тех же координатах.
-  function updateFootClip(edgeB) {
-    for (const s of sheets) {
-      if (!s.body) continue;
-      const r = s.body.getBoundingClientRect();
-      let cut = r.bottom - edgeB;
-      if (cut < 0) cut = 0;
-      const maxCut = (s.h || view.h) + 200;
-      if (cut > maxCut) cut = maxCut;
-      const v = Math.round(cut * 2) / 2;
-      const val = 'inset(0px 0px ' + v + 'px 0px)';
-      if (s.footClip !== val) {
-        s.footClip = val;
-        s.body.style.clipPath = val;
+      if (s.footPin === flag) continue;
+      s.footPin = flag;
+      if (flag) {
+        // Низ листа встаёт ровно по низу окна: top = -(высота листа - view.h).
+        const h = s.el.getBoundingClientRect().height;
+        s.el.style.setProperty('--foot-pin-top', (view.h - h).toFixed(2) + 'px');
       }
+      s.el.classList.toggle('is-foot-pin', flag);
+      if (!flag) s.el.style.removeProperty('--foot-pin-top');
     }
   }
 
@@ -1295,6 +1354,13 @@
       if (!s.canvas.clientWidth) continue;
       if (s.w !== s.canvas.clientWidth || s.h !== s.canvas.clientHeight) {
         prepareSheets();
+        // Высота листа изменилась без resize окна (подгрузились работы,
+        // шрифты, сменился фильтр). Если лист уже закреплён, пересчитываем
+        // его pin-точку, иначе sticky будет держать старый top.
+        if (s.footPin) {
+          const hh = s.el.getBoundingClientRect().height;
+          s.el.style.setProperty('--foot-pin-top', (view.h - hh).toFixed(2) + 'px');
+        }
         return;
       }
     }
@@ -1400,7 +1466,7 @@
     // ---------- Нижний разрыв: лист → подвал ----------
     if (footer && footer.w) {
       const geom = footGeometry(sY);
-      updateFootFreeze(geom ? sY - geom.pinY : 0);
+      setFootPin(!!geom && geom.span > 0 && sY - geom.pinY > 0.5);
       let target = geom && geom.span > 0 ? clamp01((sY - geom.pinY) / geom.span) : 0;
       // Нижний проход не стартует, пока верхний портал не доиграл (при быстром
       // прыжке скролла вниз сначала завершается верхний разрыв).
@@ -1453,10 +1519,41 @@
       } else if (footEdge) {
         setFootDone(false);
         setFootRising(true);
-        updateFootClip(footer.edgeB);
       } else {
         setFootDone(false);
         setFootRising(false);
+      }
+
+      // Строка подвала проявляется только когда тёмная сторона разлома
+      // накрыла её по всей ширине: самая нижняя точка шва в пределах строки
+      // поднялась выше её верха. На реверсе так же плавно гаснет.
+      if (footer.noteEl) {
+        if (qF <= 0) {
+          footer.noteVal = 0;
+          footer.noteReady = false;
+        } else {
+          let noteTarget = 0;
+          if (doneF) {
+            noteTarget = 1;
+          } else if (footEdge) {
+            const nr = footer.noteEl.getBoundingClientRect();
+            noteTarget = 1 - smoothstep(footer.seamNote, nr.top - 46, nr.top - 16);
+          }
+          if (!footer.noteReady || reduceMotion) {
+            footer.noteVal = noteTarget;
+            footer.noteReady = true;
+          } else if (footer.noteVal !== noteTarget) {
+            const kn = 1 - Math.exp(-dt / 110);
+            footer.noteVal += (noteTarget - footer.noteVal) * kn;
+            if (Math.abs(noteTarget - footer.noteVal) < 0.002) footer.noteVal = noteTarget;
+            else needMore = true;
+          }
+        }
+        const no = footer.noteVal <= 0.002 ? '0' : footer.noteVal >= 0.998 ? '1' : footer.noteVal.toFixed(3);
+        if (footer.noteOp !== no) {
+          footer.noteOp = no;
+          footer.noteEl.style.opacity = no;
+        }
       }
 
       // Нижний разрыв только что закрылся на реверсе — будим верхний портал,
@@ -1480,6 +1577,8 @@
       prepareTurn();
       prepareSheets();
       prepareFooter();
+      // Размер окна/листа изменился — пересчитываем pin-точку с нуля.
+      setFootPin(false);
       tick();
     }, 120);
   }
