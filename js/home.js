@@ -7,6 +7,32 @@
   const countEl = document.getElementById('post-count');
   const bioEl = document.getElementById('hero-bio');
   const avatarImg = document.getElementById('hero-avatar-img');
+  const avatarWrap = document.querySelector('.hero-avatar');
+  let avatarPaletteReq = 0;
+
+  function applyAvatarColors(colors) {
+    if (Site.applyAvatarPalette && avatarWrap) Site.applyAvatarPalette(avatarWrap, colors);
+  }
+
+  // Если в profile.json палитра ещё не сохранена (старая аватарка), считаем
+  // цвета прямо в браузере, чтобы свечение сразу подхватило аватарку.
+  function applyProfilePalette(profile) {
+    const saved = profile.avatarColors || [];
+    if (saved.length) {
+      applyAvatarColors(saved);
+      return;
+    }
+    const req = ++avatarPaletteReq;
+    const read = () => {
+      if (!Site.colorsFromImage || !avatarImg) return;
+      Site.colorsFromImage(avatarImg).then((colors) => {
+        if (req !== avatarPaletteReq || !colors || !colors.length) return;
+        applyAvatarColors(colors);
+      }).catch(() => {});
+    };
+    if (avatarImg.complete && avatarImg.naturalWidth) read();
+    else avatarImg.addEventListener('load', read, { once: true });
+  }
 
   // Подставляет ссылку в кнопку соцсети. Пока ссылки нет — кнопка остаётся, но ничего не открывает.
   function applyLink(el, url) {
@@ -32,6 +58,7 @@
     if (profile.avatar && avatarImg) {
       avatarImg.src = profile.avatar;
     }
+    applyProfilePalette(profile);
     applyLink(document.getElementById('hero-tiktok'), profile.links.tiktok);
     applyLink(document.getElementById('hero-steam'), profile.links.steam);
   }

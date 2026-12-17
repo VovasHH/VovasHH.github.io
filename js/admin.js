@@ -32,10 +32,23 @@
   const profileMsg = $('profile-msg');
   const profileSaveBtn = $('profile-save');
   const avatarInput = $('p-avatar');
+  const avatarBtn = $('p-avatar-btn');
   const avatarImg = $('profile-avatar-img');
   const bioInput = $('p-bio');
   const tiktokInput = $('p-tiktok');
   const steamInput = $('p-steam');
+  // Окно обрезки аватарки
+  const cropDialog = $('avatar-crop-dialog');
+  const cropStage = $('crop-stage');
+  const cropCanvas = $('crop-canvas');
+  const cropZoom = $('crop-zoom');
+  const cropZoomLabel = $('crop-zoom-label');
+  const cropRotateBtn = $('crop-rotate');
+  const cropResetBtn = $('crop-reset');
+  const cropCancelBtn = $('crop-cancel');
+  const cropCloseBtn = $('crop-close');
+  const cropApplyBtn = $('crop-apply');
+  const cropMsg = $('crop-msg');
 
   const state = {
     token: localStorage.getItem(TOKEN_KEY) || '',
@@ -49,8 +62,11 @@
     profile: null,
     profileSha: null,
     avatarBlob: null,
-    avatarPreviewUrl: ''
+    avatarPreviewUrl: '',
+    avatarColors: null,
+    crop: null
   };
+  let paletteReq = 0;
 
   // ---------- Утилиты ----------
   function show(el, on) { if (el) el.hidden = !on; }
@@ -206,7 +222,7 @@
 
   async function loadImage(file) {
     if ('createImageBitmap' in window) {
-      try { return await createImageBitmap(file); } catch (e) { /* пробуем через Image */ }
+      try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { /* пробуем через Image */ }
     }
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
@@ -405,9 +421,13 @@
   function normalizeProfile(p) {
     const src = p || {};
     const links = src.links || {};
+    const colors = Array.isArray(src.avatarColors) && window.Site && Site.normalizeColor
+      ? src.avatarColors.map((c) => Site.normalizeColor(c)).filter(Boolean).slice(0, 3)
+      : [];
     return {
       bio: typeof src.bio === 'string' ? src.bio : '',
       avatar: typeof src.avatar === 'string' ? src.avatar : '',
+      avatarColors: colors,
       links: {
         tiktok: typeof links.tiktok === 'string' ? links.tiktok : '',
         steam: typeof links.steam === 'string' ? links.steam : ''
@@ -428,6 +448,12 @@
     }
   }
 
+  function applyPreviewPalette(colors) {
+    if (window.Site && Site.applyAvatarPalette && avatarImg.parentElement) {
+      Site.applyAvatarPalette(avatarImg.parentElement, colors);
+    }
+  }
+
   function renderAvatarPreview(url) {
     avatarImg.src = url || 'content/media/avatar-placeholder.webp';
   }
@@ -437,6 +463,7 @@
     tiktokInput.value = (profile.links && profile.links.tiktok) || '';
     steamInput.value = (profile.links && profile.links.steam) || '';
     renderAvatarPreview(profile.avatar);
+    applyPreviewPalette(profile.avatarColors);
   }
 
   function clearAvatarChoice() {
@@ -447,23 +474,224 @@
     state.avatarBlob = null;
   }
 
+  // Старый профиль без avatarColors: считаем палитру по текущей аватарке,
+  // чтобы кольцо и свечение в админке сразу совпали с главной.
+  function computeCurrentAvatarPalette() {
+    if (!window.Site || !Site.colorsFromImage) return;
+    const req = ++paletteReq;
+    const read = () => {
+      Site.colorsFromImage(avatarImg).then((colors) => {
+        if (req !== paletteReq || !colors || !colors.length) return;
+        state.avatarColors = colors;
+        applyPreviewPalette(colors);
+      }).catch(() => {});
+    };
+    if (avatarImg.complete && avatarImg.naturalWidth) read();
+    else avatarImg.addEventListener('load', read, { once: true });
+  }
+
   async function refreshProfile() {
     const data = await fetchProfileFile();
     state.profile = data.profile;
     state.profileSha = data.sha;
     clearAvatarChoice();
+    paletteReq++;
+    state.avatarColors = data.profile.avatarColors.length ? data.profile.avatarColors.slice() : null;
     avatarInput.value = '';
     renderProfileForm(data.profile);
+    if (!state.avatarColors) computeCurrentAvatarPalette();
+  }
+
+  // ---------- Обрезка аватарки (перетаскивание, масштаб, поворот) ----------
+  function cropCoverScale(c) {
+    const rad = c.rotation * Math.PI / 180;
+    const cos = Math.abs(Math.cos(rad));
+    const sin = Math.abs(Math.sin(rad));
+    const w = c.imgW * cos + c.imgH * sin;
+    const h = c.imgW * sin + c.imgH * cos;
+    return Math.max(c.size / w, c.size / h);
+  }
+
+  function clampCropOffsets(c) {
+    const rad = c.rotation * Math.PI / 180;
+    const cos = Math.abs(Math.cos(rad));
+    const sin = Math.abs(Math.sin(rad));
+    const scale = c.baseScale * c.zoom;
+    const w = (c.imgW * cos + c.imgH * sin) * scale;
+    const h = (c.imgW * sin + c.imgH * cos) * scale;
+    const maxX = Math.max(0, (w - c.size) / 2);
+    const maxY = Math.max(0, (h - c.size) / 2);
+    c.offsetX = Math.max(-maxX, Math.min(maxX, c.offsetX));
+    c.offsetY = Math.max(-maxY, Math.min(maxY, c.offsetY));
+  }
+
+  function setCropZoomLabel(zoom) {
+    if (cropZoomLabel) cropZoomLabel.textContent = Math.round(zoom * 100) + '%';
+  }
+
+  function renderCrop() {
+    const c = state.crop;
+    if (!c || !cropCanvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const px = Math.max(1, Math.round(c.size * dpr));
+    if (cropCanvas.width !== px || cropCanvas.height !== px) {
+      cropCanvas.width = px;
+      cropCanvas.height = px;
+    }
+    const ctx = cropCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, px, px);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.save();
+    ctx.translate(c.size / 2 + c.offsetX, c.size / 2 + c.offsetY);
+    ctx.rotate(c.rotation * Math.PI / 180);
+    const scale = c.baseScale * c.zoom;
+    ctx.scale(scale, scale);
+    ctx.drawImage(c.img, -c.imgW / 2, -c.imgH / 2, c.imgW, c.imgH);
+    ctx.restore();
+  }
+
+  function setCropZoom(value, clientX, clientY) {
+    const c = state.crop;
+    if (!c) return;
+    const next = Math.max(1, Math.min(4, value));
+    if (Math.abs(next - c.zoom) < 0.0001) return;
+    const ratio = next / c.zoom;
+    let ax = 0, ay = 0;
+    if (typeof clientX === 'number' && typeof clientY === 'number' && cropStage) {
+      const rect = cropStage.getBoundingClientRect();
+      ax = clientX - rect.left - c.size / 2;
+      ay = clientY - rect.top - c.size / 2;
+    }
+    c.offsetX = ax - (ax - c.offsetX) * ratio;
+    c.offsetY = ay - (ay - c.offsetY) * ratio;
+    c.zoom = next;
+    clampCropOffsets(c);
+    if (cropZoom) cropZoom.value = String(next);
+    setCropZoomLabel(next);
+    renderCrop();
+  }
+
+  function resetCrop() {
+    const c = state.crop;
+    if (!c) return;
+    c.rotation = 0;
+    c.zoom = 1;
+    c.offsetX = 0;
+    c.offsetY = 0;
+    c.baseScale = cropCoverScale(c);
+    if (cropZoom) cropZoom.value = '1';
+    setCropZoomLabel(1);
+    renderCrop();
+  }
+
+  function rotateCrop() {
+    const c = state.crop;
+    if (!c) return;
+    c.rotation = (c.rotation + 90) % 360;
+    c.zoom = 1;
+    c.offsetX = 0;
+    c.offsetY = 0;
+    c.baseScale = cropCoverScale(c);
+    if (cropZoom) cropZoom.value = '1';
+    setCropZoomLabel(1);
+    renderCrop();
+  }
+
+  function closeCrop(applied) {
+    const c = state.crop;
+    if (c && c.img && c.img.close) {
+      try { c.img.close(); } catch (e) { /* уже закрыт */ }
+    }
+    state.crop = null;
+    document.body.classList.remove('crop-open');
+    if (cropDialog && cropDialog.open) cropDialog.close();
+    else if (cropDialog) cropDialog.removeAttribute('open');
+    if (!applied) {
+      avatarInput.value = '';
+      if (cropMsg) setMsg(cropMsg, '');
+      renderAvatarPreview(state.avatarPreviewUrl || (state.profile && state.profile.avatar));
+      applyPreviewPalette(state.avatarColors || (state.profile && state.profile.avatarColors));
+    }
+  }
+
+  function openCrop(img) {
+    if (!cropDialog || !cropStage || !cropCanvas) return;
+    if (state.crop && state.crop.img && state.crop.img !== img && state.crop.img.close) {
+      try { state.crop.img.close(); } catch (e) { /* уже закрыт */ }
+    }
+    state.crop = {
+      img: img,
+      imgW: img.width || img.naturalWidth,
+      imgH: img.height || img.naturalHeight,
+      size: 320,
+      baseScale: 1,
+      zoom: 1,
+      rotation: 0,
+      offsetX: 0,
+      offsetY: 0,
+      drag: null
+    };
+    if (cropMsg) setMsg(cropMsg, '');
+    if (cropZoom) cropZoom.value = '1';
+    setCropZoomLabel(1);
+    if (!cropDialog.open) {
+      document.body.classList.add('crop-open');
+      if (typeof cropDialog.showModal === 'function') cropDialog.showModal();
+      else cropDialog.setAttribute('open', '');
+    }
+    requestAnimationFrame(() => {
+      const c = state.crop;
+      if (!c) return;
+      const rect = cropStage.getBoundingClientRect();
+      const size = Math.min(rect.width, rect.height);
+      c.size = size > 0 ? size : 320;
+      c.baseScale = cropCoverScale(c);
+      clampCropOffsets(c);
+      renderCrop();
+    });
+  }
+
+  async function applyCrop() {
+    const c = state.crop;
+    if (!c || state.busy) return;
+    if (cropApplyBtn) cropApplyBtn.disabled = true;
+    if (cropMsg) setMsg(cropMsg, 'Готовлю аватарку…');
+    try {
+      const out = document.createElement('canvas');
+      out.width = out.height = 1024;
+      const ctx = out.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      const scale = (1024 / c.size) * c.baseScale * c.zoom;
+      ctx.translate(512, 512);
+      ctx.rotate(c.rotation * Math.PI / 180);
+      ctx.scale(scale, scale);
+      ctx.drawImage(c.img, -c.imgW / 2, -c.imgH / 2, c.imgW, c.imgH);
+      const blob = await new Promise((resolve) => out.toBlob(resolve, 'image/webp', 0.9));
+      if (!blob) throw new Error('Браузер не смог сжать картинку в WebP');
+      const colors = window.Site && Site.colorsFromCanvas ? Site.colorsFromCanvas(out) : null;
+      clearAvatarChoice();
+      state.avatarBlob = blob;
+      state.avatarPreviewUrl = URL.createObjectURL(blob);
+      state.avatarColors = colors;
+      paletteReq++;
+      renderAvatarPreview(state.avatarPreviewUrl);
+      applyPreviewPalette(colors);
+      closeCrop(true);
+      setMsg(profileMsg, 'Аватарка обрезана (' + fmtSize(blob.size) + '). Нажми «Сохранить профиль».');
+    } catch (err) {
+      if (cropMsg) setMsg(cropMsg, (err && err.message) || 'Не удалось подготовить аватарку', 'error');
+    } finally {
+      if (cropApplyBtn) cropApplyBtn.disabled = false;
+    }
   }
 
   async function onAvatarChange() {
     const file = avatarInput.files && avatarInput.files[0];
     setMsg(profileMsg, '');
-    clearAvatarChoice();
-    if (!file) {
-      renderAvatarPreview(state.profile && state.profile.avatar);
-      return;
-    }
+    if (!file) return;
     const isImage = file.type.indexOf('image/') === 0 || /\.(jpe?g|png|webp|gif|avif)$/i.test(file.name);
     if (!isImage) {
       setMsg(profileMsg, 'Нужна картинка: jpg, png, webp, gif или avif.', 'error');
@@ -471,17 +699,11 @@
       return;
     }
     try {
-      setMsg(profileMsg, 'Готовлю аватарку…');
-      const blob = await compressImage(file, { square: true, maxSide: 1024 });
-      state.avatarBlob = blob;
-      state.avatarPreviewUrl = URL.createObjectURL(blob);
-      renderAvatarPreview(state.avatarPreviewUrl);
-      setMsg(profileMsg, 'Новая аватарка готова (' + fmtSize(blob.size) + '). Нажми «Сохранить профиль».');
+      const img = await loadImage(file);
+      openCrop(img);
     } catch (err) {
-      clearAvatarChoice();
       avatarInput.value = '';
-      renderAvatarPreview(state.profile && state.profile.avatar);
-      setMsg(profileMsg, (err && err.message) || 'Не удалось обработать картинку', 'error');
+      setMsg(profileMsg, 'Не удалось открыть картинку. Попробуй другое фото.', 'error');
     }
   }
 
@@ -511,11 +733,19 @@
         await putFile(avatarPath, await blobToB64(state.avatarBlob), 'avatar: обновление профиля');
       }
 
+      let colors = (state.avatarColors && state.avatarColors.length)
+        ? state.avatarColors
+        : currentProfile.avatarColors;
+      if ((!colors || !colors.length) && window.Site && Site.colorsFromImage) {
+        try { colors = await Site.colorsFromImage(avatarImg); } catch (e) { colors = null; }
+      }
+
       const profile = {
         bio: bio,
         avatar: avatarPath,
         links: { tiktok: tiktok, steam: steam }
       };
+      if (colors && colors.length) profile.avatarColors = colors;
 
       setMsg(profileMsg, 'Сохраняю профиль…');
       await putFile(cfg.profilePath, utf8ToB64(JSON.stringify(profile, null, 2) + '\n'), 'profile: обновление главной', current.sha || undefined);
@@ -529,9 +759,12 @@
       const data = await fetchProfileFile();
       state.profile = data.profile;
       state.profileSha = data.sha;
+      state.avatarColors = data.profile.avatarColors.length ? data.profile.avatarColors.slice() : null;
+      paletteReq++;
       clearAvatarChoice();
       avatarInput.value = '';
       renderProfileForm(data.profile);
+      if (!state.avatarColors) computeCurrentAvatarPalette();
       setMsg(profileMsg, 'Готово! Профиль обновлён. На сайте изменения появятся после обновления GitHub Pages (~1 минута).', 'ok');
     } catch (err) {
       setMsg(profileMsg, friendlyError(err), 'error');
@@ -716,9 +949,12 @@
   });
 
   logoutBtn.addEventListener('click', () => {
+    if (cropDialog && cropDialog.open) closeCrop(false);
     localStorage.removeItem(TOKEN_KEY);
     state.token = '';
     state.posts = [];
+    state.avatarColors = null;
+    paletteReq++;
     clearAvatarChoice();
     show(appEl, false);
     show(loginEl, true);
@@ -728,6 +964,82 @@
   });
 
   avatarInput.addEventListener('change', onAvatarChange);
+  if (avatarBtn) avatarBtn.addEventListener('click', () => avatarInput.click());
+
+  // Управление окном обрезки аватарки: перетаскивание, колесо, клавиши.
+  if (cropStage) {
+    const endDrag = (e) => {
+      const c = state.crop;
+      if (!c || !c.drag) return;
+      if (e && e.pointerId !== undefined && c.drag.id !== e.pointerId) return;
+      c.drag = null;
+      cropStage.classList.remove('is-dragging');
+      if (e && cropStage.hasPointerCapture && cropStage.hasPointerCapture(e.pointerId)) {
+        try { cropStage.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      }
+    };
+    cropStage.addEventListener('pointerdown', (e) => {
+      const c = state.crop;
+      if (!c) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      c.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ox: c.offsetX, oy: c.offsetY };
+      cropStage.classList.add('is-dragging');
+      if (cropStage.focus) cropStage.focus({ preventScroll: true });
+      try { cropStage.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    });
+    cropStage.addEventListener('pointermove', (e) => {
+      const c = state.crop;
+      if (!c || !c.drag || c.drag.id !== e.pointerId) return;
+      c.offsetX = c.drag.ox + (e.clientX - c.drag.x);
+      c.offsetY = c.drag.oy + (e.clientY - c.drag.y);
+      clampCropOffsets(c);
+      renderCrop();
+    });
+    cropStage.addEventListener('pointerup', endDrag);
+    cropStage.addEventListener('pointercancel', endDrag);
+    cropStage.addEventListener('wheel', (e) => {
+      const c = state.crop;
+      if (!c) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0015);
+      setCropZoom(c.zoom * factor, e.clientX, e.clientY);
+    }, { passive: false });
+    cropStage.addEventListener('dblclick', resetCrop);
+    cropStage.addEventListener('keydown', (e) => {
+      const c = state.crop;
+      if (!c) return;
+      const step = e.shiftKey ? 24 : 6;
+      let used = true;
+      if (e.key === 'ArrowLeft') c.offsetX -= step;
+      else if (e.key === 'ArrowRight') c.offsetX += step;
+      else if (e.key === 'ArrowUp') c.offsetY -= step;
+      else if (e.key === 'ArrowDown') c.offsetY += step;
+      else if (e.key === '+' || e.key === '=') setCropZoom(c.zoom + 0.1);
+      else if (e.key === '-' || e.key === '_') setCropZoom(c.zoom - 0.1);
+      else used = false;
+      if (!used) return;
+      e.preventDefault();
+      clampCropOffsets(c);
+      renderCrop();
+    });
+  }
+  if (cropZoom) cropZoom.addEventListener('input', () => setCropZoom(parseFloat(cropZoom.value)));
+  if (cropRotateBtn) cropRotateBtn.addEventListener('click', rotateCrop);
+  if (cropResetBtn) cropResetBtn.addEventListener('click', resetCrop);
+  if (cropApplyBtn) cropApplyBtn.addEventListener('click', applyCrop);
+  if (cropCancelBtn) cropCancelBtn.addEventListener('click', () => closeCrop(false));
+  if (cropCloseBtn) cropCloseBtn.addEventListener('click', () => closeCrop(false));
+  if (cropDialog) {
+    cropDialog.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      closeCrop(false);
+    });
+    cropDialog.addEventListener('close', () => {
+      document.body.classList.remove('crop-open');
+      if (state.crop) closeCrop(false);
+    });
+  }
 
   profileForm.addEventListener('submit', (e) => {
     e.preventDefault();

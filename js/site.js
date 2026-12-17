@@ -29,9 +29,13 @@
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const p = (await res.json()) || {};
     const links = p.links || {};
+    const avatarColors = Array.isArray(p.avatarColors)
+      ? p.avatarColors.map(normalizeColor).filter(Boolean).slice(0, 3)
+      : [];
     return {
       bio: typeof p.bio === 'string' ? p.bio : '',
       avatar: typeof p.avatar === 'string' ? p.avatar : '',
+      avatarColors: avatarColors,
       links: {
         tiktok: typeof links.tiktok === 'string' ? links.tiktok : '',
         steam: typeof links.steam === 'string' ? links.steam : ''
@@ -146,7 +150,227 @@
     nodes.forEach((n) => io.observe(n));
   }
 
-  window.Site = { CATEGORY_LABELS, formatDate, loadPosts, loadProfile, el, createCard, initReveal };
+  // ---------- Палитра аватарки ----------
+  // Свечение, кольцо и точки вокруг аватарки на главной повторяют её
+  // собственные цвета: из картинки выбираются 3 самых выразительных
+  // доминирующих цвета. Если цветов нет — остаётся фирменная палитра.
+  const AVATAR_FALLBACK = ['#8b5cf6', '#22d3ee', '#f472b6'];
+
+  function normalizeColor(value) {
+    const s = String(value || '').trim();
+    if (/^#[0-9a-f]{6}$/i.test(s)) return s.toLowerCase();
+    if (/^#[0-9a-f]{3}$/i.test(s)) {
+      return '#' + s.slice(1).split('').map((ch) => ch + ch).join('').toLowerCase();
+    }
+    return '';
+  }
+
+  function hexToRgb(hex) {
+    const s = normalizeColor(hex);
+    if (!s) return null;
+    return [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16)];
+  }
+
+  function rgbToHex(r, g, b) {
+    const h = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+    return '#' + h(r) + h(g) + h(b);
+  }
+
+  function rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    if (max === min) return [0, 0, l];
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h;
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return [h / 6, s, l];
+  }
+
+  function hslToRgb(h, s, l) {
+    h = ((h % 1) + 1) % 1;
+    if (s === 0) { const v = Math.round(l * 255); return [v, v, v]; }
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    const hue = (t) => {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    };
+    return [
+      Math.round(hue(h + 1 / 3) * 255),
+      Math.round(hue(h) * 255),
+      Math.round(hue(h - 1 / 3) * 255)
+    ];
+  }
+
+  function hueDistance(a, b) {
+    const d = Math.abs(a - b) % 1;
+    return Math.min(d, 1 - d);
+  }
+
+  // Извлекает 3 доминирующих выразительных цвета из canvas (k-means).
+  function extractPalette(canvas) {
+    const size = 64;
+    const small = document.createElement('canvas');
+    small.width = small.height = size;
+    const ctx = small.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return AVATAR_FALLBACK.slice();
+    ctx.drawImage(canvas, 0, 0, size, size);
+    let data;
+    try {
+      data = ctx.getImageData(0, 0, size, size).data;
+    } catch (e) {
+      // Чужой домен / canvas «испорчен» — палитру не посчитать.
+      return null;
+    }
+
+    const pixels = [];
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 128) continue;
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const hsl = rgbToHsl(r, g, b);
+      const h = hsl[0], s = hsl[1], l = hsl[2];
+      if (l < 0.04 || l > 0.97) continue;
+      // Серые пиксели почти не влияют на подсветку — она должна быть цветной.
+      const weight = 0.12 + s * 1.6 + (1 - Math.abs(l - 0.5) * 2) * 0.45;
+      pixels.push([r, g, b, weight, h, s, l]);
+    }
+    if (pixels.length < 16) return AVATAR_FALLBACK.slice();
+
+    // K-means: старт с самого насыщенного пикселя, далее farthest-point.
+    const K = 5;
+    let seed = 0;
+    for (let i = 1; i < pixels.length; i++) {
+      if (pixels[i][5] > pixels[seed][5]) seed = i;
+    }
+    const centers = [[pixels[seed][0], pixels[seed][1], pixels[seed][2]]];
+    while (centers.length < K) {
+      let best = -1, bestD = -1;
+      for (let i = 0; i < pixels.length; i += 2) {
+        const p = pixels[i];
+        let d = Infinity;
+        for (let k = 0; k < centers.length; k++) {
+          const dr = p[0] - centers[k][0], dg = p[1] - centers[k][1], db = p[2] - centers[k][2];
+          const dd = dr * dr + dg * dg + db * db;
+          if (dd < d) d = dd;
+        }
+        if (d > bestD) { bestD = d; best = i; }
+      }
+      if (best < 0 || bestD <= 0) break;
+      const p = pixels[best];
+      centers.push([p[0], p[1], p[2]]);
+    }
+
+    for (let iter = 0; iter < 8; iter++) {
+      const sums = centers.map(() => [0, 0, 0, 0]);
+      for (let i = 0; i < pixels.length; i++) {
+        const p = pixels[i];
+        let bi = 0, bd = Infinity;
+        for (let k = 0; k < centers.length; k++) {
+          const dr = p[0] - centers[k][0], dg = p[1] - centers[k][1], db = p[2] - centers[k][2];
+          const d = dr * dr + dg * dg + db * db;
+          if (d < bd) { bd = d; bi = k; }
+        }
+        const s = sums[bi];
+        s[0] += p[0] * p[3]; s[1] += p[1] * p[3]; s[2] += p[2] * p[3]; s[3] += p[3];
+      }
+      for (let k = 0; k < centers.length; k++) {
+        const s = sums[k];
+        if (s[3] > 0) centers[k] = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
+      }
+    }
+
+    const clusters = centers.map(() => ({ w: 0, r: 0, g: 0, b: 0 }));
+    for (let i = 0; i < pixels.length; i++) {
+      const p = pixels[i];
+      let bi = 0, bd = Infinity;
+      for (let k = 0; k < centers.length; k++) {
+        const dr = p[0] - centers[k][0], dg = p[1] - centers[k][1], db = p[2] - centers[k][2];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; bi = k; }
+      }
+      const cl = clusters[bi];
+      cl.w += p[3]; cl.r += p[0] * p[3]; cl.g += p[1] * p[3]; cl.b += p[2] * p[3];
+    }
+
+    clusters.sort((a, b) => b.w - a.w);
+    const total = clusters.reduce((sum, cl) => sum + cl.w, 0) || 1;
+    const picked = [];
+    for (const cl of clusters) {
+      if (cl.w / total < 0.01) continue;
+      const hsl = rgbToHsl(cl.r / cl.w, cl.g / cl.w, cl.b / cl.w);
+      const h = hsl[0], s = hsl[1], l = hsl[2];
+      if (s < 0.14) continue;
+      // Подтягиваем цвет к яркому сочному виду — для свечения на тёмном фоне.
+      const glowS = Math.min(0.92, Math.max(0.52, s));
+      const glowL = Math.min(0.62, Math.max(0.42, l));
+      if (picked.some((p) => hueDistance(p.h, h) < 0.055 && Math.abs(p.l - glowL) < 0.12)) continue;
+      const rgb = hslToRgb(h, glowS, glowL);
+      picked.push({ h: h, l: glowL, hex: rgbToHex(rgb[0], rgb[1], rgb[2]) });
+      if (picked.length === 3) break;
+    }
+
+    if (!picked.length) return AVATAR_FALLBACK.slice();
+    const base = picked[0];
+    const derived = [
+      { h: (base.h + 0.085) % 1, s: 0.72, l: Math.min(0.7, base.l + 0.12) },
+      { h: (base.h + 0.915) % 1, s: 0.66, l: Math.max(0.4, base.l - 0.08) }
+    ];
+    for (let i = 0; i < derived.length && picked.length < 3; i++) {
+      const d = derived[i];
+      const rgb = hslToRgb(d.h, d.s, d.l);
+      const hex = rgbToHex(rgb[0], rgb[1], rgb[2]);
+      if (!picked.some((p) => p.hex === hex)) picked.push({ h: d.h, l: d.l, hex: hex });
+    }
+    while (picked.length < 3) picked.push({ hex: AVATAR_FALLBACK[picked.length] });
+    return picked.slice(0, 3).map((p) => p.hex);
+  }
+
+  function colorsFromCanvas(canvas) {
+    if (!canvas) return null;
+    try { return extractPalette(canvas); } catch (e) { return null; }
+  }
+
+  // Считает палитру по уже загруженной картинке (img или ImageBitmap).
+  function colorsFromImage(img) {
+    if (!img) return Promise.resolve(null);
+    try {
+      const w = img.naturalWidth || img.width || 0;
+      const h = img.naturalHeight || img.height || 0;
+      if (!w || !h) return Promise.resolve(null);
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 96;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, 96, 96);
+      return Promise.resolve(extractPalette(canvas));
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+  }
+
+  // Ставит CSS-переменные --av-1..3 (RGB-триплеты) на элемент аватарки.
+  function applyAvatarPalette(el, colors) {
+    if (!el) return;
+    const list = (Array.isArray(colors) ? colors : []).map(hexToRgb).filter(Boolean);
+    while (list.length < 3) {
+      list.push(hexToRgb(AVATAR_FALLBACK[list.length]) || [139, 92, 246]);
+    }
+    for (let i = 0; i < 3; i++) {
+      el.style.setProperty('--av-' + (i + 1), list[i].join(' '));
+    }
+  }
+
+  window.Site = {
+    CATEGORY_LABELS, formatDate, loadPosts, loadProfile, el, createCard, initReveal,
+    normalizeColor, colorsFromCanvas, colorsFromImage, applyAvatarPalette
+  };
   initHeader();
 
   if (document.readyState === 'loading') {

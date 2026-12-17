@@ -71,11 +71,11 @@
               <div class="profile-avatar">
                 <img id="profile-avatar-img" alt="Аватарка" src="content/media/avatar-placeholder.webp">
               </div>
-              <label class="field">
-                <span>Новая аватарка (сожмётся в WebP)</span>
-                <input id="p-avatar" type="file" accept="image/*">
-              </label>
-              <p class="admin-preview-note">Лучше квадратную — лишнее обрежется по центру.</p>
+              <div class="avatar-upload">
+                <input id="p-avatar" type="file" accept="image/*" hidden>
+                <button class="btn btn-ghost btn-sm" id="p-avatar-btn" type="button">Загрузить фото…</button>
+              </div>
+              <p class="admin-preview-note">Откроется окно: перетащи фото, выбери масштаб и поверни как надо.</p>
             </div>
             <div class="profile-fields">
               <label class="field">
@@ -174,6 +174,42 @@
     </section>
 
   </main>
+
+  <!-- Окно обрезки аватарки: перетаскивание, масштаб и поворот -->
+  <dialog class="crop-dialog" id="avatar-crop-dialog" aria-labelledby="crop-title">
+    <div class="crop-card">
+      <div class="crop-head">
+        <div>
+          <span class="eyebrow">аватарка</span>
+          <h2 class="crop-title" id="crop-title">Обрезка фото</h2>
+        </div>
+        <button class="crop-close" id="crop-close" type="button" aria-label="Закрыть">×</button>
+      </div>
+      <div class="crop-viewport">
+        <div class="crop-stage" id="crop-stage" tabindex="0" aria-label="Область обрезки: перетаскивай фото, масштаб — колесом или ползунком">
+          <canvas id="crop-canvas"></canvas>
+        </div>
+        <span class="crop-ring" aria-hidden="true"></span>
+      </div>
+      <div class="crop-controls">
+        <label class="crop-zoom-row" for="crop-zoom">
+          <span>Масштаб</span>
+          <input id="crop-zoom" type="range" min="1" max="4" step="0.01" value="1">
+          <output id="crop-zoom-label">100%</output>
+        </label>
+        <div class="crop-tools">
+          <button class="btn btn-ghost btn-sm" id="crop-rotate" type="button">Повернуть 90°</button>
+          <button class="btn btn-ghost btn-sm" id="crop-reset" type="button">Сбросить</button>
+        </div>
+      </div>
+      <p class="crop-hint muted small">Перетащи фото мышью или пальцем, масштаб — колесом или ползунком. В круге — как будет выглядеть аватарка.</p>
+      <p class="form-msg" id="crop-msg" role="status"></p>
+      <div class="crop-actions">
+        <button class="btn btn-ghost btn-sm" id="crop-cancel" type="button">Отмена</button>
+        <button class="btn btn-primary btn-sm" id="crop-apply" type="button">Применить</button>
+      </div>
+    </div>
+  </dialog>
 
 </body>
 </html>
