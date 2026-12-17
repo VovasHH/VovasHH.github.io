@@ -79,7 +79,9 @@
     'uniform float uAmp;',
     'uniform float uLeak;',
     'uniform float uTime;',
-    'uniform float uBgShift;',
+    'uniform float uBgTop;', // y верха фона листа в координатах холста (CSS-px)
+    'uniform float uBgH;',   // высота листа (= высоте фона) в CSS-px
+    'uniform float uFade;',  // 1 — разлом в кадре, 0 — полностью ушёл (свет и частицы погашены)
     'uniform float uDir;',   // +1: лист ниже шва (turn); -1: лист выше шва (footer)
     'uniform float uMode;',  // 0 — turn, 1 — footer
     'uniform vec3 uSlab;',
@@ -162,7 +164,10 @@
     '  float cre = 1.0 - abs(vnoise(vec2(vPx.x * 0.074 - tm * 0.023, vPx.y * 0.034 + tm * 0.015) + vec2(uSeed * 0.41, uSeed * 0.73)) * 2.0 - 1.0);',
     '  rag -= (cre - 0.55) * 5.5;',
     '  float S = dd + rag * (0.72 + 0.34 * fold) * (0.70 + 0.42 * big);',
-    '  float leak = uLeak;',
+    // Когда разлом уходит за край (uFade -> 0), весь свет из прорехи гаснет:
+    // тогда в последнем кадре от шейдера остаётся чистый фон листа, и стык с
+    // .sheet-bg после раскрытия получается бесшовным.
+    '  float leak = uLeak * uFade;',
     // ----- Тёмная сторона: мягкое зарево из прорехи, зерно и пыль.
     '  if (S < -0.55) {',
     // Свечение на тёмной стороне привязано только к сглаженной базовой волне
@@ -201,9 +206,11 @@
     '  vec2 suv = vPx / uRes;',
     '  vec3 col;',
     '  if (uMode < 0.5) {',
-    '    float by = (vPx.y - uBgShift) / uRes.y;',
+    // Фон листа привязан к самому листу: его верх на экране в uBgTop, высота
+    // uBgH. Так фон и содержимое листа движутся вместе, без «сползания».
+    '    float by = (vPx.y - uBgTop) / max(uBgH, 1.0);',
     '    col = texture2D(uBg, vec2(suv.x, clamp(by, 0.0, 1.0))).rgb;',
-    '    if (by < 0.0) col = mix(uSlab, col, clamp(1.0 + by * 3.0, 0.0, 1.0));',
+    '    if (by < 0.0 || by > 1.0) col = uSlab;',
     '    col = addGlow(col, vPx, vec2(uRes.x * 0.14, uE + uAmp * 0.35), vec2(max(300.0, uRes.x * 0.34), uAmp * 1.7 + 70.0), vec3(0.545, 0.361, 0.965), 0.30 * leak);',
     '    col = addGlow(col, vPx, vec2(uRes.x * 0.84, uE + uAmp * 0.60), vec2(max(260.0, uRes.x * 0.30), uAmp * 1.5 + 60.0), vec3(0.133, 0.827, 0.933), 0.17 * leak);',
     '    col = addGlow(col, vPx, vec2(uRes.x * 0.52, uE + uAmp * 0.70), vec2(max(220.0, uRes.x * 0.24), uAmp * 1.4 + 48.0), vec3(0.957, 0.447, 0.714), 0.11 * leak);',
@@ -223,7 +230,7 @@
     '  float wide = exp(-dS / (uAmp * 1.45 + 70.0)) * 0.24 * (0.78 + 0.22 * energy) * leak;',
     '  vec3 lc = mix(vec3(0.62, 0.52, 1.0), vec3(0.42, 0.80, 1.0), smoothstep(0.12, 0.88, cx));',
     '  lc = mix(lc, vec3(0.96, 0.64, 0.98), 0.28 * vnoise(vec2(cx * 3.2, uSeed * 0.37)));',
-    '  float sh = exp(-(d - 13.0) * (d - 13.0) / 110.0) * 0.07;',
+    '  float sh = exp(-(d - 13.0) * (d - 13.0) / 110.0) * 0.07 * uFade;',
     '  col *= 1.0 - sh;',
     '  float lit = clamp(band * 0.82 + wide * 0.50, 0.0, 1.0);',
     '  col = mix(col, lc, lit * 0.78);',
@@ -232,11 +239,14 @@
     '  vec3 coreCol = mix(lc, vec3(1.0, 0.985, 1.0), 0.62);',
     '  col = mix(col, coreCol, core * 0.80);',
     '  col += vec3(0.92, 0.86, 1.0) * rim * 0.08;',
-    '  float cr = crumb(vPx, 11.0, uSeed * 0.53 + 31.0, 0.035 + 0.17 * exp(-d / (uAmp * 0.42 + 24.0)));',
-    '  cr += 0.7 * crumb(vPx + 37.0, 17.0, uSeed * 0.81 + 47.0, 0.02 + 0.09 * exp(-d / (uAmp * 0.55 + 30.0)));',
+    // Крошка и искры — только у самой кромки (плотность спадает с расстоянием d)
+    // и гаснут вместе с разломом (uFade), чтобы не «висеть» по всему листу и не
+    // пропадать скачком в момент раскрытия.
+    '  float cr = crumb(vPx, 11.0, uSeed * 0.53 + 31.0, 0.20 * exp(-d / (uAmp * 0.42 + 24.0)) * uFade);',
+    '  cr += 0.7 * crumb(vPx + 37.0, 17.0, uSeed * 0.81 + 47.0, 0.11 * exp(-d / (uAmp * 0.55 + 30.0)) * uFade);',
     '  cr = clamp(cr, 0.0, 1.0);',
     '  col = mix(col, vec3(0.050, 0.034, 0.125), cr * 0.72);',
-    '  float sp2 = speck(vPx, 5.0, uSeed * 0.43 + 57.0, 0.012 + 0.06 * exp(-d / (uAmp * 0.8 + 40.0)));',
+    '  float sp2 = speck(vPx, 5.0, uSeed * 0.43 + 57.0, 0.07 * exp(-d / (uAmp * 0.8 + 40.0)) * uFade);',
     '  col += vec3(1.0, 0.98, 1.0) * sp2 * 0.8;',
     '  float cov = smoothstep(-0.55, 0.55, S);',
     '  gl_FragColor = vec4(col * cov, cov);',
@@ -281,6 +291,7 @@
     'uniform sampler2D uStars;',
     'uniform float uMode;', // 0 — тёмные осколки старого пространства, 1 — светлые
     'uniform float uSeed;',
+    'uniform float uFade;', // гаснут вместе с разломом у края, чтобы не пропасть скачком
     'float hash21(vec2 p) {',
     '  p = fract(p * vec2(123.34, 345.45));',
     '  p += dot(p, p + 34.345);',
@@ -303,7 +314,7 @@
     '  return 1.0 - smoothstep(rr * 0.25, rr, length(f - off));',
     '}',
     'void main() {',
-    '  float a = vCol.a;',
+    '  float a = vCol.a * uFade;',
     '  if (a <= 0.004) discard;',
     '  vec3 col;',
     '  float rim;',
@@ -427,9 +438,9 @@
     let sheetP, shardP;
     try {
       sheetP = makeProgram(gl, VERT_QUAD, FRAG_RIFT, ['aPos'],
-        ['uBg', 'uSeam', 'uRes', 'uSeamN', 'uE', 'uAmp', 'uLeak', 'uTime', 'uBgShift', 'uDir', 'uMode', 'uSlab', 'uSeed']);
+        ['uBg', 'uSeam', 'uRes', 'uSeamN', 'uE', 'uAmp', 'uLeak', 'uTime', 'uBgTop', 'uBgH', 'uFade', 'uDir', 'uMode', 'uSlab', 'uSeed']);
       shardP = makeProgram(gl, VERT_SHARD, FRAG_SHARD, ['aPos', 'aLocal', 'aCol', 'aShade', 'aKind'],
-        ['uRes', 'uMode', 'uSeed', 'uStars']);
+        ['uRes', 'uMode', 'uSeed', 'uStars', 'uFade']);
     } catch (e) {
       if (window.console) console.warn('[cloth-tear]', e.message || e);
       return null;
@@ -722,7 +733,7 @@
     // Угловатый осколок-многоугольник (веер из нулевой вершины). Локальные
     // координаты лежат в единичном круге (для радиальной подсветки кромки),
     // aShade зависит от того, насколько вершина обращена к разрыву.
-    function emitGon(o, cx, cy, R, rot, nv, elong, r, g, b, alpha, sgn, rng, dark) {
+    function emitGon(o, cx, cy, R, rot, nv, elong, r, g, b, alpha, sgn, rng, edge) {
       const buf = shardBuf;
       const cr = Math.cos(rot), sr = Math.sin(rot);
       const isq = 1 / Math.sqrt(elong);
@@ -745,7 +756,11 @@
         SLX[i] = lx; SLY[i] = ly;
         SSH[i] = clamp01(0.5 - 0.64 * sgn * (oy / R));
       }
-      const mark = dark && alpha > 0.1;
+      // В edgeT (обрезку содержимого листа) идут только заметные тёмные
+      // осколки у самой кромки (edge считает buildBatch): одинокая почти
+      // прозрачная крошка или далеко улетевший обломок не должны прятать
+      // заголовок по всей ширине листа.
+      const mark = edge;
       for (let j = 1; j < nv - 1; j++) {
         const a = 0, b2 = j, c = j + 1;
         if (mark) {
@@ -764,7 +779,7 @@
     // светлые (mode 1). Позиции — чистая функция от T, номера цикла (новый
     // случайный разлёт каждый цикл) и текущей линии разрыва seamYAt().
     // Возвращает границы пачек и самую нижнюю точку тёмных осколков.
-    function buildBatch(sc, T) {
+    function buildBatch(sc, T, fade) {
       const buf = shardBuf;
       const w = sc.w, h = sc.h, seed = sc.seed, dir = sc.dir;
       const scK = clamp(w / 1280, 0.66, 1.10) * (sc.mode === 1 ? 0.88 : 1);
@@ -811,7 +826,9 @@
             const cr = dark ? 0.93 + tint * 0.22 : 1.0;
             const cg = dark ? 0.91 + tint * 0.10 : 0.95 + tint * 0.06;
             const cb = dark ? 1.08 - tint * 0.18 : 1.0 + tint * 0.04;
-            o = emitGon(o, x, y, R, rot, nv, elong, cr, cg, cb, alpha, sgn, rng, dark);
+            // Крошка — мелкая пыль, летящая впереди кромки: на обрезку
+            // содержимого (edgeT) она не влияет.
+            o = emitGon(o, x, y, R, rot, nv, elong, cr, cg, cb, alpha, sgn, rng, false);
             continue;
           }
 
@@ -849,7 +866,11 @@
               if (hue < 0.35) { cg -= 0.04; cb += 0.01; }
               else if (hue > 0.7) { cg += 0.03; cb += 0.02; }
             }
-            o = emitGon(o, x, y, R, rot, nv, elong, cr, cg, cb, alpha, sgn, rng, dark);
+            // На edgeT влияют только видимые (alpha * fade) тёмные обломки
+            // рядом с кромкой: далеко улетевший кусок — уже отдельный объект,
+            // дрейфующий над листом, он не должен задерживать появление текста.
+            const edge = dark && alpha * fade > 0.45 && dist < 170 * scK;
+            o = emitGon(o, x, y, R, rot, nv, elong, cr, cg, cb, alpha, sgn, rng, edge);
             continue;
           }
 
@@ -876,7 +897,9 @@
           const cb = dark ? 1.06 : 1.0;
           const shade = clamp01(0.55 + 0.45 * grow);
           const SEG = 5;
-          const mark = dark && alpha > 0.1;
+          // Слэш привязан к шву и торчит из него не дальше ~110 px — это часть
+          // кромки, поэтому видимые слэши учитываются в edgeT с учётом fade.
+          const mark = dark && alpha * fade > 0.35;
           let plx = 0, ply = 0, prx = 0, pry = 0;
           for (let k = 0; k <= SEG; k++) {
             const s = k / SEG;
@@ -928,7 +951,9 @@
       gl.uniform1f(u.uAmp, o.amp);
       gl.uniform1f(u.uLeak, o.leak);
       gl.uniform1f(u.uTime, o.time);
-      gl.uniform1f(u.uBgShift, o.bgShift);
+      gl.uniform1f(u.uBgTop, o.bgTop);
+      gl.uniform1f(u.uBgH, o.bgH);
+      gl.uniform1f(u.uFade, o.fade);
       gl.uniform1f(u.uDir, o.dir);
       gl.uniform1f(u.uMode, o.mode);
       gl.uniform3f(u.uSlab, slabV[0], slabV[1], slabV[2]);
@@ -941,13 +966,14 @@
 
     // Рисует пачку осколков из общего VBO. startVert — с какого по счёту
     // треугольника начинать (0 — тёмные, darkVerts — светлые), mode — 0/1.
-    function drawShards(startVert, count, mode) {
+    function drawShards(startVert, count, mode, fade) {
       if (!count) return;
       gl.useProgram(shardP.prog);
       const u = shardP.uni;
       gl.uniform2f(u.uRes, curW, curH);
       gl.uniform1f(u.uMode, mode);
       gl.uniform1f(u.uSeed, curSeed);
+      gl.uniform1f(u.uFade, fade);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, starTex);
       gl.uniform1i(u.uStars, 0);
@@ -962,12 +988,12 @@
       gl.drawArrays(gl.TRIANGLES, 0, count);
     }
 
-    function drawBatch(batch) {
+    function drawBatch(batch, fade) {
       if (!batch.totalVerts) return;
       gl.bindBuffer(gl.ARRAY_BUFFER, shardVbo);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, shardBuf.subarray(0, batch.totalVerts * SHARD_STRIDE));
-      drawShards(0, batch.darkVerts, 0);
-      drawShards(batch.darkVerts, batch.totalVerts - batch.darkVerts, 1);
+      drawShards(0, batch.darkVerts, 0, fade);
+      drawShards(batch.darkVerts, batch.totalVerts - batch.darkVerts, 1, fade);
     }
 
     function beginFrame() {
@@ -991,17 +1017,21 @@
       const T = o.reduce ? 0 : (o.T || 0);
       const q = o.q, p = o.p, E = o.E, amp = o.amp;
       curW = w; curH = h; curSeed = seed;
+      // Свет из прорехи и частицы гаснут на последних процентах пути (p 0.94..0.995),
+      // когда шов уже уходит за верх: в финальном кадре остаётся чистый фон листа,
+      // и переход к .sheet-bg происходит без скачка.
+      const fade = 1 - smoothstep(p, 0.94, 0.995);
       computeSeam(S, E, amp, q, p, T);
-      const batch = buildBatch(S, T);
+      const batch = buildBatch(S, T, fade);
       beginFrame();
       const bgTex = ensureBgTex('turn', o.bg);
       uploadSeam();
       drawSheetPass({
         w: w, h: h, E: E, amp: amp, leak: 1, time: T,
-        bgShift: o.reduce ? 0 : (1 - q) * (1 - q) * h * 0.2,
+        bgTop: o.bgTop || 0, bgH: o.bgH || h, fade: fade,
         mode: 0, dir: 1, seed: seed, bgTex: bgTex
       });
-      drawBatch(batch);
+      drawBatch(batch, fade);
       // Нижняя точка всего, что нарисовано внутри листа: по ней обрезается
       // содержимое .sheet-body, чтобы карточки не наезжали на разрыв и осколки.
       let edgeT = seamMaxY + 14;
@@ -1018,15 +1048,16 @@
       const E = FC.E, amp = FC.amp, leak = FC.leak;
       curW = w; curH = h; curSeed = seed;
       computeSeam(FC, E, amp, 0, 1, 0);
-      const batch = buildBatch(FC, 0);
+      const batch = buildBatch(FC, 0, 1);
       beginFrame();
       const bgTex = ensureBgTex('foot', o.bg);
       uploadSeam();
       drawSheetPass({
-        w: w, h: h, E: E, amp: amp, leak: leak, time: 0, bgShift: 0,
+        w: w, h: h, E: E, amp: amp, leak: leak, time: 0,
+        bgTop: 0, bgH: h, fade: 1,
         mode: 1, dir: -1, seed: seed, bgTex: bgTex
       });
-      drawBatch(batch);
+      drawBatch(batch, 1);
     }
 
     function reset() {

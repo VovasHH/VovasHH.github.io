@@ -28,8 +28,8 @@
 // за верх, turn прячется, а лист показывает тот же фон и то же содержимое без
 // обрезки — стык бесшовный.
 //
-// prefers-reduced-motion: без инерции, idle-анимации и параллакса; разрыв
-// рисуется детерминированной статикой (T = 0).
+// prefers-reduced-motion: без инерции и idle-анимации; разрыв рисуется
+// детерминированной статикой (T = 0).
 (function () {
   'use strict';
 
@@ -706,15 +706,24 @@
 
   // ---------- Статичный фон листа (кэш по seed + размерам) ----------
   // Рисуется один раз в offscreen-canvas: цвет --slab, туманности, звёзды и
-  // нижний фейд к цвету --slab (бесшовный стык с подвалом).
+  // нижний фейд к цвету --slab (бесшовный стык с подвалом). Фон рисуется на
+  // весь лист (w × height листа), а не на экран: так он привязан к листу и
+  // скроллится вместе с содержимым. Длинная сторона ограничена BG_MAX_PX,
+  // чтобы высокие листы (много работ, узкий экран) не съедали память и не
+  // превышали лимит текстуры WebGL.
+  const BG_MAX_PX = 4096;
   const bgCache = new Map();
+  function bgScale(w, h, dpr) {
+    return Math.min(dpr, BG_MAX_PX / Math.max(w, h, 1));
+  }
   function buildBg(seed, w, h, dpr) {
+    const sc = bgScale(w, h, dpr);
     const c = document.createElement('canvas');
-    c.width = Math.round(w * dpr);
-    c.height = Math.round(h * dpr);
+    c.width = Math.max(1, Math.round(w * sc));
+    c.height = Math.max(1, Math.round(h * sc));
     const ctx = c.getContext('2d');
     if (!ctx) return c;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(sc, 0, 0, sc, 0, 0);
     ctx.fillStyle = SLAB;
     ctx.fillRect(0, 0, w, h);
 
@@ -775,7 +784,7 @@
     if (!c) {
       c = buildBg(seed, w, h, dpr);
       bgCache.set(key, c);
-      if (bgCache.size > 10) {
+      if (bgCache.size > 4) {
         const first = bgCache.keys().next().value;
         bgCache.delete(first);
       }
@@ -880,18 +889,43 @@
     if (turnEngine) turnEngine.reset();
   }
 
+  // Сцена листа занимает весь .sheet (canvas.sheet-bg — absolute inset 0),
+  // поэтому фон строится на размеры листа и растягивается по нему; пиксели
+  // ограничены BG_MAX_PX так же, как у исходного фона.
   function prepareSheets() {
     for (const s of sheets) {
-      if (!fitCanvas(s.canvas)) continue;
-      s.w = s.canvas.clientWidth;
-      s.h = s.canvas.clientHeight;
-      s.dpr = s.canvas.width / s.w;
+      const w = s.canvas.clientWidth;
+      const h = s.canvas.clientHeight;
+      if (!w || !h) continue;
+      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+      const bg = getBg(s.seed, w, h, dpr);
+      if (s.canvas.width !== bg.width || s.canvas.height !== bg.height) {
+        s.canvas.width = bg.width;
+        s.canvas.height = bg.height;
+      }
+      s.w = w;
+      s.h = h;
+      s.dpr = s.canvas.width / w;
+      s.bg = bg;
       const ctx = s.canvas.getContext('2d');
       if (!ctx) continue;
-      ctx.setTransform(s.dpr, 0, 0, s.dpr, 0, 0);
-      ctx.clearRect(0, 0, s.w, s.h);
-      ctx.drawImage(getBg(s.seed, s.w, s.h, s.dpr), 0, 0, s.w, s.h);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, s.canvas.width, s.canvas.height);
+      ctx.drawImage(bg, 0, 0);
     }
+    if (turn) turn.lastKey = null;
+  }
+
+  // Положение фона листа в координатах холста перехода: фон принадлежит листу
+  // (верх листа на экране + высота листа), поэтому в turn-canvas он рисуется
+  // ровно там же, где окажется .sheet-bg после раскрытия, и движется вместе
+  // с содержимым листа — без «сползания» по карточкам.
+  function sheetBgPlace(t) {
+    const s = sheets[0];
+    if (!s || !s.bg) return null;
+    const cr = t.canvas.getBoundingClientRect();
+    const sr = s.el.getBoundingClientRect();
+    return { bg: s.bg, top: sr.top - cr.top, h: s.h };
   }
 
   // Полный кадр перелистывания при прогрессе q, времени idle-анимации time и
@@ -899,6 +933,11 @@
   // q = 0 — старый экран; q = INTRO — контент погас, разрыв ещё за экраном;
   // q = 1 — разрыв ушёл за верх, виден чистый фон листа.
   function drawTurn(t, q, time, dt) {
+    const place = sheetBgPlace(t);
+    const bg = place ? place.bg : getBg(t.seed, t.w, t.h, t.dpr);
+    const bgTop = place ? place.top : 0;
+    const bgH = place ? place.h : t.h;
+
     if (turnEngine) {
       const w = t.w, h = t.h, dpr = t.dpr;
       if (q >= doneQ()) {
@@ -916,7 +955,8 @@
       const reduce = reduceMotion;
       const E = (h + view.reach) - p * (h + 2 * view.reach);
       const res = turnEngine.drawTurn({
-        w: w, h: h, dpr: dpr, seed: t.seed, bg: getBg(t.seed, w, h, dpr),
+        w: w, h: h, dpr: dpr, seed: t.seed,
+        bg: bg, bgTop: bgTop, bgH: bgH,
         q: q, p: p, E: E, amp: view.amp, T: reduce ? 0 : time, reduce: reduce,
         dt: dt || 16.7
       });
@@ -926,13 +966,24 @@
     const ctx = t.canvas.getContext('2d');
     if (!ctx) return;
     const w = t.w, h = t.h, dpr = t.dpr, AMP = view.amp, SH = view.spike;
-    const bg = getBg(t.seed, w, h, dpr);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
+    // Фон листа в координатах листа (то же место, что и у .sheet-bg).
+    const paintBg = function (c) {
+      c.fillStyle = SLAB;
+      c.fillRect(0, 0, w, h);
+      c.save();
+      c.beginPath();
+      c.rect(0, bgTop, w, bgH);
+      c.clip();
+      c.drawImage(bg, 0, bgTop, w, bgH);
+      c.restore();
+    };
+
     if (q >= doneQ()) {
-      ctx.drawImage(bg, 0, 0, w, h);
+      paintBg(ctx);
       t.edgeT = -1e5;
       return;
     }
@@ -940,6 +991,15 @@
     if (p <= 0) {
       // Разрыв ещё не начался: холст прозрачный, виден только старый экран.
       t.edgeT = h + 400;
+      return;
+    }
+
+    // Свет из прорехи гаснет на последних процентах пути (p 0.94..0.995) —
+    // как в WebGL-движке, чтобы стык с .sheet-bg был без скачка.
+    const fade = 1 - smoothstep(p, 0.94, 0.995);
+    if (fade <= 0.001) {
+      paintBg(ctx);
+      t.edgeT = -1e5;
       return;
     }
 
@@ -957,29 +1017,22 @@
     const morphP = reduce ? 0.5 : p;
 
     paintTear(ctx, {
-      w: w, h: h, geo: geo, amp: AMP, seed: t.seed, dir: 1, t: T,
+      w: w, h: h, geo: geo, amp: AMP, seed: t.seed, dir: 1, t: T, leakK: fade,
       paintInner: function (c) {
-        // Лёгкий параллакс фона листа: он наезжает снизу и встаёт на место к концу.
-        const bgShift = reduce ? 0 : (1 - q) * (1 - q) * h * 0.2;
-        c.fillStyle = SLAB;
-        c.fillRect(0, 0, w, h);
-        c.drawImage(bg, 0, bgShift, w, h);
-        // Туманности нового пространства у самого разрыва.
+        paintBg(c);
+        // Туманности нового пространства у самого разрыва (гаснут вместе с ним).
+        const gA = (v) => 'rgba(139, 92, 246,' + (v * fade).toFixed(3) + ')';
+        const gB = (v) => 'rgba(34, 211, 238,' + (v * fade).toFixed(3) + ')';
+        const gC = (v) => 'rgba(244, 114, 182,' + (v * fade).toFixed(3) + ')';
         c.save();
         glow(c, w * (0.14 + 0.05 * morphP), E + AMP * 0.35, Math.max(300, w * 0.34), AMP * 1.7 + 70, [
-          [0, 'rgba(139, 92, 246, 0.34)'],
-          [0.55, 'rgba(139, 92, 246, 0.11)'],
-          [1, 'rgba(139, 92, 246, 0)']
+          [0, gA(0.34)], [0.55, gA(0.11)], [1, gA(0)]
         ]);
         glow(c, w * (0.84 - 0.06 * morphP), E + AMP * 0.6, Math.max(260, w * 0.3), AMP * 1.5 + 60, [
-          [0, 'rgba(34, 211, 238, 0.2)'],
-          [0.6, 'rgba(34, 211, 238, 0.06)'],
-          [1, 'rgba(34, 211, 238, 0)']
+          [0, gB(0.2)], [0.6, gB(0.06)], [1, gB(0)]
         ]);
         glow(c, w * (0.52 + 0.06 * (morphP - 0.5)), E + AMP * 0.7, Math.max(220, w * 0.24), AMP * 1.4 + 48, [
-          [0, 'rgba(244, 114, 182, 0.15)'],
-          [0.6, 'rgba(244, 114, 182, 0.05)'],
-          [1, 'rgba(244, 114, 182, 0)']
+          [0, gC(0.15)], [0.6, gC(0.05)], [1, gC(0)]
         ]);
         c.restore();
       }
@@ -1100,6 +1153,19 @@
     }
   }
 
+  // Размер листа мог измениться без resize окна (загрузка работ, фильтры,
+  // шрифты) — тогда пересобираем фон под новую высоту, чтобы он всегда
+  // покрывал лист целиком и совпадал с turn-canvas.
+  function syncSheetSizes() {
+    for (const s of sheets) {
+      if (!s.canvas.clientWidth) continue;
+      if (s.w !== s.canvas.clientWidth || s.h !== s.canvas.clientHeight) {
+        prepareSheets();
+        return;
+      }
+    }
+  }
+
   function tick(ts) {
     rafId = 0;
     const now = typeof ts === 'number' ? ts : performance.now();
@@ -1108,6 +1174,7 @@
     const D = view.track;
     const sY = window.pageYOffset || root.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
     let needMore = false;
+    syncSheetSizes();
 
     if (turn && turn.w) {
       const target = clamp01(sY / D);
@@ -1225,6 +1292,10 @@
   window.addEventListener('scroll', requestTick, { passive: true });
   window.addEventListener('load', requestTick);
   window.addEventListener('resize', onResize);
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(requestTick);
+    for (const s of sheets) ro.observe(s.el);
+  }
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(requestTick).catch(() => {});
   }
