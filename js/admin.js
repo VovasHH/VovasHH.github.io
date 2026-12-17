@@ -22,9 +22,6 @@
   const publishBtn = $('publish-btn');
   const fileInput = $('f-file');
   const urlInput = $('f-url');
-  const posterUrlInput = $('f-poster');
-  const orientationField = $('f-orientation-field');
-  const orientationSelect = $('f-orientation');
   const typeSelect = $('f-type');
   const previewEl = $('admin-preview');
   const postsList = $('admin-posts');
@@ -59,7 +56,11 @@
     mediaBlob: null,
     mediaExt: '',
     posterBlob: null,
+    originalBlob: null,
+    originalExt: '',
     previewUrl: '',
+    processingMedia: false,
+    videoCancel: null,
     busy: false,
     // профиль
     profile: null,
@@ -70,8 +71,6 @@
     crop: null
   };
   let paletteReq = 0;
-  let previewReq = 0;
-  let urlPreviewTimer = 0;
 
   // ---------- Утилиты ----------
   function show(el, on) { if (el) el.hidden = !on; }
@@ -199,7 +198,6 @@
 
   // ---------- Обработка медиа ----------
   function resetPreview() {
-    previewReq++;
     if (state.previewUrl) {
       URL.revokeObjectURL(state.previewUrl);
       state.previewUrl = '';
@@ -224,46 +222,6 @@
     caption.textContent = note;
     previewEl.appendChild(caption);
     previewEl.hidden = false;
-  }
-
-  // Поле ориентации нужно только для ссылок TikTok.
-  function syncTikTokField(url) {
-    const isTikTok = !!(url && window.Site && Site.isTikTokUrl && Site.isTikTokUrl(url));
-    if (orientationField) orientationField.hidden = !isTikTok;
-    if (!isTikTok && orientationSelect) orientationSelect.value = 'portrait';
-  }
-
-  // Превью ролика TikTok: официальный встроенный плеер (тот же, что откроется на сайте).
-  function showTikTokPreview(id) {
-    resetPreview();
-    if (!window.Site || !Site.tiktokEmbedUrl) return;
-    const frame = document.createElement('iframe');
-    frame.src = Site.tiktokEmbedUrl(id);
-    frame.title = 'Превью ролика TikTok';
-    frame.classList.toggle('is-wide', !!(orientationSelect && orientationSelect.value === 'landscape'));
-    frame.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share';
-    frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    previewEl.appendChild(frame);
-    const caption = document.createElement('div');
-    caption.className = 'admin-preview-note';
-    caption.textContent = 'TikTok: на сайте ролик откроется во встроенном плеере TikTok. Если ролик горизонтальный, выбери ориентацию выше. Обложку для карточки можно указать в поле выше.';
-    previewEl.appendChild(caption);
-    previewEl.hidden = false;
-  }
-
-  function updateUrlPreview() {
-    const url = urlInput.value.trim();
-    resetPreview();
-    const req = previewReq;
-    if (!url || !window.Site || !Site.isTikTokUrl || !Site.isTikTokUrl(url)) return;
-    typeSelect.value = 'video';
-    const id = Site.tiktokVideoId(url);
-    if (id) { showTikTokPreview(id); return; }
-    if (!Site.resolveTikTok) return;
-    Site.resolveTikTok(url).then((info) => {
-      if (req !== previewReq) return;
-      if (info && info.id) showTikTokPreview(info.id);
-    }).catch(() => {});
   }
 
   async function loadImage(file) {
@@ -355,13 +313,372 @@
     });
   }
 
+  // Возвращает подходящие форматы записи по порядку: MP4 (H.264/AAC),
+  // затем MP4 с кодеками браузера по умолчанию и WebM (VP9/VP8 + Opus).
+  // isTypeSupported не гарантирует, что энкодер реально запустится, поэтому
+  // compressVideo перебирает список до первого успешно записанного файла.
+  function videoRecorderCandidates(withAudio) {
+    if (!window.MediaRecorder || typeof window.MediaRecorder.isTypeSupported !== 'function') return [];
+    const list = withAudio
+      ? [
+          'video/mp4;codecs=avc1.640028,mp4a.40.2',
+          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+          'video/mp4',
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm'
+        ]
+      : [
+          'video/mp4;codecs=avc1.640028',
+          'video/mp4;codecs=avc1.42E01E',
+          'video/mp4',
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm'
+        ];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      try {
+        if (window.MediaRecorder.isTypeSupported(list[i])) {
+          out.push({ type: list[i], ext: list[i].indexOf('video/mp4') === 0 ? '.mp4' : '.webm' });
+        }
+      } catch (e) { /* пробуем следующий */ }
+    }
+    return out;
+  }
+
+  // Перекодирует видео в реальном времени через canvas + MediaRecorder.
+  // Перебирает поддерживаемые форматы: если первый (MP4 H.264/AAC) не запускается
+  // в конкретной сборке браузера, пробует следующий (MP4/WebM). Каждая попытка
+  // идёт на свежем <video>, чтобы звук и позиция с начала были корректными.
+  // job.cancel() прерывает сжатие; при отмене промис резолвится в null.
+  function compressVideo(file, job, onProgress) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      let finished = false;
+      let cleanupActive = null;
+
+      const done = (err, result) => {
+        if (finished) return;
+        finished = true;
+        if (cleanupActive) {
+          try { cleanupActive(); } catch (e) { /* ignore */ }
+          cleanupActive = null;
+        }
+        if (job && job.timeout) {
+          clearTimeout(job.timeout);
+          job.timeout = null;
+        }
+        URL.revokeObjectURL(url);
+        if (job && job.cancelled) resolve(null);
+        else if (err) reject(err);
+        else resolve(result);
+      };
+
+      if (job) job.cancel = () => done(null, null);
+
+      const runAttempt = (index) => new Promise((attemptResolve) => {
+        let attemptDone = false;
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+        video.setAttribute('playsinline', '');
+        video.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none;';
+        document.body.appendChild(video);
+
+        let canvas = null;
+        let ctx = null;
+        let frameStream = null;
+        let rec = null;
+        let raf = 0;
+        let progressTimer = 0;
+        let endTimer = 0;
+        let guardTimer = 0;
+        const sourceStreams = [];
+
+        const cleanupAttempt = () => {
+          if (raf) cancelAnimationFrame(raf);
+          raf = 0;
+          if (progressTimer) clearInterval(progressTimer);
+          progressTimer = 0;
+          if (endTimer) clearTimeout(endTimer);
+          endTimer = 0;
+          if (guardTimer) clearTimeout(guardTimer);
+          guardTimer = 0;
+          if (job && job.timeout) {
+            clearTimeout(job.timeout);
+            job.timeout = null;
+          }
+          try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ }
+          rec = null;
+          for (let i = 0; i < sourceStreams.length; i++) {
+            try { sourceStreams[i].getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
+          }
+          if (frameStream) {
+            try { frameStream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
+            frameStream = null;
+          }
+          try { video.pause(); } catch (e) { /* ignore */ }
+          video.removeAttribute('src');
+          try { video.load(); } catch (e) { /* ignore */ }
+          if (video.parentNode) video.parentNode.removeChild(video);
+          if (cleanupActive === cleanupAttempt) cleanupActive = null;
+        };
+        cleanupActive = cleanupAttempt;
+
+        const settle = (res) => {
+          if (attemptDone) return;
+          attemptDone = true;
+          cleanupAttempt();
+          attemptResolve(res);
+        };
+
+        video.addEventListener('error', () => {
+          settle({ ok: false, fatal: true, err: new Error('Браузер не смог открыть видео для сжатия') });
+        }, { once: true });
+
+        video.addEventListener('loadedmetadata', async () => {
+          if (attemptDone || finished) return;
+          try {
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            if (!vw || !vh) throw new Error('Не удалось определить размеры видео');
+            const scale = Math.min(1, 1280 / Math.max(vw, vh));
+            const W = Math.max(2, Math.round((vw * scale) / 2) * 2);
+            const H = Math.max(2, Math.round((vh * scale) / 2) * 2);
+            canvas = document.createElement('canvas');
+            canvas.width = W;
+            canvas.height = H;
+            ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('Canvas 2D недоступен');
+
+            // Звук берём из исходного файла: captureStream отдаёт аудиодорожку
+            // даже у muted-видео (а muted нужен, чтобы play() не ждал жеста).
+            const audioTracks = [];
+            try {
+              const capture = typeof video.captureStream === 'function' ? video.captureStream()
+                : (typeof video.mozCaptureStream === 'function' ? video.mozCaptureStream() : null);
+              if (capture) {
+                sourceStreams.push(capture);
+                capture.getAudioTracks().forEach((t) => audioTracks.push(t));
+                capture.getVideoTracks().forEach((t) => t.stop());
+              }
+            } catch (e) { /* без звука */ }
+
+            const candidates = videoRecorderCandidates(audioTracks.length > 0);
+            if (!candidates.length) throw new Error('Браузер не поддерживает сжатие видео');
+            if (index >= candidates.length) {
+              settle({ ok: false, exhausted: true, err: new Error('Не удалось сжать видео') });
+              return;
+            }
+            const cand = candidates[index];
+            const bits = Math.round(Math.max(900000, Math.min(3200000, W * H * 2.8)));
+
+            // Ждём первый кадр, чтобы не записать чёрное начало.
+            if (video.readyState < 2) {
+              await new Promise((res) => {
+                let waitDone = false;
+                const fin = () => {
+                  if (waitDone) return;
+                  waitDone = true;
+                  clearTimeout(to);
+                  video.removeEventListener('loadeddata', fin);
+                  video.removeEventListener('error', fin);
+                  res();
+                };
+                const to = setTimeout(fin, 1500);
+                video.addEventListener('loadeddata', fin, { once: true });
+                video.addEventListener('error', fin, { once: true });
+              });
+            }
+            if (attemptDone || finished) return;
+
+            const draw = () => {
+              if (attemptDone || finished || !ctx || video.readyState < 2) return;
+              try { ctx.drawImage(video, 0, 0, W, H); } catch (e) { /* кадр ещё не готов */ }
+            };
+            draw();
+
+            frameStream = canvas.captureStream(30);
+            const videoTrack = frameStream.getVideoTracks()[0];
+            if (!videoTrack) throw new Error('Не удалось захватить кадры видео');
+            const mixed = new MediaStream([videoTrack].concat(audioTracks));
+
+            const chunks = [];
+            let recErr = null;
+            let drawingStopped = false;
+            let settledAttempt = false;
+
+            let r;
+            try {
+              r = new MediaRecorder(mixed, {
+                mimeType: cand.type,
+                videoBitsPerSecond: bits,
+                audioBitsPerSecond: 128000
+              });
+            } catch (e) {
+              // Формат не подошёл в этой сборке браузера — пробуем следующий.
+              settle({ ok: false, err: e || new Error('Ошибка записи видео'), candidatesCount: candidates.length });
+              return;
+            }
+            rec = r;
+
+            const drawLoop = () => {
+              if (attemptDone || finished || drawingStopped) return;
+              draw();
+              raf = requestAnimationFrame(drawLoop);
+            };
+
+            const finalize = (err, blob) => {
+              if (finished || settledAttempt || attemptDone) return;
+              settledAttempt = true;
+              if (raf) cancelAnimationFrame(raf);
+              raf = 0;
+              if (progressTimer) clearInterval(progressTimer);
+              progressTimer = 0;
+              if (endTimer) clearTimeout(endTimer);
+              endTimer = 0;
+              if (guardTimer) clearTimeout(guardTimer);
+              guardTimer = 0;
+              if (job && job.timeout) {
+                clearTimeout(job.timeout);
+                job.timeout = null;
+              }
+              if (!err && blob && blob.size) {
+                settle({ ok: true, blob: blob, ext: cand.ext, width: W, height: H });
+              } else {
+                settle({ ok: false, err: err || new Error('Получился пустой файл'), candidatesCount: candidates.length });
+              }
+            };
+
+            // Завершение попытки — строго по событию stop: перед ним MediaRecorder
+            // отдаёт последний dataavailable, иначе файл обрежется и потеряет звук.
+            const flushAndStop = () => {
+              try { if (r.state !== 'inactive') r.stop(); } catch (e) { recErr = recErr || e; }
+              if (!guardTimer) {
+                guardTimer = setTimeout(() => {
+                  guardTimer = 0;
+                  if (finished || settledAttempt || attemptDone) return;
+                  if (recErr) {
+                    finalize(recErr, null);
+                  } else {
+                    const blob = new Blob(chunks, { type: cand.type.split(';')[0] });
+                    finalize(blob.size ? null : new Error('Получился пустой файл'), blob);
+                  }
+                }, 2000);
+              }
+            };
+
+            r.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+            r.onerror = (e) => {
+              if (finished || settledAttempt || attemptDone) return;
+              recErr = (e && e.error) ? e.error : new Error('Ошибка записи видео');
+              flushAndStop();
+            };
+            r.addEventListener('stop', () => {
+              if (finished || settledAttempt || attemptDone) return;
+              if (recErr) { finalize(recErr, null); return; }
+              const blob = new Blob(chunks, { type: cand.type.split(';')[0] });
+              finalize(blob.size ? null : new Error('Получился пустой файл'), blob);
+            }, { once: true });
+
+            // Запускаем запись и сразу воспроизведение: MediaRecorder начинает
+            // отдавать данные, как только в canvas пойдут кадры (кадры рисует drawLoop).
+            draw();
+            try {
+              r.start(1000);
+            } catch (e) {
+              recErr = e;
+            }
+            if (recErr) { finalize(recErr, null); return; }
+            drawLoop();
+
+            try {
+              await video.play();
+            } catch (e) {
+              finalize(new Error('Не удалось запустить видео для сжатия'), null);
+              return;
+            }
+            if (attemptDone || finished || recErr || settledAttempt) return;
+
+            if (onProgress) onProgress(0);
+            const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+            progressTimer = setInterval(() => {
+              if (finished || settledAttempt || attemptDone || !onProgress) return;
+              const p = duration > 0 ? Math.min(0.99, (video.currentTime || 0) / duration) : 0;
+              onProgress(p);
+            }, 250);
+            if (job) {
+              job.timeout = setTimeout(() => {
+                recErr = new Error('Сжатие видео заняло слишком много времени');
+                finalize(recErr, null);
+              }, (duration > 0 ? duration + 20 : 600) * 1000);
+            }
+
+            video.addEventListener('ended', () => {
+              if (finished || settledAttempt || attemptDone) return;
+              drawingStopped = true;
+              draw();
+              // Даём MediaRecorder дописать последние кадры и звук.
+              endTimer = setTimeout(() => {
+                endTimer = 0;
+                if (finished || settledAttempt || attemptDone) return;
+                flushAndStop();
+              }, 220);
+            }, { once: true });
+          } catch (err) {
+            settle({ ok: false, fatal: true, err: err });
+          }
+        }, { once: true });
+
+        video.src = url;
+      });
+
+      (async () => {
+        let lastErr = null;
+        let candidatesCount = 0;
+        for (let index = 0; index < 12; index++) {
+          if (finished) return;
+          const res = await runAttempt(index);
+          if (finished) return;
+          if (res.ok) {
+            done(null, { blob: res.blob, ext: res.ext, width: res.width, height: res.height });
+            return;
+          }
+          if (res.err) lastErr = res.err;
+          if (res.candidatesCount) candidatesCount = res.candidatesCount;
+          if (res.fatal || res.exhausted) break;
+          if (candidatesCount && index + 1 >= candidatesCount) break;
+        }
+        done(lastErr || new Error('Не удалось сжать видео'));
+      })();
+    });
+  }
+
+  let mediaJobId = 0;
+
+  function cancelMediaJob() {
+    mediaJobId++;
+    state.processingMedia = false;
+    const cancel = state.videoCancel;
+    state.videoCancel = null;
+    if (cancel) {
+      try { cancel(); } catch (e) { /* ignore */ }
+    }
+  }
+
   async function onFileChange() {
+    cancelMediaJob();
+    const jobId = mediaJobId;
     const file = fileInput.files && fileInput.files[0];
-    clearTimeout(urlPreviewTimer);
     resetPreview();
     state.mediaBlob = null;
-    state.posterBlob = null;
     state.mediaExt = '';
+    state.posterBlob = null;
+    state.originalBlob = null;
+    state.originalExt = '';
+    state.processingMedia = false;
     setMsg(postMsg, '');
     if (!file) return;
 
@@ -375,12 +692,12 @@
 
     typeSelect.value = isVideo ? 'video' : 'image';
     urlInput.value = '';
-    syncTikTokField('');
 
     try {
       if (isImage) {
         setMsg(postMsg, 'Сжимаю картинку в WebP…');
         const blob = await compressImage(file);
+        if (jobId !== mediaJobId) return;
         state.mediaBlob = blob;
         state.mediaExt = '.webp';
         showPreview(blob, 'image', 'WebP · ' + fmtSize(blob.size) + ' — будет загружено в ' + cfg.mediaDir + '/');
@@ -391,24 +708,66 @@
           fileInput.value = '';
           return;
         }
-        state.mediaBlob = file;
         const m = /\.([a-z0-9]+)$/i.exec(file.name);
-        let ext = (m ? m[1] : 'mp4').toLowerCase();
-        if (ext === 'm4v') ext = 'mp4';
-        if (ext === 'jpeg') ext = 'jpg';
-        state.mediaExt = '.' + ext;
+        let originalExt = (m ? m[1] : 'mp4').toLowerCase();
+        if (originalExt === 'm4v') originalExt = 'mp4';
+        if (originalExt === 'jpeg') originalExt = 'jpg';
+        originalExt = '.' + originalExt;
 
-        setMsg(postMsg, 'Делаю обложку из кадра…');
-        const poster = await makeVideoPoster(file);
+        state.processingMedia = true;
+        const job = { cancelled: false, cancel: null, timeout: null };
+        state.videoCancel = () => {
+          job.cancelled = true;
+          if (job.cancel) job.cancel();
+        };
+        setMsg(postMsg, 'Готовлю видео и обложку…');
+        const posterPromise = makeVideoPoster(file).catch(() => null);
+        let compressed = null;
+        try {
+          compressed = await compressVideo(file, job, (p) => {
+            if (job.cancelled || jobId !== mediaJobId) return;
+            setMsg(postMsg, 'Сжимаю видео как в TikTok… ' + Math.round(p * 100) + '% (не переключай вкладку)');
+          });
+        } catch (err) {
+          compressed = null;
+        }
+        if (job.cancelled || jobId !== mediaJobId) return;
+        const poster = await posterPromise;
+        if (job.cancelled || jobId !== mediaJobId) return;
+        state.videoCancel = null;
+        state.processingMedia = false;
         state.posterBlob = poster;
-        showPreview(file, 'video', 'Видео · ' + fmtSize(file.size) + (poster
+
+        let note;
+        if (compressed && compressed.blob && compressed.blob.size < file.size * 0.95) {
+          state.mediaBlob = compressed.blob;
+          state.mediaExt = compressed.ext;
+          state.originalBlob = file;
+          state.originalExt = originalExt;
+          note = 'Сжато: ' + fmtSize(compressed.blob.size) + ' из ' + fmtSize(file.size)
+            + ' · ' + compressed.width + '×' + compressed.height
+            + ' · оригинал сохранится для кнопки «Оригинал»';
+        } else {
+          state.mediaBlob = file;
+          state.mediaExt = originalExt;
+          state.originalBlob = null;
+          state.originalExt = '';
+          note = 'Видео ' + fmtSize(file.size) + ' · сжатие не дало выигрыша — загрузится оригинал';
+        }
+        note += poster
           ? ' · обложка ' + fmtSize(poster.size) + ' сгенерирована автоматически'
-          : ' · обложку сделать не вышло, карточка будет с градиентом'));
+          : ' · обложку сделать не вышло, карточка будет с градиентом';
+        showPreview(state.mediaBlob, 'video', note);
         setMsg(postMsg, '');
       }
     } catch (err) {
+      if (jobId !== mediaJobId) return;
+      state.processingMedia = false;
+      state.videoCancel = null;
       state.mediaBlob = null;
       state.posterBlob = null;
+      state.originalBlob = null;
+      state.originalExt = '';
       resetPreview();
       setMsg(postMsg, (err && err.message) || 'Не удалось обработать файл', 'error');
       fileInput.value = '';
@@ -416,13 +775,16 @@
   }
 
   function resetForm() {
-    clearTimeout(urlPreviewTimer);
+    cancelMediaJob();
     postForm.reset();
     fileInput.value = '';
     state.mediaBlob = null;
     state.posterBlob = null;
     state.mediaExt = '';
-    syncTikTokField('');
+    state.originalBlob = null;
+    state.originalExt = '';
+    state.processingMedia = false;
+    state.videoCancel = null;
     resetPreview();
   }
 
@@ -826,50 +1188,35 @@
 
   async function publish() {
     if (state.busy) return;
+    if (state.processingMedia) {
+      setMsg(postMsg, 'Видео ещё сжимается — дождись окончания (или вставь ссылку, чтобы отменить сжатие).', 'error');
+      return;
+    }
 
     const title = $('f-title').value.trim();
     const category = $('f-category').value;
-    let type = typeSelect.value;
+    const type = typeSelect.value;
     const url = urlInput.value.trim();
-    const posterUrl = posterUrlInput ? posterUrlInput.value.trim() : '';
     const description = $('f-desc').value.trim();
     const tags = $('f-tags').value.split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean).slice(0, 8);
     const featured = $('f-featured').checked;
-    let external = $('f-external').value.trim();
+    const external = $('f-external').value.trim();
 
     if (!title) { setMsg(postMsg, 'Введи заголовок.', 'error'); $('f-title').focus(); return; }
     if (!state.mediaBlob && !url) { setMsg(postMsg, 'Выбери файл или вставь ссылку на медиа.', 'error'); return; }
     if (url && !/^https?:\/\//i.test(url)) { setMsg(postMsg, 'Ссылка на медиа должна начинаться с http:// или https://', 'error'); return; }
-    if (posterUrl && !/^https?:\/\//i.test(posterUrl)) { setMsg(postMsg, 'Ссылка на обложку должна начинаться с http:// или https://', 'error'); if (posterUrlInput) posterUrlInput.focus(); return; }
     if (external && !/^https?:\/\//i.test(external)) { setMsg(postMsg, 'Ссылка на оригинал должна начинаться с http:// или https://', 'error'); return; }
 
     state.busy = true;
     publishBtn.disabled = true;
 
     try {
-      // Ссылка TikTok: определяем ID ролика (короткие ссылки — через oEmbed)
-      // и сохраняем пост как встроенный плеер TikTok.
-      let provider = '';
-      let tiktokId = '';
-      let orientation = 'portrait';
-      if (!state.mediaBlob && url && window.Site && Site.isTikTokUrl && Site.isTikTokUrl(url)) {
-        setMsg(postMsg, 'Проверяю ссылку TikTok…');
-        const info = await Site.resolveTikTok(url);
-        if (!info || !info.id) {
-          throw new Error('Не удалось разобрать ссылку TikTok. Нужна ссылка на ролик вида https://www.tiktok.com/@ник/video/… или короткая vm.tiktok.com / vt.tiktok.com.');
-        }
-        provider = 'tiktok';
-        tiktokId = info.id;
-        orientation = orientationSelect && orientationSelect.value === 'landscape' ? 'landscape' : 'portrait';
-        type = 'video';
-        if (!external) external = url;
-      }
-
       const stamp = Date.now().toString(36);
       const slug = slugify(title) || 'post';
       const baseName = slug + '-' + stamp;
       let mediaPath = '';
       let posterPath = '';
+      let originalPath = '';
 
       if (state.mediaBlob) {
         mediaPath = cfg.mediaDir + '/' + baseName + state.mediaExt;
@@ -881,6 +1228,14 @@
           setMsg(postMsg, 'Загружаю обложку…');
           await putFile(posterPath, await blobToB64(state.posterBlob), 'poster: ' + title);
         }
+
+        // Оригинал храним отдельным файлом: плеер сначала играет сжатый src,
+        // а кнопка «Оригинал» переключает на полное качество.
+        if (state.originalBlob) {
+          originalPath = cfg.mediaDir + '/' + baseName + '-original' + state.originalExt;
+          setMsg(postMsg, 'Загружаю оригинал (' + fmtSize(state.originalBlob.size) + ')…');
+          await putFile(originalPath, await blobToB64(state.originalBlob), 'original: ' + title);
+        }
       }
 
       const post = {
@@ -890,17 +1245,13 @@
         category: category,
         type: type,
         src: state.mediaBlob ? mediaPath : url,
-        poster: posterUrl || posterPath,
+        poster: posterPath,
+        originalSrc: originalPath,
         tags: tags,
         date: new Date().toISOString().slice(0, 10),
         featured: featured,
         external: external
       };
-      if (provider === 'tiktok') {
-        post.provider = 'tiktok';
-        post.tiktokId = tiktokId;
-        post.orientation = orientation;
-      }
 
       setMsg(postMsg, 'Публикую пост…');
       let saved = false;
@@ -940,9 +1291,9 @@
       await putFile(cfg.postsPath, utf8ToB64(JSON.stringify({ posts: posts }, null, 2) + '\n'), 'delete post: ' + (post.title || post.id), current.sha);
 
       // Удаляем файлы медиа, только если на них больше никто не ссылается.
-      const stillUsed = (p) => posts.some((x) => x.src === p || x.poster === p);
+      const stillUsed = (p) => posts.some((x) => x.src === p || x.poster === p || x.originalSrc === p);
       const prefix = cfg.mediaDir + '/';
-      const toDelete = [post.src, post.poster].filter((p) => p && p.indexOf(prefix) === 0 && !stillUsed(p));
+      const toDelete = [post.src, post.poster, post.originalSrc].filter((p) => p && p.indexOf(prefix) === 0 && !stillUsed(p));
       for (const p of toDelete) {
         try { await deleteFile(p, 'delete media: ' + (post.title || post.id)); } catch (e) { /* не критично */ }
       }
@@ -1025,6 +1376,7 @@
 
   logoutBtn.addEventListener('click', () => {
     if (cropDialog && cropDialog.open) closeCrop(false);
+    cancelMediaJob();
     localStorage.removeItem(TOKEN_KEY);
     state.token = '';
     state.posts = [];
@@ -1124,32 +1476,19 @@
   fileInput.addEventListener('change', onFileChange);
 
   urlInput.addEventListener('input', () => {
-    const value = urlInput.value.trim();
-    clearTimeout(urlPreviewTimer);
-    syncTikTokField(value);
-    if (value) {
+    if (urlInput.value.trim()) {
+      const wasProcessing = state.processingMedia;
+      cancelMediaJob();
       fileInput.value = '';
       state.mediaBlob = null;
       state.posterBlob = null;
+      state.originalBlob = null;
       state.mediaExt = '';
-      if (window.Site && Site.isTikTokUrl && Site.isTikTokUrl(value)) typeSelect.value = 'video';
+      state.originalExt = '';
       resetPreview();
-      urlPreviewTimer = setTimeout(updateUrlPreview, 450);
-    } else {
-      resetPreview();
+      if (wasProcessing) setMsg(postMsg, '');
     }
   });
-
-  if (orientationSelect) {
-    orientationSelect.addEventListener('change', () => {
-      const frame = previewEl.querySelector('iframe');
-      if (frame && !previewEl.hidden) {
-        frame.classList.toggle('is-wide', orientationSelect.value === 'landscape');
-        return;
-      }
-      updateUrlPreview();
-    });
-  }
 
   postForm.addEventListener('submit', (e) => {
     e.preventDefault();

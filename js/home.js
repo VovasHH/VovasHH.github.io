@@ -4,6 +4,7 @@
 
   const grid = document.getElementById('featured-grid');
   if (!grid || !window.Site) return;
+  const viewer = Site.createLightbox ? Site.createLightbox() : null;
   const countEl = document.getElementById('post-count');
   const bioEl = document.getElementById('hero-bio');
   const avatarImg = document.getElementById('hero-avatar-img');
@@ -78,10 +79,9 @@
       }
 
       list.forEach((post, i) => {
-        const card = Site.createCard(post, {
-          tag: 'a',
-          href: 'works.html#post=' + encodeURIComponent(post.id),
-          index: i
+        const card = Site.createCard(post, { tag: 'button', index: i });
+        card.addEventListener('click', () => {
+          if (viewer) viewer.open(list, i);
         });
         grid.appendChild(card);
       });

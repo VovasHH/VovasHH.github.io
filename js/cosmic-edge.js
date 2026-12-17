@@ -65,6 +65,8 @@
   // на ITEM_CLEAR_PX (гистерезис, чтобы «дыхание» языков на границе не мигало).
   const ITEM_TOUCH_PX = 2;
   const ITEM_CLEAR_PX = 24;
+  // Запас для кликов по листу на нижнем разломе (гистерезис у кромки подвала).
+  const FOOT_CLEAR_PX = 24;
   // FRINGE — переключатель мелкой детализации вдоль кромки. В WebGL-движке
   // (js/cloth-tear.js) это крошка-частицы в обе стороны (тёмные — в светлый
   // лист, светлые — в тёмный космос); при false остаются крупные обломки,
@@ -911,6 +913,36 @@
     };
   }).filter(Boolean);
 
+  // Нижний разлом: видимые над кромкой элементы листа должны оставаться
+  // кликабельными, а накрытые подвалом — нет. seamTop — верхняя точка шва;
+  // если низ элемента ниже неё, кромка уже могла его накрыть.
+  const sheetItemBlocked = new WeakMap();
+  let sheetPtrActive = false;
+  function updateSheetItems(seamTop, footEdge) {
+    if (!sheetPtrActive && !footEdge) return;
+    const sel = '.sheet-body a[href], .sheet-body button, .sheet-body [role="button"], .sheet-body input, .sheet-body select, .sheet-body textarea, .sheet-body [tabindex]';
+    for (const s of sheets) {
+      if (!s.body) continue;
+      const nodes = s.el.querySelectorAll(sel);
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        const wasBlocked = sheetItemBlocked.get(node) === true;
+        let blocked = false;
+        if (footEdge && s.revealed && !node.disabled && node.getAttribute('aria-hidden') !== 'true') {
+          const r = node.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            if (wasBlocked) blocked = !(r.bottom + FOOT_CLEAR_PX < seamTop);
+            else blocked = r.bottom > seamTop;
+          }
+        }
+        sheetItemBlocked.set(node, blocked);
+        const pe = blocked ? 'none' : '';
+        if (node.style.pointerEvents !== pe) node.style.pointerEvents = pe;
+      }
+    }
+    sheetPtrActive = !!footEdge;
+  }
+
   const footTrack = document.querySelector('.foot-track');
   const footerEl = document.querySelector('.site-footer');
   const footer = footerCanvas ? {
@@ -1595,6 +1627,7 @@
         setFootDone(false);
         setFootRising(false);
       }
+      updateSheetItems(footer.seamTop, footEdge);
 
       // Строка подвала проявляется только когда тёмная сторона разлома
       // накрыла её по всей ширине: самая нижняя точка шва в пределах строки

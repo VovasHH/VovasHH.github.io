@@ -367,112 +367,274 @@
     }
   }
 
-  // ---------- TikTok-ссылки ----------
-  // Полную ссылку на ролик разбираем сразу (ID внутри /video/…),
-  // короткие vm.tiktok.com / vt.tiktok.com — через oEmbed TikTok.
-  function isTikTokUrl(value) {
-    try {
-      const u = new URL(String(value || '').trim());
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-      return /(^|\.)tiktok\.com$/i.test(u.hostname);
-    } catch (e) {
-      return false;
+  // ---------- Общий лайтбокс (главная и страница работ) ----------
+  // Разметка #lightbox должна быть на странице (index.html / works.html).
+  // Для видео с originalSrc сначала играет сжатый src, а кнопка «Оригинал»
+  // переключает на полное качество с сохранением позиции и воспроизведения.
+  function createLightbox(options) {
+    const opts = options || {};
+    const lb = document.getElementById('lightbox');
+    if (!lb) return null;
+    const lbMedia = document.getElementById('lb-media');
+    const lbBadge = document.getElementById('lb-badge');
+    const lbTitle = document.getElementById('lb-title');
+    const lbDate = document.getElementById('lb-date');
+    const lbDesc = document.getElementById('lb-desc');
+    const lbTags = document.getElementById('lb-tags');
+    const lbExt = document.getElementById('lb-ext');
+    const btnClose = document.getElementById('lb-close');
+    const btnPrev = document.getElementById('lb-prev');
+    const btnNext = document.getElementById('lb-next');
+    if (!lbMedia || !btnClose || !btnPrev || !btnNext) return null;
+
+    const state = { posts: [], index: 0, open: false, lastFocus: null };
+
+    function stopMedia() {
+      const video = lbMedia.querySelector('video');
+      if (video) {
+        video._lbStopped = true;
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
+      lbMedia.innerHTML = '';
     }
-  }
 
-  function tiktokVideoId(value) {
-    try {
-      const u = new URL(String(value || '').trim());
-      if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !/(^|\.)tiktok\.com$/i.test(u.hostname)) return '';
-      const m = /\/video\/(\d{6,25})/.exec(u.pathname)
-        || /\/player\/v1\/(\d{6,25})/.exec(u.pathname)
-        || /\/embed\/v2\/(\d{6,25})/.exec(u.pathname)
-        || /\/v\/(\d{6,25})/.exec(u.pathname);
-      return m ? m[1] : '';
-    } catch (e) {
-      return '';
+    function showVideoError() {
+      stopMedia();
+      lbMedia.appendChild(el('p', 'lb-error', 'Видео не загрузилось. Проверь ссылку на файл.'));
     }
-  }
 
-  // Ориентация ролика TikTok: oEmbed и плеер TikTok не сообщают размеры видео,
-  // поэтому горизонтальные ролики (16:9) помечаются в посте полем orientation.
-  function tiktokOrientation(post) {
-    if (!post) return 'portrait';
-    return post.orientation === 'landscape' || post.aspect === '16:9' ? 'landscape' : 'portrait';
-  }
+    function buildQualityButton(video, post, onFatal) {
+      if (!post.originalSrc || post.originalSrc === post.src) return null;
+      const btn = el('button', 'lb-quality');
+      btn.type = 'button';
+      btn.textContent = 'Оригинал';
+      btn.setAttribute('aria-pressed', 'false');
+      btn.title = 'Включить оригинальное качество';
+      btn.setAttribute('aria-label', 'Качество: сжатое. Включить оригинальное качество');
+      let originalOn = false;
+      let switching = false;
 
-  function tiktokEmbedUrl(id, options) {
-    const o = options || {};
-    const params = new URLSearchParams();
-    params.set('embed_from', 'oembed');
-    if (o.autoplay) {
-      params.set('autoplay', '1');
-      params.set('muted', '1');
+      const updateButton = () => {
+        btn.classList.toggle('is-active', originalOn);
+        btn.setAttribute('aria-pressed', String(originalOn));
+        btn.textContent = 'Оригинал';
+        btn.title = originalOn ? 'Переключить на сжатое качество' : 'Включить оригинальное качество';
+        btn.setAttribute('aria-label', originalOn
+          ? 'Качество: оригинал. Переключить на сжатое'
+          : 'Качество: сжатое. Включить оригинальное качество');
+      };
+
+      const switchTo = (useOriginal) => {
+        if (switching) return;
+        switching = true;
+        video._lbSwitching = true;
+        video.autoplay = false;
+        btn.disabled = true;
+        btn.textContent = 'Загрузка…';
+        const time = video.currentTime || 0;
+        const wasPlaying = !video.paused && !video.ended;
+        const rate = video.playbackRate || 1;
+        const muted = video.muted;
+        const volume = video.volume;
+        const nextSrc = useOriginal ? post.originalSrc : post.src;
+        const prevSrc = useOriginal ? post.src : post.originalSrc;
+        let done = false;
+        let timer = 0;
+
+        const restoreProps = () => {
+          video.muted = muted;
+          video.volume = volume;
+          video.playbackRate = rate;
+        };
+        const seekToTime = () => {
+          try {
+            const d = video.duration;
+            video.currentTime = Number.isFinite(d) && d > 0 ? Math.min(time, Math.max(0, d - 0.05)) : time;
+          } catch (e) { /* оставляем как есть */ }
+        };
+        const playIfNeeded = () => {
+          if (!wasPlaying) return;
+          const p = video.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        };
+        const cleanup = () => {
+          video.removeEventListener('loadedmetadata', onReady);
+          video.removeEventListener('error', onFailed);
+          clearTimeout(timer);
+        };
+
+        function onReady() {
+          if (done) return;
+          done = true;
+          cleanup();
+          video._lbSwitching = false;
+          seekToTime();
+          restoreProps();
+          playIfNeeded();
+          switching = false;
+          btn.disabled = false;
+          originalOn = useOriginal;
+          updateButton();
+        }
+
+        function onFailed() {
+          if (done) return;
+          done = true;
+          cleanup();
+          // Возвращаем прежний источник и позицию; если не загрузится и он —
+          // покажем общее сообщение об ошибке видео.
+          let backDone = false;
+          const finishBack = (ok) => {
+            if (backDone) return;
+            backDone = true;
+            video.removeEventListener('loadedmetadata', onBackReady);
+            video.removeEventListener('error', onBackError);
+            video._lbSwitching = false;
+            if (!ok) { onFatal(); return; }
+            seekToTime();
+            restoreProps();
+            playIfNeeded();
+            switching = false;
+            btn.disabled = false;
+            updateButton();
+            btn.title = 'Не удалось загрузить это качество';
+            btn.setAttribute('aria-label', btn.title);
+          };
+          function onBackReady() { finishBack(true); }
+          function onBackError() { finishBack(false); }
+          video.addEventListener('loadedmetadata', onBackReady);
+          video.addEventListener('error', onBackError);
+          video.src = prevSrc;
+          video.load();
+        }
+
+        video.addEventListener('loadedmetadata', onReady);
+        video.addEventListener('error', onFailed);
+        timer = setTimeout(onFailed, 30000);
+        video.src = nextSrc;
+        video.load();
+      };
+
+      btn.addEventListener('click', () => switchTo(!originalOn));
+      return btn;
     }
-    if (o.loop) params.set('loop', '1');
-    params.set('music_info', '1');
-    params.set('description', '1');
-    return 'https://www.tiktok.com/player/v1/' + encodeURIComponent(String(id)) + '?' + params.toString();
-  }
 
-  // Возвращает ID ролика для поста: сохранённый provider: "tiktok" или
-  // просто ссылка TikTok в src (на случай, если пост правили вручную).
-  function tiktokPostId(post) {
-    if (!post) return '';
-    if (post.provider === 'tiktok') {
-      const saved = String(post.tiktokId || '').trim();
-      if (/^\d{6,25}$/.test(saved)) return saved;
-      return tiktokVideoId(post.src) || tiktokVideoId(post.external);
-    }
-    return tiktokVideoId(post.src);
-  }
+    function renderLightbox() {
+      const post = state.posts[state.index];
+      if (!post) return;
+      stopMedia();
 
-  const tiktokCache = new Map();
+      if (post.type === 'video') {
+        const video = document.createElement('video');
+        video.controls = true;
+        video.autoplay = true;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.setAttribute('playsinline', '');
+        if (post.poster) video.poster = post.poster;
+        video.src = post.src;
+        video.addEventListener('error', () => {
+          if (video._lbStopped || video._lbSwitching) return;
+          showVideoError();
+        });
+        const quality = buildQualityButton(video, post, showVideoError);
+        lbMedia.appendChild(video);
+        if (quality) lbMedia.appendChild(quality);
+      } else {
+        const img = document.createElement('img');
+        img.src = post.src;
+        img.alt = post.title || '';
+        img.decoding = 'async';
+        img.addEventListener('error', () => {
+          lbMedia.innerHTML = '';
+          lbMedia.appendChild(el('p', 'lb-error', 'Картинка не загрузилась. Проверь путь к файлу.'));
+        });
+        lbMedia.appendChild(img);
+      }
 
-  // Кэширует и готовый результат, и запрос в полёте: превью и публикация
-  // короткой ссылки не шлют два одинаковых запроса в oEmbed.
-  function resolveTikTok(value) {
-    const url = String(value || '').trim();
-    if (!isTikTokUrl(url)) return Promise.resolve(null);
-    const cached = tiktokCache.get(url);
-    if (cached) return cached;
-    const run = (async () => {
-      let id = tiktokVideoId(url);
-      if (!id) {
-        // Короткая ссылка: oEmbed TikTok сам разрешит редирект и вернёт embed_product_id.
-        const controller = typeof AbortController === 'function' ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 9000) : 0;
-        try {
-          const res = await fetch('https://www.tiktok.com/oembed?url=' + encodeURIComponent(url), controller ? { signal: controller.signal } : undefined);
-          if (!res.ok) return null;
-          const data = await res.json();
-          id = data && data.embed_product_id ? String(data.embed_product_id) : '';
-          if (!id && data && typeof data.html === 'string') {
-            const m = /player\/v1\/(\d{6,25})/.exec(data.html);
-            if (m) id = m[1];
-          }
-        } catch (e) {
-          return null;
-        } finally {
-          if (timer) clearTimeout(timer);
+      if (lbBadge) {
+        lbBadge.className = 'badge cat-' + (post.category || 'edits');
+        lbBadge.textContent = CATEGORY_LABELS[post.category] || 'Работа';
+      }
+      if (lbTitle) lbTitle.textContent = post.title || 'Без названия';
+      if (lbDate) lbDate.textContent = formatDate(post.date);
+      if (lbDesc) {
+        lbDesc.textContent = post.description || '';
+        lbDesc.hidden = !post.description;
+      }
+      if (lbTags) {
+        lbTags.innerHTML = '';
+        (post.tags || []).forEach((t) => lbTags.appendChild(el('span', 'tag', '#' + t)));
+      }
+      if (lbExt) {
+        if (post.external) {
+          lbExt.href = post.external;
+          lbExt.hidden = false;
+        } else {
+          lbExt.hidden = true;
+          lbExt.removeAttribute('href');
         }
       }
-      if (!/^\d{6,25}$/.test(id)) return null;
-      return { id: id, url: url, embedUrl: tiktokEmbedUrl(id) };
-    })();
-    const pending = run.then((info) => {
-      if (info && info.id) tiktokCache.set(url, pending);
-      else tiktokCache.delete(url);
-      return info;
+
+      const many = state.posts.length > 1;
+      btnPrev.classList.toggle('is-hidden', !many);
+      btnNext.classList.toggle('is-hidden', !many);
+    }
+
+    function openAt(i) {
+      const n = state.posts.length;
+      if (!n) return;
+      state.index = ((i % n) + n) % n;
+      renderLightbox();
+      if (state.open && opts.onChange) opts.onChange(state.index, state.posts[state.index]);
+    }
+
+    function open(posts, index) {
+      const list = Array.isArray(posts) ? posts.slice() : [];
+      if (!list.length) return;
+      state.posts = list;
+      if (!state.open) state.lastFocus = document.activeElement;
+      openAt(index | 0);
+      lb.classList.add('is-open');
+      lb.setAttribute('aria-hidden', 'false');
+      document.body.classList.add('no-scroll');
+      state.open = true;
+      if (opts.onOpen) opts.onOpen(state.index, state.posts[state.index]);
+      btnClose.focus({ preventScroll: true });
+    }
+
+    function close() {
+      if (!state.open) return;
+      stopMedia();
+      lb.classList.remove('is-open');
+      lb.setAttribute('aria-hidden', 'true');
+      document.body.classList.remove('no-scroll');
+      state.open = false;
+      if (state.lastFocus && typeof state.lastFocus.focus === 'function') {
+        state.lastFocus.focus({ preventScroll: true });
+      }
+      if (opts.onClose) opts.onClose();
+    }
+
+    btnClose.addEventListener('click', close);
+    btnPrev.addEventListener('click', () => openAt(state.index - 1));
+    btnNext.addEventListener('click', () => openAt(state.index + 1));
+    lb.addEventListener('click', (e) => { if (e.target === lb) close(); });
+    document.addEventListener('keydown', (e) => {
+      if (!state.open) return;
+      if (e.key === 'Escape') close();
+      else if (e.key === 'ArrowLeft') openAt(state.index - 1);
+      else if (e.key === 'ArrowRight') openAt(state.index + 1);
     });
-    tiktokCache.set(url, pending);
-    return pending;
+
+    return { open: open, openAt: openAt, close: close, isOpen: () => state.open };
   }
 
   window.Site = {
-    CATEGORY_LABELS, formatDate, loadPosts, loadProfile, el, createCard, initReveal,
-    normalizeColor, colorsFromCanvas, colorsFromImage, applyAvatarPalette,
-    isTikTokUrl, tiktokVideoId, tiktokPostId, tiktokOrientation, tiktokEmbedUrl, resolveTikTok
+    CATEGORY_LABELS, formatDate, loadPosts, loadProfile, el, createCard, initReveal, createLightbox,
+    normalizeColor, colorsFromCanvas, colorsFromImage, applyAvatarPalette
   };
   initHeader();
 

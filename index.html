@@ -101,6 +101,25 @@
     <div class="foot-track" aria-hidden="true"></div>
   </main>
 
+  <!-- ===== Просмотр работы (открывается по клику на карточку) ===== -->
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <div class="lightbox-panel" role="dialog" aria-modal="true" aria-labelledby="lb-title">
+      <div class="lightbox-media" id="lb-media"></div>
+      <aside class="lightbox-info">
+        <span class="badge" id="lb-badge"></span>
+        <h2 class="lb-title" id="lb-title"></h2>
+        <p class="lb-date" id="lb-date"></p>
+        <p class="lb-desc" id="lb-desc"></p>
+        <div class="tags" id="lb-tags"></div>
+        <a class="btn btn-primary lb-ext" id="lb-ext" target="_blank" rel="noopener" hidden>Смотреть оригинал ↗</a>
+        <p class="lb-hint">← → — листать · Esc — закрыть</p>
+      </aside>
+    </div>
+    <button class="lb-btn lb-close" id="lb-close" type="button" aria-label="Закрыть">✕</button>
+    <button class="lb-btn lb-prev" id="lb-prev" type="button" aria-label="Предыдущая работа">‹</button>
+    <button class="lb-btn lb-next" id="lb-next" type="button" aria-label="Следующая работа">›</button>
+  </div>
+
   <footer class="site-footer">
     <canvas class="footer-edge" data-seed="8" aria-hidden="true"></canvas>
     <div class="footer-inner">

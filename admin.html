@@ -129,27 +129,14 @@
             </div>
 
             <label class="field">
-              <span>Файл с компьютера (картинка сожмётся в WebP, видео — до 45 МБ)</span>
+              <span>Файл с компьютера (картинка сожмётся в WebP, видео — до 45 МБ и сжимается как в TikTok)</span>
               <input id="f-file" type="file" accept="image/*,video/*">
             </label>
+            <p class="muted small form-hint">Видео браузер сжимает сам — до 720p, 30 fps, ~2.5 Мбит/с (MP4 H.264/AAC). Сжатие идёт в реальном времени, поэтому не переключай вкладку до конца. В плеере сначала играет сжатая версия, кнопка «Оригинал» включает полное качество. Если сжать не удалось или файл не стал легче, загрузится только оригинал.</p>
 
             <label class="field">
-              <span>…или ссылка: картинка, видеофайл (.mp4/.webm) или ролик TikTok</span>
+              <span>…или прямая ссылка на картинку / видео (.mp4, .webm)</span>
               <input id="f-url" type="url" placeholder="https://…">
-            </label>
-            <p class="muted small form-hint">Ссылка TikTok сохранится как ролик: на сайте он откроется во встроенном плеере TikTok. Файл с компьютера или прямая ссылка на .mp4/.webm играют в нашем плеере.</p>
-
-            <label class="field" id="f-orientation-field" hidden>
-              <span>Ориентация ролика TikTok</span>
-              <select id="f-orientation">
-                <option value="portrait">Вертикальный (9:16)</option>
-                <option value="landscape">Горизонтальный (16:9)</option>
-              </select>
-            </label>
-
-            <label class="field">
-              <span>Обложка карточки по ссылке (необязательно, для видео)</span>
-              <input id="f-poster" type="url" placeholder="https://…/cover.jpg">
             </label>
 
             <div class="admin-preview" id="admin-preview" hidden></div>
