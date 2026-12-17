@@ -367,9 +367,96 @@
     }
   }
 
+  // ---------- TikTok-ссылки ----------
+  // Полную ссылку на ролик разбираем сразу (ID внутри /video/…),
+  // короткие vm.tiktok.com / vt.tiktok.com — через oEmbed TikTok.
+  function isTikTokUrl(value) {
+    try {
+      const u = new URL(String(value || '').trim());
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      return /(^|\.)tiktok\.com$/i.test(u.hostname);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function tiktokVideoId(value) {
+    try {
+      const u = new URL(String(value || '').trim());
+      if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !/(^|\.)tiktok\.com$/i.test(u.hostname)) return '';
+      const m = /\/video\/(\d{6,25})/.exec(u.pathname)
+        || /\/player\/v1\/(\d{6,25})/.exec(u.pathname)
+        || /\/embed\/v2\/(\d{6,25})/.exec(u.pathname)
+        || /\/v\/(\d{6,25})/.exec(u.pathname);
+      return m ? m[1] : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function tiktokEmbedUrl(id, options) {
+    const o = options || {};
+    const params = new URLSearchParams();
+    params.set('embed_from', 'oembed');
+    if (o.autoplay) {
+      params.set('autoplay', '1');
+      params.set('muted', '1');
+    }
+    if (o.loop) params.set('loop', '1');
+    params.set('music_info', '1');
+    params.set('description', '1');
+    return 'https://www.tiktok.com/player/v1/' + encodeURIComponent(String(id)) + '?' + params.toString();
+  }
+
+  // Возвращает ID ролика для поста: сохранённый provider: "tiktok" или
+  // просто ссылка TikTok в src (на случай, если пост правили вручную).
+  function tiktokPostId(post) {
+    if (!post) return '';
+    if (post.provider === 'tiktok') {
+      const saved = String(post.tiktokId || '').trim();
+      if (/^\d{6,25}$/.test(saved)) return saved;
+      return tiktokVideoId(post.src) || tiktokVideoId(post.external);
+    }
+    return tiktokVideoId(post.src);
+  }
+
+  const tiktokCache = new Map();
+
+  async function resolveTikTok(value) {
+    const url = String(value || '').trim();
+    if (!isTikTokUrl(url)) return null;
+    const cached = tiktokCache.get(url);
+    if (cached) return cached;
+    let id = tiktokVideoId(url);
+    if (!id) {
+      // Короткая ссылка: oEmbed TikTok сам разрешит редирект и вернёт embed_product_id.
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 9000) : 0;
+      try {
+        const res = await fetch('https://www.tiktok.com/oembed?url=' + encodeURIComponent(url), controller ? { signal: controller.signal } : undefined);
+        if (!res.ok) return null;
+        const data = await res.json();
+        id = data && data.embed_product_id ? String(data.embed_product_id) : '';
+        if (!id && data && typeof data.html === 'string') {
+          const m = /player\/v1\/(\d{6,25})/.exec(data.html);
+          if (m) id = m[1];
+        }
+      } catch (e) {
+        return null;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    if (!/^\d{6,25}$/.test(id)) return null;
+    const info = { id: id, url: url, embedUrl: tiktokEmbedUrl(id) };
+    tiktokCache.set(url, info);
+    return info;
+  }
+
   window.Site = {
     CATEGORY_LABELS, formatDate, loadPosts, loadProfile, el, createCard, initReveal,
-    normalizeColor, colorsFromCanvas, colorsFromImage, applyAvatarPalette
+    normalizeColor, colorsFromCanvas, colorsFromImage, applyAvatarPalette,
+    isTikTokUrl, tiktokVideoId, tiktokPostId, tiktokEmbedUrl, resolveTikTok
   };
   initHeader();
 

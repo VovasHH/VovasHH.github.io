@@ -22,6 +22,7 @@
   const publishBtn = $('publish-btn');
   const fileInput = $('f-file');
   const urlInput = $('f-url');
+  const posterUrlInput = $('f-poster');
   const typeSelect = $('f-type');
   const previewEl = $('admin-preview');
   const postsList = $('admin-posts');
@@ -67,6 +68,8 @@
     crop: null
   };
   let paletteReq = 0;
+  let previewReq = 0;
+  let urlPreviewTimer = 0;
 
   // ---------- Утилиты ----------
   function show(el, on) { if (el) el.hidden = !on; }
@@ -194,6 +197,7 @@
 
   // ---------- Обработка медиа ----------
   function resetPreview() {
+    previewReq++;
     if (state.previewUrl) {
       URL.revokeObjectURL(state.previewUrl);
       state.previewUrl = '';
@@ -218,6 +222,38 @@
     caption.textContent = note;
     previewEl.appendChild(caption);
     previewEl.hidden = false;
+  }
+
+  // Превью ролика TikTok: официальный встроенный плеер (тот же, что откроется на сайте).
+  function showTikTokPreview(id) {
+    resetPreview();
+    if (!window.Site || !Site.tiktokEmbedUrl) return;
+    const frame = document.createElement('iframe');
+    frame.src = Site.tiktokEmbedUrl(id);
+    frame.title = 'Превью ролика TikTok';
+    frame.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share';
+    frame.referrerPolicy = 'strict-origin-when-cross-origin';
+    previewEl.appendChild(frame);
+    const caption = document.createElement('div');
+    caption.className = 'admin-preview-note';
+    caption.textContent = 'TikTok: на сайте ролик откроется во встроенном плеере TikTok. Обложку для карточки можно указать в поле выше.';
+    previewEl.appendChild(caption);
+    previewEl.hidden = false;
+  }
+
+  function updateUrlPreview() {
+    const url = urlInput.value.trim();
+    resetPreview();
+    const req = previewReq;
+    if (!url || !window.Site || !Site.isTikTokUrl || !Site.isTikTokUrl(url)) return;
+    typeSelect.value = 'video';
+    const id = Site.tiktokVideoId(url);
+    if (id) { showTikTokPreview(id); return; }
+    if (!Site.resolveTikTok) return;
+    Site.resolveTikTok(url).then((info) => {
+      if (req !== previewReq) return;
+      if (info && info.id) showTikTokPreview(info.id);
+    }).catch(() => {});
   }
 
   async function loadImage(file) {
@@ -311,6 +347,7 @@
 
   async function onFileChange() {
     const file = fileInput.files && fileInput.files[0];
+    clearTimeout(urlPreviewTimer);
     resetPreview();
     state.mediaBlob = null;
     state.posterBlob = null;
@@ -368,6 +405,7 @@
   }
 
   function resetForm() {
+    clearTimeout(urlPreviewTimer);
     postForm.reset();
     fileInput.value = '';
     state.mediaBlob = null;
@@ -779,22 +817,40 @@
 
     const title = $('f-title').value.trim();
     const category = $('f-category').value;
-    const type = typeSelect.value;
+    let type = typeSelect.value;
     const url = urlInput.value.trim();
+    const posterUrl = posterUrlInput ? posterUrlInput.value.trim() : '';
     const description = $('f-desc').value.trim();
     const tags = $('f-tags').value.split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean).slice(0, 8);
     const featured = $('f-featured').checked;
-    const external = $('f-external').value.trim();
+    let external = $('f-external').value.trim();
 
     if (!title) { setMsg(postMsg, 'Введи заголовок.', 'error'); $('f-title').focus(); return; }
     if (!state.mediaBlob && !url) { setMsg(postMsg, 'Выбери файл или вставь ссылку на медиа.', 'error'); return; }
     if (url && !/^https?:\/\//i.test(url)) { setMsg(postMsg, 'Ссылка на медиа должна начинаться с http:// или https://', 'error'); return; }
+    if (posterUrl && !/^https?:\/\//i.test(posterUrl)) { setMsg(postMsg, 'Ссылка на обложку должна начинаться с http:// или https://', 'error'); if (posterUrlInput) posterUrlInput.focus(); return; }
     if (external && !/^https?:\/\//i.test(external)) { setMsg(postMsg, 'Ссылка на оригинал должна начинаться с http:// или https://', 'error'); return; }
 
     state.busy = true;
     publishBtn.disabled = true;
 
     try {
+      // Ссылка TikTok: определяем ID ролика (короткие ссылки — через oEmbed)
+      // и сохраняем пост как встроенный плеер TikTok.
+      let provider = '';
+      let tiktokId = '';
+      if (!state.mediaBlob && url && window.Site && Site.isTikTokUrl && Site.isTikTokUrl(url)) {
+        setMsg(postMsg, 'Проверяю ссылку TikTok…');
+        const info = await Site.resolveTikTok(url);
+        if (!info || !info.id) {
+          throw new Error('Не удалось разобрать ссылку TikTok. Нужна ссылка на ролик вида https://www.tiktok.com/@ник/video/… или короткая vm.tiktok.com / vt.tiktok.com.');
+        }
+        provider = 'tiktok';
+        tiktokId = info.id;
+        type = 'video';
+        if (!external) external = url;
+      }
+
       const stamp = Date.now().toString(36);
       const slug = slugify(title) || 'post';
       const baseName = slug + '-' + stamp;
@@ -820,12 +876,16 @@
         category: category,
         type: type,
         src: state.mediaBlob ? mediaPath : url,
-        poster: posterPath,
+        poster: posterUrl || posterPath,
         tags: tags,
         date: new Date().toISOString().slice(0, 10),
         featured: featured,
         external: external
       };
+      if (provider === 'tiktok') {
+        post.provider = 'tiktok';
+        post.tiktokId = tiktokId;
+      }
 
       setMsg(postMsg, 'Публикую пост…');
       let saved = false;
@@ -1049,11 +1109,17 @@
   fileInput.addEventListener('change', onFileChange);
 
   urlInput.addEventListener('input', () => {
-    if (urlInput.value.trim()) {
+    const value = urlInput.value.trim();
+    clearTimeout(urlPreviewTimer);
+    if (value) {
       fileInput.value = '';
       state.mediaBlob = null;
       state.posterBlob = null;
       state.mediaExt = '';
+      if (window.Site && Site.isTikTokUrl && Site.isTikTokUrl(value)) typeSelect.value = 'video';
+      resetPreview();
+      urlPreviewTimer = setTimeout(updateUrlPreview, 450);
+    } else {
       resetPreview();
     }
   });

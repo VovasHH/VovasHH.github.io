@@ -101,7 +101,18 @@
     if (!post) return;
     stopMedia();
 
-    if (post.type === 'video') {
+    const tiktokId = post.type === 'video' && Site.tiktokPostId ? Site.tiktokPostId(post) : '';
+    if (tiktokId) {
+      // Ролик TikTok: официальный встроенный плеер внутри нашего окна.
+      const wrap = Site.el('div', 'lb-embed');
+      const frame = document.createElement('iframe');
+      frame.src = Site.tiktokEmbedUrl(tiktokId, { autoplay: true, loop: true });
+      frame.title = post.title ? 'Видео TikTok: ' + post.title : 'Видео TikTok';
+      frame.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture; web-share';
+      frame.referrerPolicy = 'strict-origin-when-cross-origin';
+      wrap.appendChild(frame);
+      lbMedia.appendChild(wrap);
+    } else if (post.type === 'video') {
       const video = document.createElement('video');
       video.controls = true;
       video.autoplay = true;
