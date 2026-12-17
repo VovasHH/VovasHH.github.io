@@ -41,10 +41,12 @@
       <p class="page-lead">Здесь живут мои браузерные эксперименты. Первая игра уже в разработке — а пока загляни в звёздное поле.</p>
     </section>
 
-    <!-- Сцена игры на космической плите с рваными краями -->
-    <div class="cosmic-slab">
-      <canvas class="cosmic-edge" data-edge="top" data-seed="21" aria-hidden="true"></canvas>
-      <div class="cosmic-slab-body">
+    <!-- Сцена игры на «листе», который наплывает снизу рваной туманной кромкой -->
+    <section class="sheet" aria-label="Сцена игры">
+      <div class="sheet-scene" aria-hidden="true">
+        <canvas class="sheet-bg" data-seed="21"></canvas>
+      </div>
+      <div class="sheet-body">
         <section class="container section-tight">
           <div class="game-stage reveal" id="game-stage">
             <canvas id="game-canvas" aria-label="Анимированное звёздное поле"></canvas>
@@ -58,11 +60,11 @@
           </div>
         </section>
       </div>
-      <canvas class="cosmic-edge" data-edge="bottom" data-seed="26" aria-hidden="true"></canvas>
-    </div>
+    </section>
   </main>
 
   <footer class="site-footer">
+    <canvas class="footer-edge" data-seed="26" aria-hidden="true"></canvas>
     <div class="container footer-inner">
       <p class="footer-note">© 2026 nickname · сделано вручную, без конструкторов</p>
       <div class="socials">

@@ -46,7 +46,11 @@
   --cyan: #22d3ee;
   --pink: #f472b6;
   --grad: linear-gradient(120deg, #8b5cf6 0%, #6d7cff 45%, #22d3ee 100%);
-  --slab: #0a0820; /* фон космических секций-плит (его же читает js/cosmic-edge.js) */
+  --slab: #120d33; /* фон космических «листов» (его же читает js/cosmic-edge.js) */
+  /* Высота экрана и высота «захода» листа за верх. js/cosmic-edge.js уточняет обе в px. */
+  --vh: 100vh;
+  --edge-line: clamp(170px, 34vh, 330px);
+  --sheet-h: calc(var(--vh) + var(--edge-line));
   --radius: 20px;
   --font-body: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Unbounded', 'Manrope', system-ui, sans-serif;
@@ -549,70 +553,6 @@ button { font-family: inherit; }
   font-size: 15px;
 }
 
-/* ================= Направления ================= */
-.directions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
-}
-
-.direction {
-  position: relative;
-  padding: 26px;
-  border-radius: var(--radius);
-  border: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02));
-  overflow: hidden;
-  transition: transform 0.25s, border-color 0.25s;
-}
-.direction:hover {
-  transform: translateY(-4px);
-  border-color: rgba(255, 255, 255, 0.2);
-}
-.direction::before {
-  content: "";
-  position: absolute;
-  top: -70px;
-  right: -70px;
-  width: 170px;
-  height: 170px;
-  border-radius: 50%;
-  background: var(--accent, var(--violet));
-  opacity: 0.16;
-  filter: blur(46px);
-  pointer-events: none;
-}
-.direction--edits { --accent: #8b5cf6; }
-.direction--memes { --accent: #f472b6; }
-.direction--astro { --accent: #22d3ee; }
-
-.direction-icon {
-  width: 46px;
-  height: 46px;
-  margin-bottom: 18px;
-  border-radius: 14px;
-  display: grid;
-  place-items: center;
-  color: #d9d2ff;
-  background: rgba(139, 92, 246, 0.15);
-  border: 1px solid rgba(139, 92, 246, 0.25);
-}
-.direction--memes .direction-icon { color: #fbcfe8; background: rgba(244, 114, 182, 0.13); border-color: rgba(244, 114, 182, 0.25); }
-.direction--astro .direction-icon { color: #a5f3fc; background: rgba(34, 211, 238, 0.12); border-color: rgba(34, 211, 238, 0.25); }
-
-.direction h3 {
-  margin: 0 0 8px;
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: 18px;
-}
-.direction p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 14.5px;
-  line-height: 1.6;
-}
-
 /* ================= Лента / карточки ================= */
 .feed-grid {
   display: grid;
@@ -755,7 +695,17 @@ button { font-family: inherit; }
 }
 
 /* ================= Фильтры и заголовки страниц ================= */
-.page-head { padding-top: 60px; padding-bottom: 26px; }
+/* Первый экран внутренних страниц занимает почти всю высоту: лист с лентой
+   начинается у нижнего края, и при скролле его кромка проходит экран целиком. */
+.page-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: calc(var(--vh) - 270px);
+  padding-top: 40px;
+  padding-bottom: 44px;
+}
 
 .page-title {
   margin: 14px 0 12px;
@@ -985,69 +935,62 @@ button { font-family: inherit; }
   font-size: clamp(13.5px, 1.5vw, 16px);
 }
 
-/* ================= Космические секции-плиты ================= */
-/* Рваный край рисуется на canvas (js/cosmic-edge.js), а тут — фон самой плиты. */
-.cosmic-slab { position: relative; }
-
-.cosmic-edge {
-  display: block;
-  width: 100%;
-  height: clamp(110px, 15vw, 200px);
-  pointer-events: none;
-}
-
-.cosmic-slab-body {
+/* ================= Космические «листы» (перелистывание страниц) =================
+   .sheet-bg — sticky-canvas на весь экран: он рисует фон листа и рваную туманную
+   кромку, которая при скролле проходит по всей высоте экрана снизу вверх (и обратно).
+   Пока кромка не дошла, верх canvas прозрачный — видна предыдущая секция. */
+.sheet {
   position: relative;
-  background-color: var(--slab);
-  overflow: hidden;
+  z-index: 1;
+  min-height: var(--sheet-h);
 }
 
-.cosmic-slab-body::before,
-.cosmic-slab-body::after {
-  content: "";
+/* Сцена занимает весь лист и не участвует в потоке: sticky-canvas внутри неё
+   «прилипает» к верху экрана и уезжает вместе с низом листа, когда приходит подвал. */
+.sheet-scene {
   position: absolute;
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
 }
 
-.cosmic-slab-body::before {
-  background:
-    radial-gradient(700px 440px at 12% 34%, rgba(124, 92, 246, 0.24), transparent 66%),
-    radial-gradient(640px 420px at 88% 58%, rgba(34, 211, 238, 0.13), transparent 66%),
-    radial-gradient(620px 440px at 48% 102%, rgba(244, 114, 182, 0.11), transparent 66%);
+.sheet-bg {
+  position: sticky;
+  top: calc(var(--edge-line) * -1);
+  display: block;
+  width: 100%;
+  height: var(--sheet-h);
 }
 
-.cosmic-slab-body::after {
-  opacity: 0.55;
-  background-image:
-    radial-gradient(1.4px 1.4px at 30px 40px, rgba(255, 255, 255, 0.9), transparent 100%),
-    radial-gradient(1px 1px at 130px 90px, rgba(255, 255, 255, 0.6), transparent 100%),
-    radial-gradient(1.2px 1.2px at 220px 160px, rgba(200, 220, 255, 0.75), transparent 100%),
-    radial-gradient(1px 1px at 340px 70px, rgba(255, 255, 255, 0.5), transparent 100%),
-    radial-gradient(1.6px 1.6px at 80px 260px, rgba(255, 255, 255, 0.8), transparent 100%),
-    radial-gradient(1px 1px at 190px 320px, rgba(200, 220, 255, 0.55), transparent 100%),
-    radial-gradient(1px 1px at 370px 240px, rgba(255, 255, 255, 0.5), transparent 100%),
-    radial-gradient(1.2px 1.2px at 280px 350px, rgba(255, 255, 255, 0.65), transparent 100%);
-  background-size: 420px 420px;
-  background-repeat: repeat;
+.sheet-body {
+  position: relative;
+  z-index: 1;
+  padding-top: calc(var(--edge-line) + 98px);
 }
+.sheet-body > .section { padding-top: 0; padding-bottom: 64px; }
 
-.cosmic-slab-body > * { position: relative; z-index: 1; }
-
-.cosmic-slab .works-section { padding-top: 30px; padding-bottom: 78px; }
-.cosmic-slab .section-tight { padding-top: 24px; padding-bottom: 64px; }
+.sheet .works-section { padding-top: 0; padding-bottom: 78px; }
+.sheet .section-tight { padding-top: 0; padding-bottom: 70px; }
 
 /* ================= Подвал ================= */
 .site-footer {
+  position: relative;
+  z-index: 1;
   margin-top: 0;
-  padding: 34px 0 40px;
-  border-top: 1px solid var(--line);
+  padding: 0 0 40px;
   color: var(--muted);
   font-size: 14px;
 }
+
+/* Рваная кромка между листом и подвалом: сверху цвет листа, снизу — прозрачно. */
+.footer-edge {
+  display: block;
+  width: 100%;
+  height: clamp(136px, 22vh, 200px);
+  margin-bottom: 6px;
+  pointer-events: none;
+}
+
 .footer-inner {
   display: flex;
   flex-wrap: wrap;
@@ -1302,7 +1245,6 @@ button { font-family: inherit; }
 }
 
 @media (max-width: 860px) {
-  .directions { grid-template-columns: 1fr; }
   .feed-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   .admin-grid { grid-template-columns: 1fr; }
   .profile-grid { grid-template-columns: 1fr; gap: 18px; }
@@ -1358,6 +1300,10 @@ button { font-family: inherit; }
   .app-btn { flex: 1 1 150px; padding: 9px 16px 9px 10px; gap: 10px; border-radius: 16px; }
   .app-btn-icon { width: 38px; height: 38px; border-radius: 11px; }
   .section { padding-top: 42px; padding-bottom: 42px; }
+  .sheet-body { padding-top: calc(var(--edge-line) + 86px); }
+  .sheet-body > .section { padding-bottom: 48px; }
+  .sheet .works-section { padding-bottom: 60px; }
+  .sheet .section-tight { padding-bottom: 54px; }
   .section-head { flex-direction: column; align-items: flex-start; gap: 10px; }
   .card-title { font-size: 14.5px; }
   .card-info { padding: 12px; }
