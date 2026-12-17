@@ -1084,7 +1084,24 @@
       // содержимое .sheet-body, чтобы карточки не наезжали на разрыв и осколки.
       let edgeT = seamMaxY + 14;
       if (batch.darkMaxY + 10 > edgeT) edgeT = batch.darkMaxY + 10;
-      return { edgeT: edgeT };
+      // Верхняя точка рваной кромки в заданных x-диапазонах (например, под
+      // кнопками старого экрана): по ней JS выключает клики только тогда, когда
+      // портал реально дополз до элемента. Диапазоны — в пикселях холста.
+      let rangeTops = null;
+      if (o.ranges && o.ranges.length) {
+        rangeTops = new Array(o.ranges.length);
+        const last = SEAM_N - 1;
+        for (let r = 0; r < o.ranges.length; r++) {
+          const rg = o.ranges[r];
+          if (!rg) { rangeTops[r] = null; continue; }
+          const a = clamp(Math.floor((rg[0] / w) * last), 0, last);
+          const b = clamp(Math.ceil((rg[1] / w) * last), 0, last);
+          let top = 1e9;
+          for (let i = a; i <= b; i++) if (seamF[i] < top) top = seamF[i];
+          rangeTops[r] = top;
+        }
+      }
+      return { edgeT: edgeT, rangeTops: rangeTops };
     }
 
     // ---------- Разрыв в подвале (лист → тёмный космос, перевёрнут) ----------

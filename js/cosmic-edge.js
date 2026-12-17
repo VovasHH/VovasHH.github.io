@@ -59,6 +59,12 @@
   // p его видимость плавно растёт 0..1 (fadeIn), а кромка уже входит в кадр.
   const PORTAL_START = 0.015;
   const PORTAL_FADE_IN = 0.06;
+  // Кнопки старого экрана перестают нажиматься, только когда верхняя точка
+  // кромки портала в пределах кнопки поднялась выше её нижнего края на
+  // ITEM_TOUCH_PX; на реверсе клики возвращаются, когда кромка опустилась ниже
+  // на ITEM_CLEAR_PX (гистерезис, чтобы «дыхание» языков на границе не мигало).
+  const ITEM_TOUCH_PX = 2;
+  const ITEM_CLEAR_PX = 24;
   // FRINGE — переключатель мелкой детализации вдоль кромки. В WebGL-движке
   // (js/cloth-tear.js) это крошка-частицы в обе стороны (тёмные — в светлый
   // лист, светлые — в тёмный космос); при false остаются крупные обломки,
@@ -882,8 +888,13 @@
     q: 0, time: 0, ready: false, lastKey: null, done: false,
     drawTs: 0,
     edgeT: 1e5,
-    prev: turnEl.querySelector('.hero, .page-head'),
-    prevPe: ''
+    // Интерактивные элементы старого экрана (кнопки TikTok/Steam и т.п.):
+    // клики по ним выключаются только когда кромка портала доползла до них.
+    items: Array.from(turnEl.querySelectorAll('a[href], button, [role="button"], input, select, textarea, [tabindex]'))
+      .filter(function (el) { return !el.disabled && el.getAttribute('aria-hidden') !== 'true'; }),
+    itemBlocked: [],
+    itemPe: [],
+    tops: null
   } : null;
 
   const sheets = sheetEls.map((el) => {
@@ -1011,6 +1022,41 @@
     return { bg: s.bg, top: sr.top - cr.top, h: s.h };
   }
 
+  // X-диапазоны интерактивных элементов старого экрана в координатах холста
+  // (canvas.turn-canvas занимает весь экран: .turn sticky top 0). null — элемент
+  // вне кадра или нулевого размера.
+  function turnItemRanges(t) {
+    const n = t.items ? t.items.length : 0;
+    if (!n) return null;
+    const ranges = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const r = t.items[i].getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= t.w) { ranges[i] = null; continue; }
+      const x0 = r.left < 0 ? 0 : r.left;
+      const x1 = r.right > t.w ? t.w : r.right;
+      ranges[i] = x1 > x0 ? [x0, x1] : null;
+    }
+    return ranges;
+  }
+
+  // Верхняя точка линии разрыва (2D-фолбэк) в каждом x-диапазоне.
+  function seamRangeTops2D(geo, ranges) {
+    if (!ranges) return null;
+    const out = new Array(ranges.length);
+    const pts = geo.pts;
+    for (let r = 0; r < ranges.length; r++) {
+      const rg = ranges[r];
+      if (!rg) { out[r] = null; continue; }
+      let top = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        if (pt.x >= rg[0] && pt.x <= rg[1] && pt.y < top) top = pt.y;
+      }
+      out[r] = top === Infinity ? null : top;
+    }
+    return out;
+  }
+
   // Полный кадр перелистывания при прогрессе q, времени idle-анимации time и
   // реальном времени кадра dt (мс); WebGL-движок получает всё это одним вызовом.
   // q = 0 — старый экран; с q ≈ PORTAL_START гаснет контент и одновременно
@@ -1021,12 +1067,14 @@
     const bg = place ? place.bg : getBg(t.seed, t.w, t.h, t.dpr);
     const bgTop = place ? place.top : 0;
     const bgH = place ? place.h : t.h;
+    const ranges = turnItemRanges(t);
 
     if (turnEngine) {
       const w = t.w, h = t.h, dpr = t.dpr;
       if (q >= doneQ()) {
         turnEngine.clear();
         t.edgeT = -1e5;
+        t.tops = null;
         return;
       }
       const p = portalP(q);
@@ -1034,6 +1082,7 @@
         // Портал ещё не начался: холст прозрачный, виден только старый экран.
         turnEngine.clear();
         t.edgeT = h + 400;
+        t.tops = null;
         return;
       }
       const reduce = reduceMotion;
@@ -1045,9 +1094,10 @@
         bg: bg, bgTop: bgTop, bgH: bgH,
         q: q, p: p, E: E, amp: view.amp, fadeIn: portalFadeIn(p),
         T: reduce ? 0 : time, reduce: reduce,
-        dt: dt || 16.7
+        dt: dt || 16.7, ranges: ranges
       });
       t.edgeT = res.edgeT;
+      t.tops = res.rangeTops || null;
       return;
     }
     const ctx = t.canvas.getContext('2d');
@@ -1072,12 +1122,14 @@
     if (q >= doneQ()) {
       paintBg(ctx);
       t.edgeT = -1e5;
+      t.tops = null;
       return;
     }
     const p = portalP(q);
     if (p <= 0) {
       // Портал ещё не начался: холст прозрачный, виден только старый экран.
       t.edgeT = h + 400;
+      t.tops = null;
       return;
     }
 
@@ -1087,12 +1139,14 @@
     if (fade <= 0.001) {
       paintBg(ctx);
       t.edgeT = -1e5;
+      t.tops = null;
       return;
     }
     // В начале скролла портал проявляется плавно (как uFadeIn в WebGL-шейдере).
     const fadeIn = portalFadeIn(p);
     if (fadeIn <= 0.001) {
       t.edgeT = h + 400;
+      t.tops = null;
       return;
     }
 
@@ -1108,6 +1162,7 @@
     // Самая нижняя точка всего, что нарисовано внутри листа: по ней обрезается
     // содержимое .sheet-body, чтобы карточки не наезжали на разрыв и лоскуты.
     t.edgeT = geo.insideMaxY + 8;
+    t.tops = seamRangeTops2D(geo, ranges);
     const morphP = reduce ? 0.5 : p;
 
     paintTear(ctx, {
@@ -1432,12 +1487,31 @@
       // Содержимое старого экрана не гаснет: аватарка и текст стоят на месте,
       // а кромка портала проходит по ним снизу вверх и накрывает листом — тот
       // же эффект, что у нижнего разлома, накрывающего лист подвалом. Клики по
-      // уже закрытому старому экрану выключаем на время прохода.
-      if (turn.prev) {
-        const pe = edgeVisible ? 'none' : '';
-        if (turn.prevPe !== pe) {
-          turn.prevPe = pe;
-          turn.prev.style.pointerEvents = pe;
+      // кнопкам старого экрана выключаем не с началом появления портала, а
+      // только когда его рваная кромка уже залезла на кнопку (верхняя точка
+      // кромки в пределах кнопки поднялась выше её нижнего края); на реверсе
+      // возвращаем клики, когда кромка опустилась ниже с запасом — иначе
+      // «дыхание» языков на самой границе мигало бы кликабельностью.
+      if (turn.items && turn.items.length) {
+        const tops = turn.tops;
+        for (let i = 0; i < turn.items.length; i++) {
+          const item = turn.items[i];
+          let blocked = !!turn.itemBlocked[i];
+          const top = edgeVisible && tops ? tops[i] : null;
+          if (!edgeVisible || top == null) {
+            blocked = false;
+          } else {
+            const r = item.getBoundingClientRect();
+            if (r.height <= 0) blocked = false;
+            else if (blocked) blocked = !(top > r.bottom + ITEM_CLEAR_PX);
+            else blocked = top <= r.bottom - ITEM_TOUCH_PX;
+          }
+          turn.itemBlocked[i] = blocked;
+          const pe = blocked ? 'none' : '';
+          if (turn.itemPe[i] !== pe) {
+            turn.itemPe[i] = pe;
+            item.style.pointerEvents = pe;
+          }
         }
       }
 
