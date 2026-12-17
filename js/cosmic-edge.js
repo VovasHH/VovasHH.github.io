@@ -101,16 +101,9 @@
     view.lead = Math.round(view.amp * 1.25);
     // Сколько скролла занимает весь проход (включая вступление INTRO).
     view.track = Math.round(h * 1.5);
-    // Высота листа не меньше, чем нужно, чтобы к концу верхнего портала
-    // (scrollY = view.track) его низ уже стоял ровно по низу окна: тогда
-    // нижний разрыв не начинается раньше, чем закончится верхний.
-    const header = document.querySelector('.site-header');
-    const headerH = header ? header.offsetHeight : 0;
-    const sheetMin = Math.max(h, view.track - headerH);
     root.style.setProperty('--vh', h + 'px');
     root.style.setProperty('--turn-track', view.track + 'px');
     root.style.setProperty('--foot-track', view.track + 'px');
-    root.style.setProperty('--sheet-min', sheetMin + 'px');
   }
 
   // ---------- Движок разрыва пространства (WebGL) ----------
@@ -1261,10 +1254,10 @@
     }
   }
 
-  // Нижний проход: лист замирает у нижнего края окна (как .turn на верхнем),
+  // Нижний проход: с pinY (лист встал низом ровно по низу окна) лист замирает,
   // скролл едет по .foot-track дальше, а разлом поднимается по неподвижному
-  // листу. После pinY sticky уже не держит лист, поэтому возвращаем его
-  // transform-ом на место, пока scrollY не вернётся к pinY.
+  // листу. В обычном потоке лист уезжал бы вверх 1:1, поэтому компенсируем
+  // скролл transform-ом, пока scrollY не вернётся к pinY (реверс).
   function updateFootFreeze(delta) {
     const v = delta > 0.5 ? Math.round(delta) : 0;
     for (const s of sheets) {

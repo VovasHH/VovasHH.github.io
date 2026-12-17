@@ -52,7 +52,6 @@
   --vh: 100vh;
   --turn-track: 150vh;
   --foot-track: 150vh;
-  --sheet-min: 100vh;
   --radius: 20px;
   --font-body: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Unbounded', 'Manrope', system-ui, sans-serif;
@@ -974,15 +973,17 @@ button { font-family: inherit; }
   pointer-events: none;
 }
 
-/* Пока верхний портал идёт, лист прижат последним экраном к низу окна
-   (sticky bottom: 0): разрыв проявляет его содержимое, не уводя лист вверх.
-   Нижний отступ — пустой хвост листа, который срезает разлом перед подвалом. */
+/* Лист — обычная прокручиваемая секция сразу после .turn: пока идёт верхний
+   портал, он поднимается вместе со скроллом, а между порталами его содержимое
+   (заголовок, фильтры, карточки) свободно прокручивается 1:1. Замирает лист
+   только на нижний проход (JS держит его transform-ом, пока скроллится
+   .foot-track). Нижний отступ — пустой хвост листа, который срезает разлом
+   перед подвалом. */
 main { position: relative; z-index: 1; }
 .sheet {
-  position: sticky;
-  bottom: 0;
+  position: relative;
   z-index: 1;
-  min-height: var(--sheet-min, 100vh);
+  min-height: var(--vh);
   padding-bottom: clamp(90px, 13vh, 150px);
 }
 .sheet.is-foot-rising {
