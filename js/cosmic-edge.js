@@ -2,15 +2,24 @@
 //
 // `.turn` (герой или заголовок страницы) прилипает к экрану. Первые 10% скролла
 // только гаснет его содержимое — разрыв появляется уже после этого. Дальше снизу
-// вверх поднимается светлое «новое пространство» (лист), а старый тёмный космос
-// сверху остаётся рваным краем: граница — не контур и не гора, а обрывистый шов
-// из кусков разной высоты, лоскутов, висящих островков и крупинок. Никакой
-// обводки: край читается контрастом света и тьмы, как оторванная ткань.
+// вверх поднимается светлое «новое пространство» (лист), а старый тёмный экран
+// сверху остаётся рваным краем: это не контур, не неон и не гора, а прорезь в
+// пространстве — крупные тёмные языки свисают в светлый лист, между ними в тьму
+// бьют узкие световые трещины, по кромке рассыпана крошка, в лист врезаются
+// длинные тёмные осколки-занозы, а в темноту отлетают обломки старого космоса
+// со звёздами и светлые осколки нового. Свет идёт из прорехи: тонкая горячая
+// кромка, мягкая полоса внутрь листа и общее зарево на тёмную сторону (по
+// сглаженной линии, чтобы не подсвечивать каждый зубец).
 //
-// Пока разрыв виден, он живёт и без скролла: куски границы скачками приподнимаются
-// и опускаются, островки и лоскуты случайно появляются и исчезают, бахрома
-// покачивается — портал перестраивает свою структуру (idle-анимация).
-// Бахрому (тонкие волокна вдоль шва) можно отключить константой FRINGE ниже.
+// Пока разрыв виден, он живёт и без скролла: языки и трещины дышат и
+// перестраиваются, осколки и крошка рождаются у кромки, летят, вращаются и
+// исчезают — портал живёт своей жизнью (idle-анимация, ~30 fps в покое).
+//
+// Основной рисовальщик — WebGL-движок js/cloth-tear.js (window.ClothTear):
+// линия разрыва считается на CPU (волна + рвань + языки/трещины + мелкие
+// зазубрины) и уходит в шейдер текстурой, лист/свет/крошка и осколки рисуются
+// шейдерами. Если WebGL недоступен, create() вернёт null и ниже сработает
+// упрощённый 2D-художник (buildTear/paintTear).
 //
 // Содержимое листа (.sheet-body) уже движется в обычном потоке поверх
 // turn-canvas, но обрезается по нижней точке разрыва (clip-path). Поэтому
@@ -19,7 +28,8 @@
 // за верх, turn прячется, а лист показывает тот же фон и то же содержимое без
 // обрезки — стык бесшовный.
 //
-// prefers-reduced-motion: без инерции, idle-анимации и параллакса.
+// prefers-reduced-motion: без инерции, idle-анимации и параллакса; разрыв
+// рисуется детерминированной статикой (T = 0).
 (function () {
   'use strict';
 
@@ -36,9 +46,11 @@
   const MAX_DPR = 2;
   // Доля скролла, за которую старый контент полностью гаснет до появления разрыва.
   const INTRO = 0.1;
-  // Бахрома: тонкие рваные волокна, торчащие из кромки в обе стороны (тёмные —
-  // в светлый лист, светлые — в тёмный космос). Поставь false, чтобы отключить
-  // бахрому: останутся сама рваная граница, лоскуты, островки и крупинки.
+  // FRINGE — переключатель мелкой детализации вдоль кромки. В WebGL-движке
+  // (js/cloth-tear.js) это крошка/пыль и слэши-занозы в обе стороны (тёмные —
+  // в светлый лист, светлые — в тёмный космос); при false остаются крупные
+  // обломки, рваная граница, свет из прорехи, зерно и пыль в шейдере. В 2D-
+  // фолбэке это бахрома-волокна. Поставь false, чтобы отключить всё это разом.
   const FRINGE = true;
   const STAR_COLORS = [
     [255, 255, 255], [190, 220, 255], [190, 160, 255], [130, 230, 255], [255, 205, 235]
@@ -74,6 +86,24 @@
     root.style.setProperty('--vh', h + 'px');
     root.style.setProperty('--turn-track', view.track + 'px');
   }
+
+  // ---------- Движок разрыва пространства (WebGL) ----------
+  // js/cloth-tear.js (window.ClothTear) рисует прорезь в пространстве: рваная
+  // линия с языками-выкусами и световыми трещинами, свет из прорехи, крошка,
+  // слэши и отлетающие обломки в обе стороны. Волна тянет линию целиком,
+  // осколки живут циклами (см. шапку движка). Если WebGL недоступен, create()
+  // вернёт null и ниже сработает упрощённый 2D-художник.
+  function makeEngine(canvas) {
+    if (!canvas || !window.ClothTear || typeof window.ClothTear.create !== 'function') return null;
+    try {
+      return window.ClothTear.create(canvas, { slabRgb: SLAB_RGB, fringe: FRINGE });
+    } catch (e) {
+      if (window.console) console.warn('[cosmic-edge] cloth engine:', e);
+      return null;
+    }
+  }
+  const turnEngine = makeEngine(turnCanvas);
+  const footerEngine = makeEngine(footerCanvas);
 
   // Порог прогресса, начиная с которого разрыв полностью ушёл за верх экрана.
   function doneQ() { return 0.9995; }
@@ -753,6 +783,66 @@
     return c;
   }
 
+  // ---------- Фон подвала для WebGL-движка ----------
+  // Тот же рисунок, что у 2D-пути: цвет листа, туманности, звёзды и полоска
+  // 34px цвета --slab сверху (бесшовный стык с низом листа).
+  const footerBgCache = new Map();
+  function getFooterBg(seed, w, h, dpr) {
+    const key = seed + '|' + w + '|' + h + '|' + dpr;
+    let c = footerBgCache.get(key);
+    if (c) return c;
+    c = document.createElement('canvas');
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const center = h * 0.52;
+      const amp = Math.max(16, Math.min(h * 0.2, 42));
+      ctx.fillStyle = SLAB;
+      ctx.fillRect(0, 0, w, h);
+      glow(ctx, w * 0.18, center - amp * 1.1, Math.max(300, w * 0.34), amp * 2.4 + 30, [
+        [0, 'rgba(139, 92, 246, 0.36)'],
+        [0.55, 'rgba(139, 92, 246, 0.12)'],
+        [1, 'rgba(139, 92, 246, 0)']
+      ]);
+      glow(ctx, w * 0.82, center - amp * 0.9, Math.max(260, w * 0.3), amp * 2.2 + 26, [
+        [0, 'rgba(34, 211, 238, 0.2)'],
+        [0.6, 'rgba(34, 211, 238, 0.06)'],
+        [1, 'rgba(34, 211, 238, 0)']
+      ]);
+      glow(ctx, w * 0.52, center - amp * 0.7, Math.max(220, w * 0.24), amp * 2 + 20, [
+        [0, 'rgba(244, 114, 182, 0.16)'],
+        [0.6, 'rgba(244, 114, 182, 0.05)'],
+        [1, 'rgba(244, 114, 182, 0)']
+      ]);
+      const rng = mulberry32(seed * 104729 + 11);
+      const starCount = Math.max(24, Math.min(110, Math.round((w * center) / 3400)));
+      for (let i = 0; i < starCount; i++) {
+        const x = rng() * w;
+        const y = rng() * center;
+        const r = 0.4 + rng() * rng() * 1.5;
+        const col = STAR_COLORS[Math.floor(rng() * STAR_COLORS.length)];
+        const aBase = 0.22 + rng() * 0.55;
+        const fadeTop = clamp01((y - 24) / 60);
+        const a = aBase * fadeTop;
+        if (a <= 0.01) continue;
+        ctx.fillStyle = 'rgba(' + col.join(',') + ',' + a.toFixed(3) + ')';
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const fade = ctx.createLinearGradient(0, 0, 0, 34);
+      fade.addColorStop(0, slabA(1));
+      fade.addColorStop(1, slabA(0));
+      ctx.fillStyle = fade;
+      ctx.fillRect(0, 0, w, 34);
+    }
+    footerBgCache.set(key, c);
+    if (footerBgCache.size > 4) footerBgCache.delete(footerBgCache.keys().next().value);
+    return c;
+  }
+
   // ---------- Состояние перелистывания и листов ----------
   const turn = turnCanvas ? {
     el: turnEl,
@@ -760,6 +850,7 @@
     seed: Number(turnCanvas.dataset.seed) || 1,
     w: 0, h: 0, dpr: 1,
     q: 0, time: 0, ready: false, lastKey: null, done: false,
+    drawTs: 0,
     edgeT: 1e5,
     prev: turnEl.querySelector('.hero, .page-head'),
     prevOp: '1.000'
@@ -785,6 +876,8 @@
     turn.h = turn.canvas.clientHeight;
     turn.dpr = turn.canvas.width / turn.w;
     turn.lastKey = null;
+    turn.drawTs = 0;
+    if (turnEngine) turnEngine.reset();
   }
 
   function prepareSheets() {
@@ -801,10 +894,35 @@
     }
   }
 
-  // Полный кадр перелистывания при прогрессе q и времени idle-анимации time.
+  // Полный кадр перелистывания при прогрессе q, времени idle-анимации time и
+  // реальном времени кадра dt (мс); WebGL-движок получает всё это одним вызовом.
   // q = 0 — старый экран; q = INTRO — контент погас, разрыв ещё за экраном;
   // q = 1 — разрыв ушёл за верх, виден чистый фон листа.
-  function drawTurn(t, q, time) {
+  function drawTurn(t, q, time, dt) {
+    if (turnEngine) {
+      const w = t.w, h = t.h, dpr = t.dpr;
+      if (q >= doneQ()) {
+        turnEngine.clear();
+        t.edgeT = -1e5;
+        return;
+      }
+      const p = clamp01((q - INTRO) / (1 - INTRO));
+      if (p <= 0) {
+        // Разрыв ещё не начался: холст прозрачный, виден только старый экран.
+        turnEngine.clear();
+        t.edgeT = h + 400;
+        return;
+      }
+      const reduce = reduceMotion;
+      const E = (h + view.reach) - p * (h + 2 * view.reach);
+      const res = turnEngine.drawTurn({
+        w: w, h: h, dpr: dpr, seed: t.seed, bg: getBg(t.seed, w, h, dpr),
+        q: q, p: p, E: E, amp: view.amp, T: reduce ? 0 : time, reduce: reduce,
+        dt: dt || 16.7
+      });
+      t.edgeT = res.edgeT;
+      return;
+    }
     const ctx = t.canvas.getContext('2d');
     if (!ctx) return;
     const w = t.w, h = t.h, dpr = t.dpr, AMP = view.amp, SH = view.spike;
@@ -875,10 +993,14 @@
     const h = footerCanvas.clientHeight;
     if (!w || !h) return;
     fitCanvas(footerCanvas);
-    const ctx = footerCanvas.getContext('2d');
-    if (!ctx) return;
     const dpr = footerCanvas.width / w;
     const seed = Number(footerCanvas.dataset.seed) || 1;
+    if (footerEngine) {
+      footerEngine.drawFooter({ w: w, h: h, dpr: dpr, seed: seed, bg: getFooterBg(seed, w, h, dpr) });
+      return;
+    }
+    const ctx = footerCanvas.getContext('2d');
+    if (!ctx) return;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
@@ -1021,7 +1143,16 @@
       const key = done ? '1' : edgeVisible ? q.toFixed(4) + '|' + frame : 'off';
       if (turn.lastKey !== key) {
         turn.lastKey = key;
-        drawTurn(turn, q, turn.time);
+        // Реальное время между кадрами передаётся движку (dt, мс): в покое
+        // кадры идут 30 раз в секунду, при скролле — каждый кадр.
+        let ddt = 16.7;
+        if (edgeVisible && !reduceMotion) {
+          ddt = turn.drawTs ? Math.min(60, Math.max(1, now - turn.drawTs)) : 16.7;
+          turn.drawTs = now;
+        } else {
+          turn.drawTs = 0;
+        }
+        drawTurn(turn, q, turn.time, ddt);
       }
 
       // Сначала (за первые INTRO пути) гаснет содержимое старого экрана —
@@ -1067,6 +1198,7 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       bgCache.clear();
+      footerBgCache.clear();
       measure();
       prepareTurn();
       prepareSheets();
@@ -1075,19 +1207,14 @@
     }, 120);
   }
 
-  if (reduceQuery.addEventListener) {
-    reduceQuery.addEventListener('change', (e) => {
-      reduceMotion = e.matches;
-      if (turn) { turn.lastKey = null; turn.time = 0; }
-      requestTick();
-    });
-  } else if (reduceQuery.addListener) {
-    reduceQuery.addListener((e) => {
-      reduceMotion = e.matches;
-      if (turn) { turn.lastKey = null; turn.time = 0; }
-      requestTick();
-    });
+  function onReduceChange(e) {
+    reduceMotion = e.matches;
+    if (turnEngine) turnEngine.reset();
+    if (turn) { turn.lastKey = null; turn.time = 0; turn.drawTs = 0; }
+    requestTick();
   }
+  if (reduceQuery.addEventListener) reduceQuery.addEventListener('change', onReduceChange);
+  else if (reduceQuery.addListener) reduceQuery.addListener(onReduceChange);
 
   measure();
   prepareTurn();

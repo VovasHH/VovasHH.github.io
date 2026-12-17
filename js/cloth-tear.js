@@ -1,0 +1,1057 @@
+// Рваный разлом пространства (WebGL, без симуляции ткани).
+//
+// Старый тёмный экран — «старое пространство», светлый лист — «новое».
+// Граница между ними — не шов и не ткань, а живая прорезь в реальности:
+//   • линия разрыва собирается из большой бегущей волны (скролл + idle),
+//     статичной рвани, узких зубцов-разрезов и 2D-поля неровностей в шейдере,
+//     поэтому силуэт по-настоящему зубчатый на пиксельном уровне;
+//   • из прорези льётся мягкий свет: яркая полоса у самой кромки, тающая
+//     вглубь светлого листа, и слабое свечение на тёмную сторону;
+//   • у тёмной кромки пространство «крошится»: редкая светлая пыль, крупинки
+//     и осколки; в светлом листе — тёмная крошка, длинные тёмные осколки-
+//     занозы, врезающиеся в лист, и оторванные куски старого пространства
+//     (тёмные, со звёздами внутри), в тёмном — светлые осколки нового.
+// Всё это живёт циклами: осколок появляется у разрыва, отлетает, вращается
+// и исчезает; сами языки разрыва медленно дышат и перестраиваются.
+//
+// Модуль не знает про скролл: js/cosmic-edge.js передаёт прогресс (q, p, E),
+// время, размеры и canvas фона. Если WebGL недоступен, create() возвращает
+// null, и cosmic-edge.js рисует упрощённый 2D-вариант.
+(function () {
+  'use strict';
+
+  // ---------- Мелкие математические помощники ----------
+  function hash(n, seed) {
+    const x = Math.sin(n * 127.1 + seed * 311.7) * 43758.5453123;
+    return x - Math.floor(x);
+  }
+  function noise1(x, seed) {
+    const i = Math.floor(x);
+    const f = x - i;
+    const u = f * f * (3 - 2 * f);
+    return hash(i, seed) * (1 - u) + hash(i + 1, seed) * u;
+  }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function smoothstep(x, a, b) {
+    const t = clamp01((x - a) / (b - a));
+    return t * t * (3 - 2 * t);
+  }
+  function mulberry32(a) {
+    return function () {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function fadeVis(phase, inEnd, outStart) {
+    return smoothstep(phase, 0, inEnd) * (1 - smoothstep(phase, outStart, 0.985));
+  }
+
+  // ---------- Шейдеры ----------
+  const VERT_QUAD = [
+    'attribute vec2 aPos;',
+    'varying vec2 vPx;',
+    'uniform vec2 uRes;',
+    'void main() {',
+    '  gl_Position = vec4(aPos, 0.0, 1.0);',
+    '  vPx = vec2((aPos.x * 0.5 + 0.5) * uRes.x, (0.5 - aPos.y * 0.5) * uRes.y);',
+    '}'
+  ].join('\n');
+
+  // Полноэкранный проход разрыва: поле рваной границы (шов из CPU-текстуры +
+  // 2D-шум в шейдере), лист с фоном и светом из прорехи, тёмная сторона с
+  // мягким заревом, зерном и пылью. Всё в CSS-пикселях, Premultiplied alpha.
+  const FRAG_RIFT = [
+    '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+    'precision highp float;',
+    '#else',
+    'precision mediump float;',
+    '#endif',
+    'varying vec2 vPx;',
+    'uniform sampler2D uBg;',
+    'uniform sampler2D uSeam;',
+    'uniform vec2 uRes;',
+    'uniform float uSeamN;',
+    'uniform float uE;',
+    'uniform float uAmp;',
+    'uniform float uLeak;',
+    'uniform float uTime;',
+    'uniform float uBgShift;',
+    'uniform float uDir;',   // +1: лист ниже шва (turn); -1: лист выше шва (footer)
+    'uniform float uMode;',  // 0 — turn, 1 — footer
+    'uniform vec3 uSlab;',
+    'uniform float uSeed;',
+    'float hash21(vec2 p) {',
+    '  p = fract(p * vec2(123.34, 345.45));',
+    '  p += dot(p, p + 34.345);',
+    '  return fract(p.x * p.y);',
+    '}',
+    'float vnoise(vec2 p) {',
+    '  vec2 i = floor(p), f = fract(p);',
+    '  vec2 u = f * f * (3.0 - 2.0 * f);',
+    '  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);',
+    '}',
+    'float decY(vec2 rg) {',
+    '  return (floor(rg.r * 255.0 + 0.5) * 256.0 + floor(rg.g * 255.0 + 0.5)) / 65535.0 * uRes.y;',
+    '}',
+    // RG — точная рваная линия, B — энергия свечения (fold), A — сглаженная
+    // базовая волна (по ней считается широкое свечение, без «лучей» от зубцов).
+    'float seamAt(float x, out float fold, out float ysm) {',
+    '  float t = clamp(x / uRes.x, 0.0, 1.0) * (uSeamN - 1.0);',
+    '  float i0 = floor(t);',
+    '  float f = t - i0;',
+    '  float i1 = min(i0 + 1.0, uSeamN - 1.0);',
+    '  vec4 s0 = texture2D(uSeam, vec2((i0 + 0.5) / uSeamN, 0.5));',
+    '  vec4 s1 = texture2D(uSeam, vec2((i1 + 0.5) / uSeamN, 0.5));',
+    '  fold = mix(s0.b, s1.b, f);',
+    '  ysm = mix(s0.a, s1.a, f) * uRes.y;',
+    '  return mix(decY(s0.rg), decY(s1.rg), f);',
+    '}',
+    'vec3 addGlow(vec3 col, vec2 p, vec2 c, vec2 r, vec3 gc, float a) {',
+    '  vec2 q = (p - c) / r;',
+    '  float d = length(q);',
+    '  float g = clamp(1.0 - d, 0.0, 1.0);',
+    '  float al = a * pow(g, 1.55);',
+    '  return col * (1.0 - al) + gc * al;',
+    '}',
+    // Мелкие круглые пылинки в ячейках (премультиплицированный вклад).
+    'float speck(vec2 p, float cell, float seed, float dens) {',
+    '  vec2 g = p / cell;',
+    '  vec2 id = floor(g);',
+    '  vec2 f = fract(g) - 0.5;',
+    '  float h = hash21(id + seed);',
+    '  if (h > dens) return 0.0;',
+    '  vec2 off = (vec2(hash21(id + seed + 1.7), hash21(id + seed + 4.3)) - 0.5) * 0.72;',
+    '  float rr = 0.07 + 0.15 * hash21(id + seed + 8.9);',
+    '  return 1.0 - smoothstep(rr * 0.3, rr, length(f - off));',
+    '}',
+    // Угловатая крошка-щепка (повёрнутый вытянутый ромб) в ячейках.
+    'float crumb(vec2 p, float cell, float seed, float dens) {',
+    '  vec2 g = p / cell;',
+    '  vec2 id = floor(g);',
+    '  vec2 f = fract(g) - 0.5;',
+    '  float h = hash21(id + seed);',
+    '  if (h > dens) return 0.0;',
+    '  float ang = hash21(id + seed + 5.3) * 3.1416;',
+    '  float ca = cos(ang), sa = sin(ang);',
+    '  vec2 q = vec2(f.x * ca + f.y * sa, -f.x * sa + f.y * ca);',
+    '  vec2 off = (vec2(hash21(id + seed + 2.1), hash21(id + seed + 6.7)) - 0.5) * 0.64;',
+    '  q -= off;',
+    '  float len = 0.12 + 0.26 * hash21(id + seed + 3.9);',
+    '  float wd = 0.05 + 0.08 * hash21(id + seed + 9.1);',
+    '  float d = abs(q.x) / len + abs(q.y) / wd;',
+    '  return 1.0 - smoothstep(0.55, 1.0, d);',
+    '}',
+    'void main() {',
+    '  float fold;',
+    '  float ySm;',
+    '  float yS = seamAt(vPx.x, fold, ySm);',
+    '  float dd = (vPx.y - yS) * uDir;',
+    '  float ddS = (vPx.y - ySm) * uDir;',
+    '  float ad = abs(dd);',
+    '  float big = exp(-ad / (uAmp * 0.85 + 50.0));',
+    '  float tm = uTime;',
+    '  vec2 q1 = vec2(vPx.x * 0.047 + tm * 0.045, vPx.y * 0.050 - tm * 0.028) + vec2(uSeed * 0.173, uSeed * 0.091);',
+    '  vec2 q2 = vec2(vPx.x * 0.143 - tm * 0.075, vPx.y * 0.150 + tm * 0.040) + vec2(uSeed * 0.311, uSeed * 0.137);',
+    '  vec2 q3 = vec2(vPx.x * 0.41 + tm * 0.11, vPx.y * 0.41 - tm * 0.09) + vec2(uSeed * 0.57, uSeed * 0.23);',
+    '  float rag = (vnoise(q1) - 0.5) * 11.0 + (vnoise(q2) - 0.5) * 5.5 + (vnoise(q3) - 0.5) * 2.2;',
+    // Гребни-складки (1 - |2n-1|) дают острые углы и зазубрины вместо мягких холмов.
+    '  float cre = 1.0 - abs(vnoise(vec2(vPx.x * 0.074 - tm * 0.023, vPx.y * 0.034 + tm * 0.015) + vec2(uSeed * 0.41, uSeed * 0.73)) * 2.0 - 1.0);',
+    '  rag -= (cre - 0.55) * 5.5;',
+    '  float S = dd + rag * (0.72 + 0.34 * fold) * (0.70 + 0.42 * big);',
+    '  float leak = uLeak;',
+    // ----- Тёмная сторона: мягкое зарево из прорехи, зерно и пыль.
+    '  if (S < -0.55) {',
+    // Свечение на тёмной стороне привязано только к сглаженной базовой волне
+    // (ddS): это общий свет из прорехи, а не подсветка каждого зубца — иначе
+    // силуэт читается как светящиеся горы с лучами-занавесками.
+    '    float depth = max(-S, 0.0);',
+    '    float depthW = max(-ddS, 0.0);',
+    '    float halo = exp(-depthW / (uAmp * 0.62 + 34.0)) * 0.22 * leak;',
+    '    float hot = exp(-depthW / (uAmp * 0.10 + 7.0)) * 0.10 * leak;',
+    '    float hsum = halo + hot;',
+    '    vec3 hc = mix(vec3(0.46, 0.40, 0.95), vec3(0.80, 0.88, 1.0), clamp(0.35 + 0.35 * fold, 0.0, 1.0));',
+    '    vec3 dcol = hc * hsum;',
+    '    float dalpha = hsum;',
+    '    float tight = exp(-depth / (uAmp * 0.22 + 12.0));',
+    '    float dens = 0.016 + 0.115 * tight + 0.035 * exp(-depth / (uAmp * 0.8 + 46.0));',
+    '    vec2 gp = vPx / 1.6;',
+    '    vec2 gid = floor(gp);',
+    '    vec2 gf = fract(gp) - 0.5;',
+    '    if (hash21(gid + uSeed * 0.37 + 11.0) < dens) {',
+    '      vec2 goff = (vec2(hash21(gid + 3.1), hash21(gid + 7.7)) - 0.5) * 0.7;',
+    '      float gr = 0.08 + 0.2 * hash21(gid + 5.3);',
+    '      float gg = 1.0 - smoothstep(gr * 0.3, gr, length(gf - goff));',
+    '      float ga = gg * (0.22 + 0.58 * tight) * leak;',
+    '      dcol += mix(vec3(0.46, 0.42, 0.74), vec3(0.90, 0.88, 1.0), tight) * ga;',
+    '      dalpha += ga * 0.8;',
+    '    }',
+    '    float sp1 = speck(vPx, 3.4, uSeed * 0.71 + 20.0, 0.010 + 0.055 * tight);',
+    '    dalpha += sp1 * 0.55 * leak;',
+    '    dcol += vec3(0.86, 0.84, 1.0) * sp1 * 0.55 * leak;',
+    '    dalpha = clamp(dalpha, 0.0, 1.0);',
+    '    if (dalpha <= 0.002) discard;',
+    '    gl_FragColor = vec4(dcol, dalpha);',
+    '    return;',
+    '  }',
+    // ----- Светлая сторона: лист, свет из прорехи, крошка и искры.
+    '  vec2 suv = vPx / uRes;',
+    '  vec3 col;',
+    '  if (uMode < 0.5) {',
+    '    float by = (vPx.y - uBgShift) / uRes.y;',
+    '    col = texture2D(uBg, vec2(suv.x, clamp(by, 0.0, 1.0))).rgb;',
+    '    if (by < 0.0) col = mix(uSlab, col, clamp(1.0 + by * 3.0, 0.0, 1.0));',
+    '    col = addGlow(col, vPx, vec2(uRes.x * 0.14, uE + uAmp * 0.35), vec2(max(300.0, uRes.x * 0.34), uAmp * 1.7 + 70.0), vec3(0.545, 0.361, 0.965), 0.30 * leak);',
+    '    col = addGlow(col, vPx, vec2(uRes.x * 0.84, uE + uAmp * 0.60), vec2(max(260.0, uRes.x * 0.30), uAmp * 1.5 + 60.0), vec3(0.133, 0.827, 0.933), 0.17 * leak);',
+    '    col = addGlow(col, vPx, vec2(uRes.x * 0.52, uE + uAmp * 0.70), vec2(max(220.0, uRes.x * 0.24), uAmp * 1.4 + 48.0), vec3(0.957, 0.447, 0.714), 0.11 * leak);',
+    '  } else {',
+    '    col = texture2D(uBg, suv).rgb;',
+    '  }',
+    '  float d = max(S, 0.0);',
+    // Свет из прорехи неоднородный: где «энергия» выше (fold + мерцание вдоль
+    // линии), там кромка ярче и горячее, где ниже — свет мягче и холоднее.
+    '  float energy = smoothstep(0.16, 0.78, fold);',
+    '  float cx = clamp(vPx.x / uRes.x, 0.0, 1.0);',
+    '  float flick = 0.70 + 0.30 * vnoise(vec2(cx * 26.0 + uSeed * 3.1, 5.2));',
+    '  float hotK = (0.30 + 0.70 * energy) * flick;',
+    '  float rim = exp(-d / (2.8 + 2.2 * fold)) * 0.98 * hotK * leak;',
+    '  float band = exp(-d / (uAmp * 0.11 + 14.0)) * 0.38 * (0.50 + 0.50 * energy) * flick * leak;',
+    '  float dS = max(ddS, 0.0);',
+    '  float wide = exp(-dS / (uAmp * 1.45 + 70.0)) * 0.24 * (0.78 + 0.22 * energy) * leak;',
+    '  vec3 lc = mix(vec3(0.62, 0.52, 1.0), vec3(0.42, 0.80, 1.0), smoothstep(0.12, 0.88, cx));',
+    '  lc = mix(lc, vec3(0.96, 0.64, 0.98), 0.28 * vnoise(vec2(cx * 3.2, uSeed * 0.37)));',
+    '  float sh = exp(-(d - 13.0) * (d - 13.0) / 110.0) * 0.07;',
+    '  col *= 1.0 - sh;',
+    '  float lit = clamp(band * 0.82 + wide * 0.50, 0.0, 1.0);',
+    '  col = mix(col, lc, lit * 0.78);',
+    '  col += lc * (band * 0.20 + wide * 0.10);',
+    '  float core = clamp(rim + band * 0.26, 0.0, 1.0);',
+    '  vec3 coreCol = mix(lc, vec3(1.0, 0.985, 1.0), 0.62);',
+    '  col = mix(col, coreCol, core * 0.80);',
+    '  col += vec3(0.92, 0.86, 1.0) * rim * 0.08;',
+    '  float cr = crumb(vPx, 11.0, uSeed * 0.53 + 31.0, 0.035 + 0.17 * exp(-d / (uAmp * 0.42 + 24.0)));',
+    '  cr += 0.7 * crumb(vPx + 37.0, 17.0, uSeed * 0.81 + 47.0, 0.02 + 0.09 * exp(-d / (uAmp * 0.55 + 30.0)));',
+    '  cr = clamp(cr, 0.0, 1.0);',
+    '  col = mix(col, vec3(0.050, 0.034, 0.125), cr * 0.72);',
+    '  float sp2 = speck(vPx, 5.0, uSeed * 0.43 + 57.0, 0.012 + 0.06 * exp(-d / (uAmp * 0.8 + 40.0)));',
+    '  col += vec3(1.0, 0.98, 1.0) * sp2 * 0.8;',
+    '  float cov = smoothstep(-0.55, 0.55, S);',
+    '  gl_FragColor = vec4(col * cov, cov);',
+    '}'
+  ].join('\n');
+
+  // Осколки: треугольники с локальными координатами для кромки/градиента.
+  // aPos(2), aLocal(2), aCol(4: tint+alpha), aShade(1), aKind(1) — 10 float.
+  const VERT_SHARD = [
+    'attribute vec2 aPos;',
+    'attribute vec2 aLocal;',
+    'attribute vec4 aCol;',
+    'attribute float aShade;',
+    'attribute float aKind;',
+    'uniform vec2 uRes;',
+    'varying vec2 vPx;',
+    'varying vec2 vLocal;',
+    'varying vec4 vCol;',
+    'varying float vShade;',
+    'varying float vKind;',
+    'void main() {',
+    '  gl_Position = vec4(aPos.x / uRes.x * 2.0 - 1.0, 1.0 - aPos.y / uRes.y * 2.0, 0.0, 1.0);',
+    '  vPx = aPos;',
+    '  vLocal = aLocal;',
+    '  vCol = aCol;',
+    '  vShade = aShade;',
+    '  vKind = aKind;',
+    '}'
+  ].join('\n');
+
+  const FRAG_SHARD = [
+    '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+    'precision highp float;',
+    '#else',
+    'precision mediump float;',
+    '#endif',
+    'varying vec2 vPx;',
+    'varying vec2 vLocal;',
+    'varying vec4 vCol;',
+    'varying float vShade;',
+    'varying float vKind;',
+    'uniform sampler2D uStars;',
+    'uniform float uMode;', // 0 — тёмные осколки старого пространства, 1 — светлые
+    'uniform float uSeed;',
+    'float hash21(vec2 p) {',
+    '  p = fract(p * vec2(123.34, 345.45));',
+    '  p += dot(p, p + 34.345);',
+    '  return fract(p.x * p.y);',
+    '}',
+    'float vnoise(vec2 p) {',
+    '  vec2 i = floor(p), f = fract(p);',
+    '  vec2 u = f * f * (3.0 - 2.0 * f);',
+    '  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);',
+    '}',
+    // Мелкие звёзды-точки внутри тёмных обломков (в ячейках, с вероятностью).
+    'float dotstar(vec2 p, float cell, float seed, float dens) {',
+    '  vec2 g = p / cell;',
+    '  vec2 id = floor(g);',
+    '  vec2 f = fract(g) - 0.5;',
+    '  float h = hash21(id + seed);',
+    '  if (h > dens) return 0.0;',
+    '  vec2 off = (vec2(hash21(id + seed + 1.3), hash21(id + seed + 5.1)) - 0.5) * 0.72;',
+    '  float rr = 0.05 + 0.09 * hash21(id + seed + 8.7);',
+    '  return 1.0 - smoothstep(rr * 0.25, rr, length(f - off));',
+    '}',
+    'void main() {',
+    '  float a = vCol.a;',
+    '  if (a <= 0.004) discard;',
+    '  vec3 col;',
+    '  float rim;',
+    '  if (uMode < 0.5) {',
+    // Тёмный осколок: кусок старого космоса со звёздами и подсвеченной кромкой.
+    '    vec2 sp = vPx / 420.0 + vec2(uSeed * 0.13, uSeed * 0.071);',
+    '    vec4 st = texture2D(uStars, sp);',
+    '    vec3 base = vec3(0.020, 0.019, 0.044);',
+    '    float neb = vnoise(vPx * 0.011 + uSeed * 0.7);',
+    '    base += vec3(0.14, 0.08, 0.30) * neb * neb * 0.55;',
+    '    base += vec3(0.05, 0.08, 0.17) * vCol.rgb;',
+    '    base += st.rgb * st.a * 1.25;',
+    '    base += vec3(0.90, 0.93, 1.0) * dotstar(vPx, 8.5, uSeed * 0.31 + 71.0, 0.26) * 1.9;',
+    '    base *= 0.90 + 0.20 * hash21(floor(vPx * 0.85) + 3.0);',
+    '    if (vKind > 0.5) {',
+    '      float edge = 1.0 - abs(vLocal.x);',
+    '      rim = smoothstep(0.62, 0.98, vLocal.y) * 0.85 + smoothstep(0.78, 1.0, edge) * 0.20;',
+    '      rim *= 0.35 + 0.65 * vShade;',
+    '    } else {',
+    '      float rad = length(vLocal);',
+    '      rim = smoothstep(0.50, 0.98, rad) * (0.22 + 0.78 * vShade);',
+    '    }',
+    '    vec3 lc = vec3(0.67, 0.61, 0.97) * 0.62;',
+    '    col = mix(base, lc, clamp(rim * 0.72, 0.0, 1.0));',
+    '    col += vec3(0.75, 0.80, 1.0) * smoothstep(0.84, 1.0, rim) * 0.12;',
+    '    col *= vCol.rgb;',
+    '  } else {',
+    // Светлый осколок нового пространства, вылетевший в темноту.
+    '    vec3 cA = vec3(0.965, 0.945, 1.0);',
+    '    vec3 cB = vec3(0.62, 0.54, 0.98);',
+    '    float k = smoothstep(0.22, 0.86, vShade);',
+    '    col = mix(cB, cA, k) * vCol.rgb;',
+    '    if (vKind > 0.5) {',
+    '      rim = smoothstep(0.55, 1.0, vLocal.y) * 0.30 + smoothstep(0.72, 1.0, 1.0 - abs(vLocal.x)) * 0.16;',
+    '    } else {',
+    '      rim = smoothstep(0.45, 0.98, length(vLocal)) * 0.30;',
+    '    }',
+    '    col = mix(col, vec3(1.0, 0.99, 1.0), clamp(rim, 0.0, 1.0) * 0.6);',
+    '  }',
+    '  gl_FragColor = vec4(col * a, a);',
+    '}'
+  ].join('\n');
+
+  // Светлая «звёздная» плитка 420×420 — тот же рисунок, что у body::after.
+  function makeStarTile() {
+    const c = document.createElement('canvas');
+    c.width = c.height = 420;
+    const ctx = c.getContext('2d');
+    if (!ctx) return c;
+    const stars = [
+      [30, 40, 1.4, 0.9], [130, 90, 1.0, 0.6], [220, 160, 1.2, 0.75], [340, 70, 1.0, 0.5],
+      [80, 260, 1.6, 0.8], [190, 320, 1.0, 0.55], [370, 240, 1.0, 0.5], [280, 350, 1.2, 0.65]
+    ];
+    for (const st of stars) {
+      const x = st[0], y = st[1], r = st[2] * 1.35, a = st[3];
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, 'rgba(255,255,255,' + a + ')');
+      g.addColorStop(0.45, 'rgba(225,232,255,' + (a * 0.7).toFixed(3) + ')');
+      g.addColorStop(1, 'rgba(225,232,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return c;
+  }
+
+  // ---------- WebGL-обвязка ----------
+  function compileShader(gl, type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const log = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      throw new Error('shader: ' + log);
+    }
+    return sh;
+  }
+  function makeProgram(gl, vsSrc, fsSrc, attrNames, uniNames) {
+    const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc);
+    const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    for (let i = 0; i < attrNames.length; i++) gl.bindAttribLocation(prog, i, attrNames[i]);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(prog);
+      gl.deleteProgram(prog);
+      throw new Error('link: ' + log);
+    }
+    const uni = {};
+    for (const n of uniNames) uni[n] = gl.getUniformLocation(prog, n);
+    return { prog: prog, uni: uni };
+  }
+
+  const SEAM_N = 1024;
+  const SHARD_STRIDE = 10;
+  const SHARD_MAXV = 9000;
+
+  function create(canvas, opts) {
+    opts = opts || {};
+    // Сначала проверяем поддержку на отдельном canvas, чтобы не занять контекст
+    // настоящего canvas, если WebGL недоступен (нужен запасной 2D-режим).
+    const probe = document.createElement('canvas');
+    const pgl = probe.getContext('webgl') || probe.getContext('experimental-webgl');
+    if (!pgl) return null;
+    const glOpts = { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' };
+    const gl = canvas.getContext('webgl', glOpts) || canvas.getContext('experimental-webgl', glOpts);
+    if (!gl) return null;
+
+    const SLAB = opts.slabRgb || [18, 13, 51];
+    const slabV = [SLAB[0] / 255, SLAB[1] / 255, SLAB[2] / 255];
+    // FRINGE: мелкая крошка, пыль и слэши-занозы. При false остаются крупные
+    // обломки, рваная граница, свет из прорехи и зерно на тёмной стороне.
+    const FRINGE = opts.fringe !== false;
+
+    let sheetP, shardP;
+    try {
+      sheetP = makeProgram(gl, VERT_QUAD, FRAG_RIFT, ['aPos'],
+        ['uBg', 'uSeam', 'uRes', 'uSeamN', 'uE', 'uAmp', 'uLeak', 'uTime', 'uBgShift', 'uDir', 'uMode', 'uSlab', 'uSeed']);
+      shardP = makeProgram(gl, VERT_SHARD, FRAG_SHARD, ['aPos', 'aLocal', 'aCol', 'aShade', 'aKind'],
+        ['uRes', 'uMode', 'uSeed', 'uStars']);
+    } catch (e) {
+      if (window.console) console.warn('[cloth-tear]', e.message || e);
+      return null;
+    }
+
+    // --- Буферы и атрибуты ---
+    const quadVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+    const enabled = [false, false, false, false, false];
+    function setAttribs(mask) {
+      for (let i = 0; i < 5; i++) {
+        const want = (mask & (1 << i)) !== 0;
+        if (want !== enabled[i]) {
+          if (want) gl.enableVertexAttribArray(i); else gl.disableVertexAttribArray(i);
+          enabled[i] = want;
+        }
+      }
+    }
+    const shardBuf = new Float32Array(SHARD_MAXV * SHARD_STRIDE);
+    const shardVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, shardVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, shardBuf.byteLength, gl.DYNAMIC_DRAW);
+
+    // --- Текстуры ---
+    const starTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, starTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, makeStarTile());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    // Текстура шва: R+G — 16-битная высота рваной линии, B — энергия свечения,
+    // A — сглаженная базовая волна для широкого света.
+    const seamU8 = new Uint8Array(SEAM_N * 4);
+    const seamTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, seamTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SEAM_N, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+    // Два слота фоновой текстуры: лист перехода (turn) и подвал (foot),
+    // чтобы не перезагружать 2D-canvas при чередовании кадров.
+    const bgSlots = {};
+    function ensureBgTex(slot, bg) {
+      let st = bgSlots[slot];
+      if (!st) {
+        st = bgSlots[slot] = { tex: gl.createTexture(), last: null };
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, st.tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      }
+      if (bg && bg !== st.last) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, st.tex);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bg);
+        st.last = bg;
+      }
+      return st.tex;
+    }
+    function uploadSeam() {
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, seamTex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SEAM_N, 1, gl.RGBA, gl.UNSIGNED_BYTE, seamU8);
+    }
+
+    // =====================================================================
+    //  Сцены, рваная линия и осколки
+    // =====================================================================
+    const seamF = new Float32Array(SEAM_N);
+    let seamMinY = 0, seamMaxY = 0, seamW = 1;
+
+    function newScene(mode) {
+      return {
+        mode: mode, dir: mode === 0 ? 1 : -1, w: 0, h: 0, dpr: 0, seed: 0,
+        E: 0, amp: 0, leak: 1, ready: false, parts: [], notches: [], micro: []
+      };
+    }
+    const S = newScene(0);   // переход (лист снизу)
+    const FC = newScene(1);  // подвал (лист сверху, разрыв перевёрнут)
+
+    // Список частиц сцены (без состояния: цикл каждой частицы — чистая функция
+    // от времени, номера цикла и текущей линии разрыва).
+    function makeParts(sc) {
+      const w = sc.w, seed = sc.seed, footer = sc.mode === 1;
+      const parts = [];
+      function add(type, side, count, perLo, perHi, offLo, offHi, saltBase) {
+        if (count <= 0) return;
+        const rng = mulberry32((seed * 104729 + side * 911 + type * 313 + saltBase + (footer ? 733 : 0)) | 0);
+        for (let i = 0; i < count; i++) {
+          const r1 = rng(), r2 = rng();
+          parts.push({
+            type: type, side: side, idx: i,
+            salt: saltBase + i * 17 + side * 101 + type * 503,
+            period: perLo + r1 * (perHi - perLo),
+            off: offLo + r2 * (offHi - offLo)
+          });
+        }
+      }
+      // type: 0 — крошка, 1 — крупный обломок, 2 — слэш-заноза;
+      // side: 0 — тёмный (летит в лист), 1 — светлый (летит в темноту).
+      if (FRINGE) {
+        add(0, 0, clamp(Math.round(w / 11), 36, 120), 1.25, 3.0, 0.16, 0.52, 11);
+        add(0, 1, clamp(Math.round(w / 24), 18, 60), 1.5, 3.4, 0.16, 0.52, 23);
+      }
+      add(1, 0, footer ? Math.max(2, Math.round(w / 360)) : Math.max(3, Math.round(w / 270)), 2.8, 5.0, 0.16, 0.58, 37);
+      add(1, 1, footer ? Math.max(2, Math.round(w / 470)) : Math.max(2, Math.round(w / 420)), 3.0, 5.4, 0.16, 0.58, 41);
+      if (FRINGE) {
+        add(2, 0, footer ? Math.max(2, Math.round(w / 420)) : Math.max(3, Math.round(w / 310)), 1.6, 2.9, 0.28, 0.42, 53);
+        add(2, 1, footer ? 2 : Math.max(2, Math.round(w / 620)), 1.8, 3.1, 0.28, 0.42, 59);
+      }
+      return parts;
+    }
+
+    function setupScene(sc, w, h, dpr, seed) {
+      sc.w = w; sc.h = h; sc.dpr = dpr; sc.seed = seed;
+      sc.E = sc.mode === 0 ? 0 : h * 0.52;
+      sc.amp = sc.mode === 0 ? 0 : Math.max(16, Math.min(h * 0.2, 42));
+      sc.leak = sc.mode === 0 ? 1 : 0.7;
+
+      // Форма разрыва — не «горный хребет», а рваный край: крупные тёмные
+      // языки свисают в светлый лист (a > 0), между ними в тьму бьют узкие
+      // световые прорези-трещины (a < 0). Языки широкие, с крутыми боками и
+      // неровным дном; прорези тонкие и глубокие.
+      const rng = mulberry32((seed * 9173 + 17 + sc.mode * 101) | 0);
+      const K = Math.max(8, Math.min(12, Math.round(w / 120)));
+      const cellW = w / K;
+      const notches = [];
+      for (let i = 0; i < K; i++) {
+        const r0 = rng(), r1 = rng(), r2 = rng(), r3 = rng(), r4 = rng(), r5 = rng(), r6 = rng();
+        let wK, aK, powK, sign;
+        if (r0 < 0.52) {
+          // Тёмный язык, свисающий в лист.
+          wK = 0.16 + r1 * 0.16;
+          aK = 0.45 + r2 * 0.80;
+          powK = 0.90 + r1 * 0.50;
+          sign = 1;
+        } else if (r0 < 0.74) {
+          // Узкая световая трещина, пробивающая тьму.
+          wK = 0.030 + r1 * 0.045;
+          aK = 0.58 + r2 * 0.72;
+          powK = 1.15 + r1 * 0.55;
+          sign = -1;
+        } else {
+          // Средний рваный выступ.
+          wK = 0.08 + r1 * 0.085;
+          aK = 0.32 + r2 * 0.48;
+          powK = 0.95 + r1 * 0.55;
+          sign = r5 < 0.72 ? 1 : -1;
+        }
+        const half = cellW * wK;
+        const wL = half * (0.50 + r3 * 1.0);
+        const wR = half * (0.50 + r4 * 1.0);
+        notches.push({
+          cx: ((i + 0.10 + r6 * 0.80) / K) * w,
+          wL: wL, wR: wR,
+          a: sign * aK, pow: powK,
+          sp: 0.35 + r2 * 0.95,
+          ph: r3 * 6.2832 + i * 1.31,
+          dyn: 1
+        });
+      }
+      sc.notches = notches;
+
+      // Мелкие зазубрины вдоль всей линии — короткие острые зубчики между
+      // крупными языками, чтобы контур не выглядел гладкой волной.
+      const M = clamp(Math.round(w / 70), 9, 20);
+      const cellM = w / M;
+      const micro = [];
+      for (let i = 0; i < M; i++) {
+        const r0 = rng(), r1 = rng(), r2 = rng(), r3 = rng(), r4 = rng();
+        const half = cellM * (0.12 + r0 * 0.20);
+        micro.push({
+          cx: ((i + 0.08 + r3 * 0.84) / M) * w,
+          wL: half * (0.55 + r1 * 0.9),
+          wR: half * (0.55 + r2 * 0.9),
+          a: (r4 < 0.58 ? 1 : -1) * (0.05 + r1 * 0.14),
+          pow: 1.30 + r2 * 0.60,
+          sp: 0.75 + r3 * 1.6,
+          ph: r4 * 6.2832 + i * 2.17,
+          dyn: 1
+        });
+      }
+      sc.micro = micro;
+      sc.parts = makeParts(sc);
+      sc.ready = true;
+    }
+
+    // Собирает линию разрыва: бегущая волна + статичная рвань + зубцы-разрезы
+    // + мелкий джиттер. Результат идёт в seamF (для геометрии) и в seamU8
+    // (RGBA8-текстура для шейдера: RG — высота, B — энергия свечения).
+    function computeSeam(sc, E, amp, q, p, T) {
+      const w = sc.w, h = sc.h, seed = sc.seed;
+      const k1 = 6.2831853 / (w * 0.62 + 200);
+      const k2 = 6.2831853 / (w * 0.31 + 140);
+      const k3 = 6.2831853 / (w * 0.15 + 90);
+      const ph1 = seed * 1.7 + q * 3.1 + T * 0.55;
+      const ph2 = seed * 2.9 - q * 5.0 - T * 0.8;
+      const ph3 = seed * 0.6 + q * 7.3 + T * 1.15;
+      const env = 0.55 + 0.45 * smoothstep(p, 0.02, 0.28);
+      const notches = sc.notches, micro = sc.micro;
+      const nK = notches.length, nM = micro.length;
+      for (let j = 0; j < nK; j++) {
+        const n = notches[j];
+        n.dyn = 0.52 + 0.48 * Math.sin(T * n.sp + n.ph);
+      }
+      for (let j = 0; j < nM; j++) {
+        const m = micro[j];
+        m.dyn = 0.55 + 0.45 * Math.sin(T * m.sp + m.ph);
+      }
+      const s0 = seed * 1.37 + 2.1, s1 = seed * 2.91 + 5.3, s2 = seed * 4.13 + 9.7;
+      let minY = 1e9, maxY = -1e9;
+      for (let i = 0; i < SEAM_N; i++) {
+        const x = (i / (SEAM_N - 1)) * w;
+        const wave = 0.60 * Math.sin(x * k1 + ph1) + 0.30 * Math.sin(x * k2 + ph2) + 0.18 * Math.sin(x * k3 + ph3);
+        // Рвань вдоль линии: сравнительно высокочастотная и невысокая, чтобы
+        // силуэт не превращался в плавные «горные хребты» — крупную форму
+        // задают языки и трещины, а не низкочастотный рельеф.
+        const ragC = ((noise1(x * 0.017 + s0, seed) - 0.5) * 0.34 +
+                      (noise1(x * 0.047 + s1, seed + 3) - 0.5) * 0.30 +
+                      (noise1(x * 0.125 + s2, seed + 7) - 0.5) * 0.20 +
+                      (noise1(x * 0.34 + s0 * 1.7, seed + 13) - 0.5) * 0.10) * amp * 0.85;
+        let tooth = 0;
+        for (let j = 0; j < nK; j++) {
+          const n = notches[j];
+          if (x > n.cx - n.wL && x < n.cx + n.wR) {
+            const t = x < n.cx ? (x - (n.cx - n.wL)) / n.wL : ((n.cx + n.wR) - x) / n.wR;
+            tooth += n.a * n.dyn * Math.pow(t, n.pow);
+          }
+        }
+        for (let j = 0; j < nM; j++) {
+          const m = micro[j];
+          if (x > m.cx - m.wL && x < m.cx + m.wR) {
+            const t = x < m.cx ? (x - (m.cx - m.wL)) / m.wL : ((m.cx + m.wR) - x) / m.wR;
+            tooth += m.a * m.dyn * Math.pow(t, m.pow);
+          }
+        }
+        const jit = (hash(i * 1.713 + 0.37, seed + 31) - 0.5) * 1.6;
+        const y = E + env * (amp * 0.42 * wave + ragC + tooth * amp) + jit;
+        seamF[i] = y;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        const y16 = Math.round(clamp(y / h, 0, 1) * 65535);
+        seamU8[i * 4] = (y16 >> 8) & 255;
+        seamU8[i * 4 + 1] = y16 & 255;
+        const fold = clamp01(0.5 + 0.30 * Math.sin(x * k2 - ph2 + 0.7) + 0.25 * Math.sin(x * k1 + ph3 * 0.5) + 0.32 * tooth * env);
+        seamU8[i * 4 + 2] = Math.round(fold * 255);
+        const ysm = E + env * amp * 0.42 * wave;
+        seamU8[i * 4 + 3] = Math.round(clamp(ysm / h, 0, 1) * 255);
+      }
+      seamW = w;
+      seamMinY = minY;
+      seamMaxY = maxY;
+    }
+
+    function seamYAt(x) {
+      const t = clamp01(x / seamW) * (SEAM_N - 1);
+      const i0 = Math.floor(t);
+      const f = t - i0;
+      const i1 = i0 + 1 < SEAM_N ? i0 + 1 : SEAM_N - 1;
+      return seamF[i0] + (seamF[i1] - seamF[i0]) * f;
+    }
+
+    function putV(buf, o, x, y, lx, ly, r, g, b, a, shade, kind) {
+      buf[o] = x; buf[o + 1] = y;
+      buf[o + 2] = lx; buf[o + 3] = ly;
+      buf[o + 4] = r; buf[o + 5] = g; buf[o + 6] = b; buf[o + 7] = a;
+      buf[o + 8] = shade; buf[o + 9] = kind;
+      return o + SHARD_STRIDE;
+    }
+
+    // Временные массивы для вершин одного многогранного осколка.
+    const SX = new Float32Array(16), SY = new Float32Array(16);
+    const SLX = new Float32Array(16), SLY = new Float32Array(16), SSH = new Float32Array(16);
+    let dmax = -1e9;
+
+    // Угловатый осколок-многоугольник (веер из нулевой вершины). Локальные
+    // координаты лежат в единичном круге (для радиальной подсветки кромки),
+    // aShade зависит от того, насколько вершина обращена к разрыву.
+    function emitGon(o, cx, cy, R, rot, nv, elong, r, g, b, alpha, sgn, rng, dark) {
+      const buf = shardBuf;
+      const cr = Math.cos(rot), sr = Math.sin(rot);
+      const isq = 1 / Math.sqrt(elong);
+      let maxR = 1e-6;
+      for (let i = 0; i < nv; i++) {
+        const ang = (i / nv) * 6.2831853 + (rng() - 0.5) * (6.2831853 / nv) * 0.86;
+        const rad = 0.42 + rng() * 0.58;
+        const lx = Math.cos(ang) * rad * elong;
+        const ly = Math.sin(ang) * rad * isq;
+        const rr = Math.sqrt(lx * lx + ly * ly);
+        if (rr > maxR) maxR = rr;
+        SX[i] = lx; SY[i] = ly;
+      }
+      const k = 0.97 / maxR;
+      for (let i = 0; i < nv; i++) {
+        const lx = SX[i] * k, ly = SY[i] * k;
+        const ox = (lx * cr - ly * sr) * R;
+        const oy = (lx * sr + ly * cr) * R;
+        SX[i] = cx + ox; SY[i] = cy + oy;
+        SLX[i] = lx; SLY[i] = ly;
+        SSH[i] = clamp01(0.5 - 0.64 * sgn * (oy / R));
+      }
+      const mark = dark && alpha > 0.1;
+      for (let j = 1; j < nv - 1; j++) {
+        const a = 0, b2 = j, c = j + 1;
+        if (mark) {
+          if (SY[a] > dmax) dmax = SY[a];
+          if (SY[b2] > dmax) dmax = SY[b2];
+          if (SY[c] > dmax) dmax = SY[c];
+        }
+        o = putV(buf, o, SX[a], SY[a], SLX[a], SLY[a], r, g, b, alpha, SSH[a], 0);
+        o = putV(buf, o, SX[b2], SY[b2], SLX[b2], SLY[b2], r, g, b, alpha, SSH[b2], 0);
+        o = putV(buf, o, SX[c], SY[c], SLX[c], SLY[c], r, g, b, alpha, SSH[c], 0);
+      }
+      return o;
+    }
+
+    // Собирает все осколки кадра в один буфер: сначала тёмные (mode 0), затем
+    // светлые (mode 1). Позиции — чистая функция от T, номера цикла (новый
+    // случайный разлёт каждый цикл) и текущей линии разрыва seamYAt().
+    // Возвращает границы пачек и самую нижнюю точку тёмных осколков.
+    function buildBatch(sc, T) {
+      const buf = shardBuf;
+      const w = sc.w, h = sc.h, seed = sc.seed, dir = sc.dir;
+      const scK = clamp(w / 1280, 0.66, 1.10) * (sc.mode === 1 ? 0.88 : 1);
+      const maxO = (SHARD_MAXV - 64) * SHARD_STRIDE;
+      let o = 0, darkVerts = 0;
+      dmax = -1e9;
+      const parts = sc.parts;
+
+      for (let side = 0; side < 2; side++) {
+        if (side === 1) darkVerts = o / SHARD_STRIDE;
+        for (let pi = 0; pi < parts.length; pi++) {
+          if (o > maxO) break;
+          const p = parts[pi];
+          if (p.side !== side) continue;
+          const cyc = T / p.period + p.off;
+          const cycle = Math.floor(cyc);
+          const ph = cyc - cycle;
+          const rng = mulberry32((Math.imul(seed, 97) + Math.imul(cycle, 7919) + Math.imul(sc.seed, 53) + Math.imul(p.salt, 131)) | 0);
+          const dark = side === 0;
+          const sgn = dark ? dir : -dir;
+
+          if (p.type === 0) {
+            // ----- Мелкая крошка: россыпь у самой кромки, летит и крутится.
+            const vis = fadeVis(ph, 0.12, 0.64);
+            if (vis < 0.03) continue;
+            const tau = ph * p.period;
+            const x0 = (rng() * 1.12 - 0.06) * w;
+            const sy = seamYAt(clamp(x0, 0, w));
+            const start = (0.8 + rng() * 8.5) * scK;
+            const v0 = (dark ? 16 + rng() * 54 : 8 + rng() * 32) * scK;
+            const g = (dark ? 24 + rng() * 78 : 12 + rng() * 44) * scK;
+            const dist = start + v0 * tau + 0.5 * g * tau * tau;
+            const vx = (rng() - 0.5) * (dark ? 34 : 20) * scK;
+            const wob = (2 + rng() * 5) * scK, wf = 1.0 + rng() * 2.2, wph = rng() * 6.2832;
+            const x = x0 + vx * tau + wob * Math.sin(tau * wf + wph);
+            const y = sy + sgn * dist;
+            if (x < -80 || x > w + 80 || y < -140 || y > h + 260) continue;
+            const rot = rng() * 6.2832 + (rng() - 0.5) * 2 * (dark ? 3.6 : 2.4) * tau;
+            const R = (0.85 + Math.pow(rng(), 2.0) * (dark ? 2.9 : 2.2)) * scK * (0.82 + 0.22 * vis);
+            const nv = 4 + Math.floor(rng() * 3);
+            const elong = 1.0 + rng() * (rng() < 0.35 ? 1.5 : 0.45);
+            const tint = rng() - 0.5;
+            const alpha = vis * (dark ? 0.86 + 0.12 * rng() : 0.70 + 0.24 * rng());
+            const cr = dark ? 0.93 + tint * 0.22 : 1.0;
+            const cg = dark ? 0.91 + tint * 0.10 : 0.95 + tint * 0.06;
+            const cb = dark ? 1.08 - tint * 0.18 : 1.0 + tint * 0.04;
+            o = emitGon(o, x, y, R, rot, nv, elong, cr, cg, cb, alpha, sgn, rng, dark);
+            continue;
+          }
+
+          if (p.type === 1) {
+            // ----- Крупный обломок: кусок старого пространства со звёздами
+            // (или светлый сгусток нового), медленно кувыркается и отлетает.
+            const vis = fadeVis(ph, 0.09, 0.80);
+            if (vis < 0.03) continue;
+            const tau = ph * p.period;
+            const x0 = (0.02 + rng() * 0.96) * w;
+            const sy = seamYAt(x0);
+            const start = (2 + rng() * 16) * scK;
+            const v0 = (dark ? 7 + rng() * 24 : 5 + rng() * 16) * scK;
+            const g = (dark ? 12 + rng() * 34 : 8 + rng() * 20) * scK;
+            const dist = start + v0 * tau + 0.5 * g * tau * tau;
+            const vx = (rng() - 0.5) * (dark ? 26 : 14) * scK;
+            const wob = (3 + rng() * 9) * scK, wf = 0.55 + rng() * 0.9, wph = rng() * 6.2832;
+            const x = x0 + vx * tau + wob * Math.sin(tau * wf + wph);
+            const y = sy + sgn * dist;
+            if (x < -90 || x > w + 90 || y < -160 || y > h + 300) continue;
+            const rot = rng() * 6.2832 + (rng() - 0.5) * 2 * (0.35 + rng() * 0.75) * tau;
+            const big = rng() < 0.2 ? 1.35 : 1.0;
+            const R = (5.0 + rng() * 9.0) * scK * big;
+            const nv = 8 + Math.floor(rng() * 3);
+            const elong = 1.3 + rng() * 0.9;
+            const tint = rng() - 0.5;
+            const hue = rng();
+            const alpha = vis * (dark ? 0.94 : 0.90);
+            let cr, cg, cb;
+            if (dark) {
+              cr = 0.95 + tint * 0.25; cg = 0.90 + tint * 0.12; cb = 1.06 - tint * 0.16;
+              if (hue < 0.3) { cr += 0.05; cb -= 0.03; }
+            } else {
+              cr = 1.0; cg = 0.95 + hue * 0.04; cb = 1.0;
+              if (hue < 0.35) { cg -= 0.04; cb += 0.01; }
+              else if (hue > 0.7) { cg += 0.03; cb += 0.02; }
+            }
+            o = emitGon(o, x, y, R, rot, nv, elong, cr, cg, cb, alpha, sgn, rng, dark);
+            continue;
+          }
+
+          // ----- Слэш-заноза: длинный узкий разрез, растущий из шва в лист
+          // (тёмный) или светлая щепа, вылетающая в темноту.
+          const grow = smoothstep(ph, 0.02, 0.24) * (1 - smoothstep(ph, 0.46, 0.86));
+          if (grow < 0.04) continue;
+          const tau = ph * p.period;
+          const x0 = (0.04 + 0.92 * rng()) * w;
+          const sy = seamYAt(x0);
+          const baseX = x0 + (rng() - 0.5) * 14 * scK * tau;
+          const baseY = sy + sgn * 1.0;
+          if (baseY < -160 || baseY > h + 160) continue;
+          const len = (dark ? 44 + Math.pow(rng(), 1.25) * 112 : 14 + rng() * 26) * scK * (0.55 + 0.45 * grow);
+          const ang = (rng() - 0.5) * (dark ? 1.55 : 1.05);
+          const dx = Math.sin(ang), dy = sgn * Math.cos(ang);
+          const px = -dy, py = dx;
+          const bend = (rng() - 0.5) * (dark ? 0.28 : 0.10);
+          const halfW = (dark ? 1.3 + rng() * 2.1 : 0.5 + rng() * 0.7) * scK * (0.55 + 0.45 * grow);
+          const alpha = Math.min(1, grow * 1.15) * (dark ? 0.95 : 0.86);
+          const tint = rng() - 0.5;
+          const cr = dark ? 0.94 + tint * 0.18 : 1.0;
+          const cg = dark ? 0.90 + tint * 0.10 : 0.97;
+          const cb = dark ? 1.06 : 1.0;
+          const shade = clamp01(0.55 + 0.45 * grow);
+          const SEG = 5;
+          const mark = dark && alpha > 0.1;
+          let plx = 0, ply = 0, prx = 0, pry = 0;
+          for (let k = 0; k <= SEG; k++) {
+            const s = k / SEG;
+            const l = len * s;
+            const ccx = baseX + dx * l + px * bend * l * s;
+            const ccy = baseY + dy * l + py * bend * l * s;
+            const hw = halfW * (1 - 0.94 * Math.pow(s, 1.12));
+            const lx = ccx - px * hw, ly = ccy - py * hw;
+            const rx = ccx + px * hw, ry = ccy + py * hw;
+            if (k > 0) {
+              const sp = (k - 1) / SEG;
+              if (mark) {
+                if (ply > dmax) dmax = ply;
+                if (pry > dmax) dmax = pry;
+                if (ly > dmax) dmax = ly;
+                if (ry > dmax) dmax = ry;
+              }
+              o = putV(buf, o, plx, ply, -1, sp, cr, cg, cb, alpha, shade, 1);
+              o = putV(buf, o, prx, pry, 1, sp, cr, cg, cb, alpha, shade, 1);
+              o = putV(buf, o, lx, ly, -1, s, cr, cg, cb, alpha, shade, 1);
+              o = putV(buf, o, prx, pry, 1, sp, cr, cg, cb, alpha, shade, 1);
+              o = putV(buf, o, rx, ry, 1, s, cr, cg, cb, alpha, shade, 1);
+              o = putV(buf, o, lx, ly, -1, s, cr, cg, cb, alpha, shade, 1);
+            }
+            plx = lx; ply = ly; prx = rx; pry = ry;
+          }
+        }
+      }
+      return { darkVerts: darkVerts, totalVerts: o / SHARD_STRIDE, darkMaxY: dmax };
+    }
+
+    // =====================================================================
+    //  Отрисовка
+    // =====================================================================
+    let curW = 1, curH = 1, curSeed = 1;
+
+    function drawSheetPass(o) {
+      gl.useProgram(sheetP.prog);
+      const u = sheetP.uni;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, o.bgTex);
+      gl.uniform1i(u.uBg, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, seamTex);
+      gl.uniform1i(u.uSeam, 1);
+      gl.uniform2f(u.uRes, o.w, o.h);
+      gl.uniform1f(u.uSeamN, SEAM_N);
+      gl.uniform1f(u.uE, o.E);
+      gl.uniform1f(u.uAmp, o.amp);
+      gl.uniform1f(u.uLeak, o.leak);
+      gl.uniform1f(u.uTime, o.time);
+      gl.uniform1f(u.uBgShift, o.bgShift);
+      gl.uniform1f(u.uDir, o.dir);
+      gl.uniform1f(u.uMode, o.mode);
+      gl.uniform3f(u.uSlab, slabV[0], slabV[1], slabV[2]);
+      gl.uniform1f(u.uSeed, o.seed);
+      setAttribs(1);
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    // Рисует пачку осколков из общего VBO. startVert — с какого по счёту
+    // треугольника начинать (0 — тёмные, darkVerts — светлые), mode — 0/1.
+    function drawShards(startVert, count, mode) {
+      if (!count) return;
+      gl.useProgram(shardP.prog);
+      const u = shardP.uni;
+      gl.uniform2f(u.uRes, curW, curH);
+      gl.uniform1f(u.uMode, mode);
+      gl.uniform1f(u.uSeed, curSeed);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, starTex);
+      gl.uniform1i(u.uStars, 0);
+      setAttribs(31);
+      gl.bindBuffer(gl.ARRAY_BUFFER, shardVbo);
+      const base = startVert * 40;
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 40, base);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 40, base + 8);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, base + 16);
+      gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 40, base + 32);
+      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 40, base + 36);
+      gl.drawArrays(gl.TRIANGLES, 0, count);
+    }
+
+    function drawBatch(batch) {
+      if (!batch.totalVerts) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, shardVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, shardBuf.subarray(0, batch.totalVerts * SHARD_STRIDE));
+      drawShards(0, batch.darkVerts, 0);
+      drawShards(batch.darkVerts, batch.totalVerts - batch.darkVerts, 1);
+    }
+
+    function beginFrame() {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.CULL_FACE);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+
+    // ---------- Кадр перехода (turn) ----------
+    function drawTurn(o) {
+      const w = o.w, h = o.h, dpr = o.dpr, seed = o.seed || 1;
+      if (!S.ready || S.w !== w || S.h !== h || Math.abs(S.dpr - dpr) > 1e-3 || S.seed !== seed) {
+        setupScene(S, w, h, dpr, seed);
+      }
+      const T = o.reduce ? 0 : (o.T || 0);
+      const q = o.q, p = o.p, E = o.E, amp = o.amp;
+      curW = w; curH = h; curSeed = seed;
+      computeSeam(S, E, amp, q, p, T);
+      const batch = buildBatch(S, T);
+      beginFrame();
+      const bgTex = ensureBgTex('turn', o.bg);
+      uploadSeam();
+      drawSheetPass({
+        w: w, h: h, E: E, amp: amp, leak: 1, time: T,
+        bgShift: o.reduce ? 0 : (1 - q) * (1 - q) * h * 0.2,
+        mode: 0, dir: 1, seed: seed, bgTex: bgTex
+      });
+      drawBatch(batch);
+      // Нижняя точка всего, что нарисовано внутри листа: по ней обрезается
+      // содержимое .sheet-body, чтобы карточки не наезжали на разрыв и осколки.
+      let edgeT = seamMaxY + 14;
+      if (batch.darkMaxY + 10 > edgeT) edgeT = batch.darkMaxY + 10;
+      return { edgeT: edgeT };
+    }
+
+    // ---------- Разрыв в подвале (лист → тёмный космос, перевёрнут) ----------
+    function drawFooter(o) {
+      const w = o.w, h = o.h, dpr = o.dpr, seed = o.seed || 1;
+      if (!FC.ready || FC.w !== w || FC.h !== h || Math.abs(FC.dpr - dpr) > 1e-3 || FC.seed !== seed) {
+        setupScene(FC, w, h, dpr, seed);
+      }
+      const E = FC.E, amp = FC.amp, leak = FC.leak;
+      curW = w; curH = h; curSeed = seed;
+      computeSeam(FC, E, amp, 0, 1, 0);
+      const batch = buildBatch(FC, 0);
+      beginFrame();
+      const bgTex = ensureBgTex('foot', o.bg);
+      uploadSeam();
+      drawSheetPass({
+        w: w, h: h, E: E, amp: amp, leak: leak, time: 0, bgShift: 0,
+        mode: 1, dir: -1, seed: seed, bgTex: bgTex
+      });
+      drawBatch(batch);
+    }
+
+    function reset() {
+      S.ready = false;
+    }
+    function resize() {
+      S.ready = false;
+      FC.ready = false;
+    }
+    function clear() {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+
+    return {
+      drawTurn: drawTurn,
+      drawFooter: drawFooter,
+      clear: clear,
+      reset: reset,
+      resize: resize,
+      isWebGL: true
+    };
+  }
+
+  window.ClothTear = { create: create, supported: true };
+})();
