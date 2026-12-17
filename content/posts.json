@@ -12,23 +12,6 @@
       "date": "2026-12-17",
       "featured": true,
       "external": "https://vt.tiktok.com/ZSGHas2UV/"
-    },
-    {
-      "id": "edits-2",
-      "title": "Эдит: вертикальный формат",
-      "description": "Пример вертикального видео-поста в стиле коротких роликов. В плеере откроется тот же демо-ролик — потом заменишь на свой.",
-      "category": "edits",
-      "type": "video",
-      "src": "content/media/sample-video.mp4",
-      "poster": "content/media/placeholder-edits-2.webp",
-      "tags": [
-        "эдит",
-        "вертикальное видео",
-        "тикток"
-      ],
-      "date": "2026-11-18",
-      "featured": false,
-      "external": ""
     }
   ]
 }
