@@ -84,7 +84,6 @@
     'uniform float uFade;',  // 1 — разлом в кадре, 0 — полностью ушёл (свет и частицы погашены)
     'uniform float uFadeIn;', // 0..1 — плавное проявление портала в начале скролла
     'uniform float uDir;',   // +1: лист ниже шва (turn); -1: лист выше шва (footer)
-    'uniform float uMode;',  // 0 — turn, 1 — footer
     'uniform vec3 uSlab;',
     'uniform float uSeed;',
     'float hash21(vec2 p) {',
@@ -206,18 +205,16 @@
     // ----- Светлая сторона: лист, свет из прорехи, крошка и искры.
     '  vec2 suv = vPx / uRes;',
     '  vec3 col;',
-    '  if (uMode < 0.5) {',
     // Фон листа привязан к самому листу: его верх на экране в uBgTop, высота
     // uBgH. Так фон и содержимое листа движутся вместе, без «сползания».
-    '    float by = (vPx.y - uBgTop) / max(uBgH, 1.0);',
-    '    col = texture2D(uBg, vec2(suv.x, clamp(by, 0.0, 1.0))).rgb;',
-    '    if (by < 0.0 || by > 1.0) col = uSlab;',
-    '    col = addGlow(col, vPx, vec2(uRes.x * 0.14, uE + uAmp * 0.35), vec2(max(300.0, uRes.x * 0.34), uAmp * 1.7 + 70.0), vec3(0.545, 0.361, 0.965), 0.30 * leak);',
-    '    col = addGlow(col, vPx, vec2(uRes.x * 0.84, uE + uAmp * 0.60), vec2(max(260.0, uRes.x * 0.30), uAmp * 1.5 + 60.0), vec3(0.133, 0.827, 0.933), 0.17 * leak);',
-    '    col = addGlow(col, vPx, vec2(uRes.x * 0.52, uE + uAmp * 0.70), vec2(max(220.0, uRes.x * 0.24), uAmp * 1.4 + 48.0), vec3(0.957, 0.447, 0.714), 0.11 * leak);',
-    '  } else {',
-    '    col = texture2D(uBg, suv).rgb;',
-    '  }',
+    '  float by = (vPx.y - uBgTop) / max(uBgH, 1.0);',
+    '  col = texture2D(uBg, vec2(suv.x, clamp(by, 0.0, 1.0))).rgb;',
+    '  if (by < 0.0 || by > 1.0) col = uSlab;',
+    // Туманности у разрыва: для перевёрнутого подвала (uDir = -1) они уходят
+    // вверх, в лист, зеркально верхнему переходу.
+    '  col = addGlow(col, vPx, vec2(uRes.x * 0.14, uE + uDir * uAmp * 0.35), vec2(max(300.0, uRes.x * 0.34), uAmp * 1.7 + 70.0), vec3(0.545, 0.361, 0.965), 0.30 * leak);',
+    '  col = addGlow(col, vPx, vec2(uRes.x * 0.84, uE + uDir * uAmp * 0.60), vec2(max(260.0, uRes.x * 0.30), uAmp * 1.5 + 60.0), vec3(0.133, 0.827, 0.933), 0.17 * leak);',
+    '  col = addGlow(col, vPx, vec2(uRes.x * 0.52, uE + uDir * uAmp * 0.70), vec2(max(220.0, uRes.x * 0.24), uAmp * 1.4 + 48.0), vec3(0.957, 0.447, 0.714), 0.11 * leak);',
     '  float d = max(S, 0.0);',
     // Свет из прорехи неоднородный: где «энергия» выше (fold + мерцание вдоль
     // линии), там кромка ярче и горячее, где ниже — свет мягче и холоднее.
@@ -426,7 +423,7 @@
     let sheetP, shardP;
     try {
       sheetP = makeProgram(gl, VERT_QUAD, FRAG_RIFT, ['aPos'],
-        ['uBg', 'uSeam', 'uRes', 'uSeamN', 'uE', 'uAmp', 'uLeak', 'uTime', 'uBgTop', 'uBgH', 'uFade', 'uFadeIn', 'uDir', 'uMode', 'uSlab', 'uSeed']);
+        ['uBg', 'uSeam', 'uRes', 'uSeamN', 'uE', 'uAmp', 'uLeak', 'uTime', 'uBgTop', 'uBgH', 'uFade', 'uFadeIn', 'uDir', 'uSlab', 'uSeed']);
       shardP = makeProgram(gl, VERT_SHARD, FRAG_SHARD, ['aPos', 'aLocal', 'aCol', 'aShade'],
         ['uRes', 'uMode', 'uSeed', 'uStars', 'uFade', 'uFadeIn']);
     } catch (e) {
@@ -712,7 +709,7 @@
     // Временные массивы для вершин одного многогранного осколка.
     const SX = new Float32Array(16), SY = new Float32Array(16);
     const SLX = new Float32Array(16), SLY = new Float32Array(16), SSH = new Float32Array(16);
-    let dmax = -1e9;
+    let dmax = -1e9, dmin = 1e9;
 
     // Угловатый осколок-многоугольник (веер из нулевой вершины). Локальные
     // координаты лежат в единичном круге (для радиальной подсветки кромки),
@@ -751,6 +748,9 @@
           if (SY[a] > dmax) dmax = SY[a];
           if (SY[b2] > dmax) dmax = SY[b2];
           if (SY[c] > dmax) dmax = SY[c];
+          if (SY[a] < dmin) dmin = SY[a];
+          if (SY[b2] < dmin) dmin = SY[b2];
+          if (SY[c] < dmin) dmin = SY[c];
         }
         o = putV(buf, o, SX[a], SY[a], SLX[a], SLY[a], r, g, b, alpha, SSH[a]);
         o = putV(buf, o, SX[b2], SY[b2], SLX[b2], SLY[b2], r, g, b, alpha, SSH[b2]);
@@ -770,6 +770,7 @@
       const maxO = (SHARD_MAXV - 64) * SHARD_STRIDE;
       let o = 0, darkVerts = 0;
       dmax = -1e9;
+      dmin = 1e9;
       const parts = sc.parts;
 
       for (let side = 0; side < 2; side++) {
@@ -859,7 +860,7 @@
           }
         }
       }
-      return { darkVerts: darkVerts, totalVerts: o / SHARD_STRIDE, darkMaxY: dmax };
+      return { darkVerts: darkVerts, totalVerts: o / SHARD_STRIDE, darkMaxY: dmax, darkMinY: dmin };
     }
 
     // =====================================================================
@@ -887,7 +888,6 @@
       gl.uniform1f(u.uFade, o.fade);
       gl.uniform1f(u.uFadeIn, o.fadeIn);
       gl.uniform1f(u.uDir, o.dir);
-      gl.uniform1f(u.uMode, o.mode);
       gl.uniform3f(u.uSlab, slabV[0], slabV[1], slabV[2]);
       gl.uniform1f(u.uSeed, o.seed);
       setAttribs(1);
@@ -962,7 +962,7 @@
       drawSheetPass({
         w: w, h: h, E: E, amp: amp, leak: 1, time: T,
         bgTop: o.bgTop || 0, bgH: o.bgH || h, fade: fade, fadeIn: fadeIn,
-        mode: 0, dir: 1, seed: seed, bgTex: bgTex
+        dir: 1, seed: seed, bgTex: bgTex
       });
       drawBatch(batch, fade, fadeIn);
       // Нижняя точка всего, что нарисовано внутри листа: по ней обрезается
@@ -973,28 +973,39 @@
     }
 
     // ---------- Разрыв в подвале (лист → тёмный космос, перевёрнут) ----------
+    // Зеркало drawTurn: линия идёт снизу вверх (E убывает), лист сверху,
+    // тёмный космос снизу. Возвращает edgeB — самую верхнюю точку тёмной
+    // стороны (кромка и залетевшие в лист тёмные обломки): по ней лист
+    // обрезается снизу, пока разлом идёт.
     function drawFooter(o) {
       const w = o.w, h = o.h, dpr = o.dpr, seed = o.seed || 1;
       if (!FC.ready || FC.w !== w || FC.h !== h || Math.abs(FC.dpr - dpr) > 1e-3 || FC.seed !== seed) {
         setupScene(FC, w, h, dpr, seed);
       }
-      const E = FC.E, amp = FC.amp, leak = FC.leak;
+      const T = o.reduce ? 0 : (o.T || 0);
+      const q = o.q || 0, p = o.p || 0, E = o.E, amp = o.amp;
+      const fade = o.fade === undefined ? 1 : o.fade;
+      const fadeIn = o.fadeIn === undefined ? 1 : o.fadeIn;
       curW = w; curH = h; curSeed = seed;
-      computeSeam(FC, E, amp, 0, 1, 0);
-      const batch = buildBatch(FC, 0, 1);
+      computeSeam(FC, E, amp, q, p, T);
+      const batch = buildBatch(FC, T, fade * fadeIn);
       beginFrame();
       const bgTex = ensureBgTex('foot', o.bg);
       uploadSeam();
       drawSheetPass({
-        w: w, h: h, E: E, amp: amp, leak: leak, time: 0,
-        bgTop: 0, bgH: h, fade: 1, fadeIn: 1,
-        mode: 1, dir: -1, seed: seed, bgTex: bgTex
+        w: w, h: h, E: E, amp: amp, leak: 1, time: T,
+        bgTop: o.bgTop || 0, bgH: o.bgH || h, fade: fade, fadeIn: fadeIn,
+        dir: -1, seed: seed, bgTex: bgTex
       });
-      drawBatch(batch, 1, 1);
+      drawBatch(batch, fade, fadeIn);
+      let edgeB = seamMinY - 14;
+      if (batch.darkMinY - 10 < edgeB) edgeB = batch.darkMinY - 10;
+      return { edgeB: edgeB };
     }
 
     function reset() {
       S.ready = false;
+      FC.ready = false;
     }
     function resize() {
       S.ready = false;

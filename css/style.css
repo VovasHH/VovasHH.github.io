@@ -51,6 +51,8 @@
      js/cosmic-edge.js уточняет обе величины в px. */
   --vh: 100vh;
   --turn-track: 150vh;
+  --foot-track: 150vh;
+  --sheet-min: 100vh;
   --radius: 20px;
   --font-body: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-display: 'Unbounded', 'Manrope', system-ui, sans-serif;
@@ -972,10 +974,31 @@ button { font-family: inherit; }
   pointer-events: none;
 }
 
+/* Пока верхний портал идёт, лист прижат последним экраном к низу окна
+   (sticky bottom: 0): разрыв проявляет его содержимое, не уводя лист вверх.
+   Нижний отступ — пустой хвост листа, который срезает разлом перед подвалом. */
+main { position: relative; z-index: 1; }
 .sheet {
-  position: relative;
+  position: sticky;
+  bottom: 0;
   z-index: 1;
-  min-height: var(--vh);
+  min-height: var(--sheet-min, 100vh);
+  padding-bottom: clamp(90px, 13vh, 150px);
+}
+.sheet.is-foot-rising {
+  pointer-events: none;
+}
+/* Нижний разлом (зеркало верхнего): сцена листа на время прохода скрыта (её
+   заменяет footer-edge, рисующий тот же фон в координатах листа над текстом
+   подвала), а содержимое листа обрезается снизу по кромке разлома. */
+.sheet.is-foot-rising .sheet-body { pointer-events: none; will-change: clip-path; }
+.sheet.is-foot-done { visibility: hidden; }
+
+/* Спейсер после листа: даёт скролл на проход нижнего разрыва; сам прозрачен,
+   поэтому сквозь него виден закреплённый подвал. */
+.foot-track {
+  height: var(--foot-track, 150vh);
+  pointer-events: none;
 }
 
 /* Сцена занимает весь лист (в координатах документа, а не экрана): canvas.sheet-bg
@@ -991,6 +1014,7 @@ button { font-family: inherit; }
   opacity: 0;
 }
 .sheet.is-revealed .sheet-scene { opacity: 1; }
+.sheet.is-revealed.is-foot-rising .sheet-scene { opacity: 0; }
 
 .sheet-bg {
   position: absolute;
@@ -1031,49 +1055,49 @@ button { font-family: inherit; }
 .sheet .section-tight { padding-top: 0; padding-bottom: 70px; }
 
 /* ================= Подвал ================= */
+/* Подвал закреплён на весь экран за main (z-index: 0 против z-index: 1 у main):
+   пока лист непрозрачен, его не видно; на нижнем разрыве сцена листа скрыта,
+   canvas.footer-edge рисует лист и разлом, а снизу проявляется тёмный космос
+   с одной строкой текста по центру. */
 .site-footer {
-  position: relative;
-  z-index: 1;
-  margin-top: 0;
-  padding: 0 0 40px;
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  height: var(--vh);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
   color: var(--muted);
   font-size: 14px;
+  text-align: center;
+  pointer-events: none;
+  visibility: hidden;
 }
+.site-footer.is-live { visibility: visible; }
 
-/* Разрыв пространства между листом и подвалом: сверху цвет листа, снизу — прозрачно
+/* Разрыв пространства между листом и подвалом: сверху лист, снизу — прозрачно
    (перевёрнутый разлом: светлый лист сверху, рваная кромка и тёмный космос снизу;
    рисует тот же WebGL-движок js/cloth-tear.js, в 2D-фолбэке — paintTear с dir = -1). */
 .footer-edge {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   display: block;
   width: 100%;
-  height: clamp(136px, 22vh, 200px);
-  margin-bottom: 6px;
+  height: 100%;
   pointer-events: none;
 }
 
 .footer-inner {
+  position: relative;
+  z-index: 0;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: center;
+  max-width: min(1120px, 100%);
 }
 .footer-note { margin: 0; }
-.socials { display: flex; flex-wrap: wrap; gap: 8px; }
-.socials a {
-  padding: 8px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  color: #d7d3f3;
-  font-size: 13px;
-  font-weight: 600;
-  transition: color 0.2s, border-color 0.2s, background 0.2s;
-}
-.socials a:hover {
-  color: #fff;
-  border-color: rgba(160, 140, 255, 0.5);
-  background: rgba(139, 92, 246, 0.14);
-}
 
 /* ================= Админка ================= */
 .admin-main { padding-top: 40px; padding-bottom: 80px; }

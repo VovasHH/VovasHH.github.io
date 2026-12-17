@@ -29,6 +29,12 @@
 // за верх, turn прячется, а лист показывает тот же фон и то же содержимое без
 // обрезки — стык бесшовный.
 //
+// Низ страницы — зеркальный разлом: лист замирает у нижнего края окна, пока
+// скроллится спейсер .foot-track, а canvas.footer-edge (в закреплённом подвале
+// за main) тем же таймлайном поднимает линию снизу вверх: светлый лист сверху
+// срезается по edgeB (clip-path .sheet-body + скрытая .sheet-scene), снизу из
+// тёмного космоса проявляется подвал с одной строкой текста по центру.
+//
 // prefers-reduced-motion: без инерции и idle-анимации; разрыв рисуется
 // детерминированной статикой (T = 0).
 (function () {
@@ -95,8 +101,16 @@
     view.lead = Math.round(view.amp * 1.25);
     // Сколько скролла занимает весь проход (включая вступление INTRO).
     view.track = Math.round(h * 1.5);
+    // Высота листа не меньше, чем нужно, чтобы к концу верхнего портала
+    // (scrollY = view.track) его низ уже стоял ровно по низу окна: тогда
+    // нижний разрыв не начинается раньше, чем закончится верхний.
+    const header = document.querySelector('.site-header');
+    const headerH = header ? header.offsetHeight : 0;
+    const sheetMin = Math.max(h, view.track - headerH);
     root.style.setProperty('--vh', h + 'px');
     root.style.setProperty('--turn-track', view.track + 'px');
+    root.style.setProperty('--foot-track', view.track + 'px');
+    root.style.setProperty('--sheet-min', sheetMin + 'px');
   }
 
   // ---------- Движок разрыва пространства (WebGL) ----------
@@ -321,6 +335,10 @@
     const rng = mulberry32(seed * 2654435761 + 97);
     const sizeK = Math.max(0.7, Math.min(1, w / 1100));
     const islandN = Math.max(5, Math.round(w / 140));
+    // Границы всего, что нарисовано внутри листа: для dir = 1 это «низ»
+    // (insideMaxY, обрезка сверху), для dir = -1 — «верх» (insideMinY, обрезка
+    // снизу). Считаем обе, чтобы работали оба направления разлома.
+    let insideMinY = yMin;
     let insideMaxY = yMax;
     for (let i = 0; i < islandN; i++) {
       const kind = rng() < 0.55 ? 'dark' : 'light';
@@ -379,12 +397,16 @@
       islands.push(isl);
       if (kind === 'dark') {
         const sy = 0.35 + 0.65 * vis;
-        let ext = cy + ry * sy * 1.34 + 3;
+        let extMax = cy + ry * sy * 1.34 + 3;
+        let extMin = cy - ry * sy * 1.34 - 3;
         for (const s of sats) {
-          const se = cy + (s.dy + s.ry * 1.25) * sy + 3;
-          if (se > ext) ext = se;
+          const seMax = cy + (s.dy + s.ry * 1.25) * sy + 3;
+          const seMin = cy + (s.dy - s.ry * 1.25) * sy - 3;
+          if (seMax > extMax) extMax = seMax;
+          if (seMin < extMin) extMin = seMin;
         }
-        if (ext > insideMaxY) insideMaxY = ext;
+        if (extMax > insideMaxY) insideMaxY = extMax;
+        if (extMin < insideMinY) insideMinY = extMin;
       }
     }
 
@@ -419,15 +441,19 @@
       ];
       lappets.push({ pts: lp, y0: y0, tipY: tipY, skew: skew, ax: ax, Lv: Lv, vis: vis });
       if (vis > 0.05) {
-        let maxy = -1e9;
-        for (const p of lp) if (p.y > maxy) maxy = p.y;
+        let maxy = -1e9, miny = 1e9;
+        for (const p of lp) {
+          if (p.y > maxy) maxy = p.y;
+          if (p.y < miny) miny = p.y;
+        }
         if (maxy > insideMaxY) insideMaxY = maxy;
+        if (miny < insideMinY) insideMinY = miny;
       }
     }
 
     return {
       pts: pts, xStart: xStart, xEnd: xEnd, step: step, baseY: cfg.baseY,
-      yMax: yMax, yMin: yMin, insideMaxY: insideMaxY, yAt: yAt,
+      yMax: yMax, yMin: yMin, insideMaxY: insideMaxY, insideMinY: insideMinY, yAt: yAt,
       islands: islands, lappets: lappets
     };
   }
@@ -808,66 +834,6 @@
     return c;
   }
 
-  // ---------- Фон подвала для WebGL-движка ----------
-  // Тот же рисунок, что у 2D-пути: цвет листа, туманности, звёзды и полоска
-  // 34px цвета --slab сверху (бесшовный стык с низом листа).
-  const footerBgCache = new Map();
-  function getFooterBg(seed, w, h, dpr) {
-    const key = seed + '|' + w + '|' + h + '|' + dpr;
-    let c = footerBgCache.get(key);
-    if (c) return c;
-    c = document.createElement('canvas');
-    c.width = Math.round(w * dpr);
-    c.height = Math.round(h * dpr);
-    const ctx = c.getContext('2d');
-    if (ctx) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const center = h * 0.52;
-      const amp = Math.max(16, Math.min(h * 0.2, 42));
-      ctx.fillStyle = SLAB;
-      ctx.fillRect(0, 0, w, h);
-      glow(ctx, w * 0.18, center - amp * 1.1, Math.max(300, w * 0.34), amp * 2.4 + 30, [
-        [0, 'rgba(139, 92, 246, 0.36)'],
-        [0.55, 'rgba(139, 92, 246, 0.12)'],
-        [1, 'rgba(139, 92, 246, 0)']
-      ]);
-      glow(ctx, w * 0.82, center - amp * 0.9, Math.max(260, w * 0.3), amp * 2.2 + 26, [
-        [0, 'rgba(34, 211, 238, 0.2)'],
-        [0.6, 'rgba(34, 211, 238, 0.06)'],
-        [1, 'rgba(34, 211, 238, 0)']
-      ]);
-      glow(ctx, w * 0.52, center - amp * 0.7, Math.max(220, w * 0.24), amp * 2 + 20, [
-        [0, 'rgba(244, 114, 182, 0.16)'],
-        [0.6, 'rgba(244, 114, 182, 0.05)'],
-        [1, 'rgba(244, 114, 182, 0)']
-      ]);
-      const rng = mulberry32(seed * 104729 + 11);
-      const starCount = Math.max(24, Math.min(110, Math.round((w * center) / 3400)));
-      for (let i = 0; i < starCount; i++) {
-        const x = rng() * w;
-        const y = rng() * center;
-        const r = 0.4 + rng() * rng() * 1.5;
-        const col = STAR_COLORS[Math.floor(rng() * STAR_COLORS.length)];
-        const aBase = 0.22 + rng() * 0.55;
-        const fadeTop = clamp01((y - 24) / 60);
-        const a = aBase * fadeTop;
-        if (a <= 0.01) continue;
-        ctx.fillStyle = 'rgba(' + col.join(',') + ',' + a.toFixed(3) + ')';
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      const fade = ctx.createLinearGradient(0, 0, 0, 34);
-      fade.addColorStop(0, slabA(1));
-      fade.addColorStop(1, slabA(0));
-      ctx.fillStyle = fade;
-      ctx.fillRect(0, 0, w, 34);
-    }
-    footerBgCache.set(key, c);
-    if (footerBgCache.size > 4) footerBgCache.delete(footerBgCache.keys().next().value);
-    return c;
-  }
-
   // ---------- Состояние перелистывания и листов ----------
   const turn = turnCanvas ? {
     el: turnEl,
@@ -890,9 +856,21 @@
       body: el.querySelector('.sheet-body'),
       seed: Number(canvas.dataset.seed) || 1,
       w: 0, h: 0, dpr: 1,
-      revealed: false, rising: false, clip: ''
+      revealed: false, rising: false, clip: '',
+      footRising: false, footDone: false, footClip: ''
     };
   }).filter(Boolean);
+
+  const footTrack = document.querySelector('.foot-track');
+  const footerEl = document.querySelector('.site-footer');
+  const footer = footerCanvas ? {
+    el: footerEl,
+    canvas: footerCanvas,
+    seed: Number(footerCanvas.dataset.seed) || 1,
+    w: 0, h: 0, dpr: 1,
+    q: 0, time: 0, ready: false, lastKey: null, drawTs: 0,
+    edgeB: 1e5, live: false
+  } : null;
 
   function prepareTurn() {
     if (!turn) return;
@@ -930,6 +908,54 @@
       ctx.drawImage(bg, 0, 0);
     }
     if (turn) turn.lastKey = null;
+    if (footer) footer.lastKey = null;
+  }
+
+  function prepareFooter() {
+    if (!footer) return;
+    if (!fitCanvas(footer.canvas)) return;
+    footer.w = footer.canvas.clientWidth;
+    footer.h = footer.canvas.clientHeight;
+    footer.dpr = footer.canvas.width / footer.w;
+    footer.lastKey = null;
+    footer.drawTs = 0;
+    if (footerEngine) footerEngine.reset();
+  }
+
+  // Документная верхняя граница элемента (без учёта sticky-сдвига).
+  function docTop(el) {
+    let y = 0, node = el;
+    while (node) {
+      y += node.offsetTop || 0;
+      node = node.offsetParent;
+    }
+    return y;
+  }
+
+  // Геометрия нижнего прохода по текущему scrollY: pinY — момент, когда лист
+  // в обычном потоке стоит низом ровно по низу окна (начало нижнего разрыва),
+  // span — сколько скролла осталось до конца документа (высота .foot-track).
+  function footGeometry(sY) {
+    const s = sheets[0];
+    if (!s) return null;
+    const bottom = footTrack
+      ? footTrack.getBoundingClientRect().top + sY
+      : docTop(s.el) + s.el.offsetHeight;
+    const doc = document.documentElement;
+    const docH = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
+    const maxScroll = Math.max(0, docH - view.h);
+    const pinY = bottom - view.h;
+    const span = maxScroll - pinY;
+    return { pinY: pinY, span: span > 0 ? span : 0, maxScroll: maxScroll };
+  }
+
+  // Фон листа в координатах закреплённого холста подвала (он лежит в (0,0)
+  // вьюпорта): тот же лист, что и .sheet-bg, с тем же верхом и высотой.
+  function footerBgPlace() {
+    const s = sheets[0];
+    if (!s || !s.bg) return null;
+    const sr = s.el.getBoundingClientRect();
+    return { bg: s.bg, top: sr.top, h: s.h };
   }
 
   // Положение фона листа в координатах холста перехода: фон принадлежит листу
@@ -1076,82 +1102,107 @@
     }
   }
 
-  // ---------- Разрыв в подвале (лист → тёмный космос) ----------
-  function drawFooter() {
-    if (!footerCanvas) return;
-    const w = footerCanvas.clientWidth;
-    const h = footerCanvas.clientHeight;
-    if (!w || !h) return;
-    fitCanvas(footerCanvas);
-    const dpr = footerCanvas.width / w;
-    const seed = Number(footerCanvas.dataset.seed) || 1;
+  // ---------- Разрыв в подвале (лист → тёмный космос, перевёрнут) ----------
+  // Тот же таймлайн, что у верхнего портала, но линия едет снизу вверх
+  // (dir = -1): светлый лист сверху, тёмный космос снизу. Фон листа — тот же
+  // кэшированный рисунок .sheet-bg в его реальных экранных координатах.
+  // edgeB — самая верхняя точка тёмной стороны: до неё обрезается лист снизу.
+  function drawFooterFrame(f, q, time, dt) {
+    if (!f || !f.w || !f.h) return;
+    const place = footerBgPlace();
+    const bg = place ? place.bg : getBg(f.seed, f.w, f.h, f.dpr);
+    const bgTop = place ? place.top : 0;
+    const bgH = place ? place.h : f.h;
+    const w = f.w, h = f.h, dpr = f.dpr;
+
     if (footerEngine) {
-      footerEngine.drawFooter({ w: w, h: h, dpr: dpr, seed: seed, bg: getFooterBg(seed, w, h, dpr) });
+      if (q >= doneQ()) {
+        footerEngine.clear();
+        f.edgeB = -1e5;
+        return;
+      }
+      const p = portalP(q);
+      if (p <= 0) {
+        footerEngine.clear();
+        f.edgeB = h + 400;
+        return;
+      }
+      const E = (h + view.lead) - p * (h + view.lead + view.reach);
+      const fade = 1 - smoothstep(p, 0.94, 0.995);
+      const res = footerEngine.drawFooter({
+        w: w, h: h, dpr: dpr, seed: f.seed,
+        bg: bg, bgTop: bgTop, bgH: bgH,
+        q: q, p: p, E: E, amp: view.amp, fade: fade, fadeIn: portalFadeIn(p),
+        T: reduceMotion ? 0 : time, reduce: reduceMotion,
+        dt: dt || 16.7
+      });
+      f.edgeB = res && typeof res.edgeB === 'number' ? res.edgeB : -1e5;
       return;
     }
-    const ctx = footerCanvas.getContext('2d');
-    if (!ctx) return;
 
+    const ctx = f.canvas.getContext('2d');
+    if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const center = h * 0.52;
-    const amp = Math.max(16, Math.min(h * 0.2, 42));
-    const spike = Math.round(amp * 0.85);
+    if (q >= doneQ()) { f.edgeB = -1e5; return; }
+    const p = portalP(q);
+    if (p <= 0) { f.edgeB = h + 400; return; }
+    const fade = 1 - smoothstep(p, 0.94, 0.995);
+    const fadeIn = portalFadeIn(p);
+    const AMP = view.amp, SH = view.spike;
+    const E = (h + view.lead) - p * (h + view.lead + view.reach);
     const step = w > 760 ? 3 : 2.6;
+    const T = reduceMotion ? 0 : time;
     const geo = buildTear({
-      w: w, baseY: center, amp: amp, spike: spike, seed: seed, dir: -1, time: 0, step: step
+      w: w, baseY: E, amp: AMP, spike: SH, seed: f.seed, dir: -1, time: T, step: step
     });
+    f.edgeB = Math.min(geo.yMin - 14, geo.insideMinY - 10);
+    if (fade <= 0.001) return;
+
+    const morphP = reduceMotion ? 0.5 : p;
+    const paintBg = function (c) {
+      c.fillStyle = SLAB;
+      c.fillRect(0, 0, w, h);
+      c.save();
+      c.beginPath();
+      c.rect(0, bgTop, w, bgH);
+      c.clip();
+      c.drawImage(bg, 0, bgTop, w, bgH);
+      c.restore();
+    };
 
     paintTear(ctx, {
-      w: w, h: h, geo: geo, amp: amp, seed: seed, dir: -1, t: 0, leakK: 0.7,
+      w: w, h: h, geo: geo, amp: AMP, seed: f.seed, dir: -1, t: T, leakK: fade,
       paintInner: function (c) {
-        c.fillStyle = SLAB;
-        c.fillRect(0, 0, w, h);
-
-        glow(c, w * 0.18, center - amp * 1.1, Math.max(300, w * 0.34), amp * 2.4 + 30, [
-          [0, 'rgba(139, 92, 246, 0.36)'],
-          [0.55, 'rgba(139, 92, 246, 0.12)'],
-          [1, 'rgba(139, 92, 246, 0)']
+        paintBg(c);
+        // Те же туманности у разрыва, что и в верхнем переходе, но зеркально:
+        // для dir = -1 они лежат выше шва, в листе.
+        const gA = (v) => 'rgba(139, 92, 246,' + (v * fade).toFixed(3) + ')';
+        const gB = (v) => 'rgba(34, 211, 238,' + (v * fade).toFixed(3) + ')';
+        const gC = (v) => 'rgba(244, 114, 182,' + (v * fade).toFixed(3) + ')';
+        c.save();
+        glow(c, w * (0.14 + 0.05 * morphP), E - AMP * 0.35, Math.max(300, w * 0.34), AMP * 1.7 + 70, [
+          [0, gA(0.34)], [0.55, gA(0.11)], [1, gA(0)]
         ]);
-        glow(c, w * 0.82, center - amp * 0.9, Math.max(260, w * 0.3), amp * 2.2 + 26, [
-          [0, 'rgba(34, 211, 238, 0.2)'],
-          [0.6, 'rgba(34, 211, 238, 0.06)'],
-          [1, 'rgba(34, 211, 238, 0)']
+        glow(c, w * (0.84 - 0.06 * morphP), E - AMP * 0.60, Math.max(260, w * 0.3), AMP * 1.5 + 60, [
+          [0, gB(0.2)], [0.6, gB(0.06)], [1, gB(0)]
         ]);
-        glow(c, w * 0.52, center - amp * 0.7, Math.max(220, w * 0.24), amp * 2 + 20, [
-          [0, 'rgba(244, 114, 182, 0.16)'],
-          [0.6, 'rgba(244, 114, 182, 0.05)'],
-          [1, 'rgba(244, 114, 182, 0)']
+        glow(c, w * (0.52 + 0.06 * (morphP - 0.5)), E - AMP * 0.70, Math.max(220, w * 0.24), AMP * 1.4 + 48, [
+          [0, gC(0.15)], [0.6, gC(0.05)], [1, gC(0)]
         ]);
-
-        // Звёзды листа, гаснущие у верхнего стыка с основным canvas.
-        const rng = mulberry32(seed * 104729 + 11);
-        const starCount = Math.max(24, Math.min(110, Math.round((w * center) / 3400)));
-        for (let i = 0; i < starCount; i++) {
-          const x = rng() * w;
-          const y = rng() * center;
-          const r = 0.4 + rng() * rng() * 1.5;
-          const col = STAR_COLORS[Math.floor(rng() * STAR_COLORS.length)];
-          const aBase = 0.22 + rng() * 0.55;
-          const fadeTop = clamp01((y - 24) / 60);
-          const a = aBase * fadeTop;
-          if (a <= 0.01) continue;
-          c.fillStyle = 'rgba(' + col.join(',') + ',' + a.toFixed(3) + ')';
-          c.beginPath();
-          c.arc(x, y, r, 0, Math.PI * 2);
-          c.fill();
-        }
-      },
-      // Верхние 34px — ровно цвет --slab (бесшовный стык с низом листа).
-      postInner: function (c) {
-        const fade = c.createLinearGradient(0, 0, 0, 34);
-        fade.addColorStop(0, slabA(1));
-        fade.addColorStop(1, slabA(0));
-        c.fillStyle = fade;
-        c.fillRect(0, 0, w, 34);
+        c.restore();
       }
     });
+    // Плавное проявление всего портала (как uFadeIn в WebGL-движке).
+    if (fadeIn < 0.999) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-in';
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(0,0,0,' + fadeIn.toFixed(4) + ')';
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
   }
 
   // ---------- Скролл: разрыв следует за скроллом с инерцией и живёт в покое ----------
@@ -1190,6 +1241,59 @@
     }
   }
 
+  function setFootRising(flag) {
+    for (const s of sheets) {
+      if (s.footRising === flag) continue;
+      s.footRising = flag;
+      s.el.classList.toggle('is-foot-rising', flag);
+      if (!flag) {
+        s.footClip = '';
+        if (s.body) s.body.style.clipPath = '';
+      }
+    }
+  }
+
+  function setFootDone(flag) {
+    for (const s of sheets) {
+      if (s.footDone === flag) continue;
+      s.footDone = flag;
+      s.el.classList.toggle('is-foot-done', flag);
+    }
+  }
+
+  // Нижний проход: лист замирает у нижнего края окна (как .turn на верхнем),
+  // скролл едет по .foot-track дальше, а разлом поднимается по неподвижному
+  // листу. После pinY sticky уже не держит лист, поэтому возвращаем его
+  // transform-ом на место, пока scrollY не вернётся к pinY.
+  function updateFootFreeze(delta) {
+    const v = delta > 0.5 ? Math.round(delta) : 0;
+    for (const s of sheets) {
+      if (s.freeze === v) continue;
+      s.freeze = v;
+      s.el.style.transform = v ? 'translate3d(0,' + v + 'px,0)' : '';
+    }
+  }
+
+  // Нижний разрыв: содержимое листа видно только выше edgeB, поэтому обрезаем
+  // .sheet-body снизу (clip-path: inset(0 0 X 0)), а сцену листа прячет CSS
+  // (.is-foot-rising .sheet-scene): фон рисует footer-edge в тех же координатах.
+  function updateFootClip(edgeB) {
+    for (const s of sheets) {
+      if (!s.body) continue;
+      const r = s.body.getBoundingClientRect();
+      let cut = r.bottom - edgeB;
+      if (cut < 0) cut = 0;
+      const maxCut = (s.h || view.h) + 200;
+      if (cut > maxCut) cut = maxCut;
+      const v = Math.round(cut * 2) / 2;
+      const val = 'inset(0px 0px ' + v + 'px 0px)';
+      if (s.footClip !== val) {
+        s.footClip = val;
+        s.body.style.clipPath = val;
+      }
+    }
+  }
+
   // Размер листа мог измениться без resize окна (загрузка работ, фильтры,
   // шрифты) — тогда пересобираем фон под новую высоту, чтобы он всегда
   // покрывал лист целиком и совпадал с turn-canvas.
@@ -1213,24 +1317,33 @@
     let needMore = false;
     syncSheetSizes();
 
+    const footActivePrev = !!(footer && footer.ready && footer.q > 0);
+    const rawTurnTarget = clamp01(sY / D);
+    // При скролле вверх сначала доигрывает реверс нижнего разрыва: пока он не
+    // закрылся, верхний портал удерживается в положении «done», чтобы два
+    // разлома не накладывались друг на друга.
+    let turnTarget = rawTurnTarget;
+    if (footActivePrev && turnTarget < 1) turnTarget = 1;
+    let turnDoneNow = true;
+
     if (turn && turn.w) {
-      const target = clamp01(sY / D);
       if (!turn.ready) {
-        turn.q = target;
+        turn.q = turnTarget;
         turn.ready = true;
       } else if (reduceMotion) {
-        turn.q = target;
-      } else if (turn.q !== target) {
+        turn.q = turnTarget;
+      } else if (turn.q !== turnTarget) {
         // Экспоненциальное сглаживание: разрыв «плывёт» за скроллом и мягко догоняет.
         const k = 1 - Math.exp(-dt / 110);
-        turn.q += (target - turn.q) * k;
-        if (Math.abs(target - turn.q) < 0.0006) turn.q = target;
+        turn.q += (turnTarget - turn.q) * k;
+        if (Math.abs(turnTarget - turn.q) < 0.0006) turn.q = turnTarget;
         else needMore = true;
       }
 
       const q = turn.q;
       const dq = doneQ();
       const done = q >= dq;
+      turnDoneNow = done;
       const p = portalP(q);
       const edgeVisible = p > 0 && !done;
 
@@ -1291,6 +1404,73 @@
       }
     }
 
+    // ---------- Нижний разрыв: лист → подвал ----------
+    if (footer && footer.w) {
+      const geom = footGeometry(sY);
+      updateFootFreeze(geom ? sY - geom.pinY : 0);
+      let target = geom && geom.span > 0 ? clamp01((sY - geom.pinY) / geom.span) : 0;
+      // Нижний проход не стартует, пока верхний портал не доиграл (при быстром
+      // прыжке скролла вниз сначала завершается верхний разрыв).
+      if (turn && turn.w && !turnDoneNow) target = 0;
+      if (!footer.ready) {
+        footer.q = target;
+        footer.ready = true;
+      } else if (reduceMotion) {
+        footer.q = target;
+      } else if (footer.q !== target) {
+        const k = 1 - Math.exp(-dt / 110);
+        footer.q += (target - footer.q) * k;
+        if (Math.abs(target - footer.q) < 0.0006) footer.q = target;
+        else needMore = true;
+      }
+
+      const qF = footer.q;
+      const doneF = qF >= doneQ();
+      const pF = portalP(qF);
+      const footEdge = pF > 0 && !doneF;
+      if (footEdge && !reduceMotion) {
+        footer.time += dt / 1000;
+        needMore = true;
+      } else if (!footEdge) {
+        footer.time = 0;
+      }
+
+      const frameF = footEdge && !reduceMotion ? String(Math.floor(footer.time * 30)) : '';
+      const keyF = doneF ? 'done' : qF <= 0 ? 'off' : footEdge ? qF.toFixed(4) + '|' + frameF : 'pre';
+      if (footer.lastKey !== keyF) {
+        footer.lastKey = keyF;
+        let ddt = 16.7;
+        if (footEdge && !reduceMotion) {
+          ddt = footer.drawTs ? Math.min(60, Math.max(1, now - footer.drawTs)) : 16.7;
+          footer.drawTs = now;
+        } else {
+          footer.drawTs = 0;
+        }
+        drawFooterFrame(footer, qF, footer.time, ddt);
+      }
+
+      const live = qF > 0;
+      if (footer.live !== live) {
+        footer.live = live;
+        if (footer.el) footer.el.classList.toggle('is-live', live);
+      }
+      if (doneF) {
+        setFootDone(true);
+        setFootRising(false);
+      } else if (footEdge) {
+        setFootDone(false);
+        setFootRising(true);
+        updateFootClip(footer.edgeB);
+      } else {
+        setFootDone(false);
+        setFootRising(false);
+      }
+
+      // Нижний разрыв только что закрылся на реверсе — будим верхний портал,
+      // который всё это время удерживался в done.
+      if (footer.q <= 0 && turn && turn.w && turn.q !== rawTurnTarget) needMore = true;
+    }
+
     if (needMore) requestTick();
   }
 
@@ -1303,11 +1483,10 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       bgCache.clear();
-      footerBgCache.clear();
       measure();
       prepareTurn();
       prepareSheets();
-      drawFooter();
+      prepareFooter();
       tick();
     }, 120);
   }
@@ -1316,6 +1495,8 @@
     reduceMotion = e.matches;
     if (turnEngine) turnEngine.reset();
     if (turn) { turn.lastKey = null; turn.time = 0; turn.drawTs = 0; }
+    if (footerEngine) footerEngine.reset();
+    if (footer) { footer.lastKey = null; footer.time = 0; footer.drawTs = 0; }
     requestTick();
   }
   if (reduceQuery.addEventListener) reduceQuery.addEventListener('change', onReduceChange);
@@ -1324,7 +1505,7 @@
   measure();
   prepareTurn();
   prepareSheets();
-  drawFooter();
+  prepareFooter();
   tick();
 
   window.addEventListener('scroll', requestTick, { passive: true });
