@@ -48,14 +48,20 @@
   const SPEEDS = [1, 2, 4, 8, 16];
 
   // ---- Состояние контроллера ----
+  function isCoarseDevice() {
+    const ua = navigator.userAgent || '';
+    const coarsePointer = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    return coarsePointer || /Android|iPhone|iPad|Mobile/i.test(ua);
+  }
   const CAM_DEFAULT = { theta: 0.42, phi: 0.24, dist: 17 };
   const CAM_PHI_MIN = -0.55, CAM_PHI_MAX = 1.22, CAM_DIST_MIN = 8, CAM_DIST_MAX = 110;
+  const CAM_PHI_DEAD = 0.07; // не даём камере останавливаться ровно в плоскости диска
   const TAN_BASE = Math.tan(25 * Math.PI / 180); // вертикальный FOV 50° в альбомной ориентации
   const camT = { theta: CAM_DEFAULT.theta, phi: CAM_DEFAULT.phi, dist: CAM_DEFAULT.dist };
   const cam = { theta: CAM_DEFAULT.theta, phi: CAM_DEFAULT.phi, dist: CAM_DEFAULT.dist };
   const state = {
     renderer: null, rendererKind: '', rendererInfo: null, token: 0, switching: false, fatal: false,
-    ready: false, viewW: 2, viewH: 2,
+    ready: false, viewW: 2, viewH: 2, desktop: !isCoarseDevice(),
     muted: false,
     qualityMode: 'heavy', resolvedQuality: 'heavy',
     fps: 60, fpsFrames: 0, fpsTime: 0,
@@ -72,14 +78,25 @@
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // ---- Качество рендера ----
+  function qualityModule() {
+    if (state.rendererKind === 'webgl' && window.BHWebGL) return window.BHWebGL;
+    return window.BHWebGPU || null;
+  }
   function qualityTable() {
-    if (state.rendererKind === 'webgl' && window.BHWebGL) return window.BHWebGL.QUALITY;
-    return window.BHWebGPU.QUALITY;
+    const mod = qualityModule();
+    if (!mod) return {};
+    const table = {};
+    for (let i = 0; i < QUALITY_KEYS.length; i++) {
+      const key = QUALITY_KEYS[i];
+      table[key] = typeof mod.profileFor === 'function'
+        ? mod.profileFor(key, state.desktop)
+        : ((mod.QUALITY && (mod.QUALITY[key] || mod.QUALITY.heavy)) || null);
+    }
+    return table;
   }
   function resolveQuality(mode) {
     if (mode !== 'auto') return QUALITY_KEYS.indexOf(mode) >= 0 ? mode : 'heavy';
-    const ua = navigator.userAgent || '';
-    const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|Mobile/i.test(ua);
+    const coarse = isCoarseDevice();
     const cores = navigator.hardwareConcurrency || 4;
     const mem = navigator.deviceMemory || 4;
     if (cores <= 4 || mem <= 3) return 'light';
@@ -96,9 +113,8 @@
       : '«' + QUALITY_LABELS[state.resolvedQuality] + '»';
     if (!q) return 'Ожидание рендера…';
     const details = state.rendererKind === 'webgl'
-      ? q.steps + ' шагов луча, ' + q.octaves + ' окт. шума, до ' + q.particles + ' частиц, масштаб ' + Math.round(q.scale * 100) + '%'
-      : q.steps + ' шагов луча, ' + q.octaves + ' окт. шума, ' + q.bloomIters + ' итер. bloom, ' +
-        Math.round(q.particleFrac * 100) + '% частиц, масштаб ' + Math.round(q.scale * 100) + '%';
+      ? q.steps + ' шагов луча, ' + q.octaves + ' окт. шума, масштаб ' + Math.round(q.scale * 100) + '%'
+      : q.steps + ' шагов луча, ' + q.octaves + ' окт. шума, ' + q.bloomIters + ' итер. bloom, масштаб ' + Math.round(q.scale * 100) + '%';
     return kind + ' · ' + mode + ': ' + details + '. Настройки сами не меняются — при просадке FPS появится предупреждение.';
   }
   function syncQualityUI() {
@@ -144,7 +160,7 @@
     const w = Math.round(r.width), h = Math.round(r.height);
     state.viewW = w; state.viewH = h;
     const dpr = Math.min(2.5, window.devicePixelRatio || 1);
-    if (state.renderer) state.renderer.resize(w, h, dpr, state.resolvedQuality);
+    if (state.renderer) state.renderer.resize(w, h, dpr, state.resolvedQuality, state.desktop ? 1 : 0);
   }
   function freshCanvas() {
     const old = $('bh-canvas') || renderCanvas;
@@ -512,7 +528,6 @@
     if (el.end) el.end.hidden = true;
     if (el.start) el.start.hidden = true;
     sim.start();
-    try { state.renderer.resetParticles(); } catch (e) {}
     state.grace = 0; state.lowTime = 0; state.goodTime = 0;
     state.cooldownUntil = 0;
     hideWarn(false);
@@ -539,7 +554,6 @@
       if (el.start) el.start.hidden = true;
       if (el.end) el.end.hidden = true;
       sim.triggerQuasar();
-      try { state.renderer.resetParticles(); } catch (e) {}
       state.grace = 0;
     } else {
       sim.triggerQuasar();
@@ -739,7 +753,18 @@
       const dx = e.clientX - gesture.lastX, dy = e.clientY - gesture.lastY;
       gesture.lastX = e.clientX; gesture.lastY = e.clientY;
       camT.theta -= dx * 0.006;
-      camT.phi = clamp(camT.phi + dy * 0.0045, CAM_PHI_MIN, CAM_PHI_MAX);
+      {
+        const delta = dy * 0.0045;
+        const next = clamp(camT.phi + delta, CAM_PHI_MIN, CAM_PHI_MAX);
+        if (next > -CAM_PHI_DEAD && next < CAM_PHI_DEAD) {
+          // Перескок через плоскость диска: ровно с ребра диск выглядит линией.
+          if (delta > 0) camT.phi = CAM_PHI_DEAD;
+          else if (delta < 0) camT.phi = -CAM_PHI_DEAD;
+          else camT.phi = camT.phi >= 0 ? CAM_PHI_DEAD : -CAM_PHI_DEAD;
+        } else {
+          camT.phi = next;
+        }
+      }
       if (Math.abs(camT.theta) > 2000) { camT.theta %= TAU; cam.theta %= TAU; }
     }
   }
@@ -929,7 +954,7 @@
         phase: sim.phase, paused: sim.paused, fill: sim.fill, simTime: sim.simTime, quasarT: sim.quasarT,
         qualityMode: state.qualityMode, resolvedQuality: state.resolvedQuality,
         muted: state.muted, fps: state.fps, fatal: state.fatal, warnVisible: state.warnVisible,
-        endShown: state.endShown, rendererKind: state.rendererKind, ready: state.ready
+        endShown: state.endShown, rendererKind: state.rendererKind, ready: state.ready, desktop: state.desktop
       };
     },
     get camera() {
