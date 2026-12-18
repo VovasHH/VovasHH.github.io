@@ -12,6 +12,12 @@
   <link rel="stylesheet" href="css/style.css">
   <script src="js/config.js" defer></script>
   <script src="js/site.js" defer></script>
+  <script src="js/bh-sim.js" defer></script>
+  <script src="js/bh-audio.js" defer></script>
+  <script src="js/bh-wgsl.js" defer></script>
+  <script src="js/bh-webgpu.js" defer></script>
+  <script src="js/bh-glsl.js" defer></script>
+  <script src="js/bh-webgl.js" defer></script>
   <script src="js/game.js" defer></script>
   <script src="js/cloth-tear.js" defer></script>
   <script src="js/cosmic-edge.js" defer></script>
@@ -40,7 +46,7 @@
       <div class="container page-head">
         <span class="eyebrow">эксперименты</span>
         <h1 class="page-title">Играть</h1>
-        <p class="page-lead">Здесь живут мои браузерные эксперименты. Первая игра уже в разработке — а пока загляни в звёздное поле.</p>
+        <p class="page-lead">Здесь живут мои браузерные эксперименты. Запусти симуляцию чёрной дыры: раскалённый аккреционный диск закручивается вокруг горизонта, а пространство линзирует звёздное небо. Вращай камеру, приближай и отдаляй — когда масса диска дойдёт до предела, вспыхнет квазар.</p>
       </div>
       <canvas class="turn-canvas" data-seed="21" aria-hidden="true"></canvas>
     </section>
@@ -52,13 +58,125 @@
       </div>
       <div class="sheet-body">
         <section class="container section-tight">
-          <div class="game-stage reveal" id="game-stage">
-            <canvas id="game-canvas" aria-label="Анимированное звёздное поле"></canvas>
-            <div class="game-overlay">
-              <div>
-                <span class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> скоро</span>
-                <h2 class="game-title">Здесь скоро появится <span class="grad">игра</span></h2>
-                <p class="game-sub">Идея уже есть — осталось собрать её в браузере. Пока что тут просто летят звёзды.</p>
+          <div class="bh-app reveal" id="bh-app">
+            <div class="bh-viewport" id="bh-viewport">
+              <canvas class="bh-canvas" id="bh-canvas" aria-label="Симуляция чёрной дыры"></canvas>
+
+              <div class="bh-hud">
+                <div class="bh-hud-row bh-hud-top">
+                  <div class="bh-tags">
+                    <span class="bh-tag" id="bh-phase">ожидание</span>
+                    <span class="bh-tag bh-tag-dim" id="bh-renderer">рендер…</span>
+                  </div>
+                  <div class="bh-tags">
+                    <span class="bh-tag bh-tag-dim" id="bh-fps">— fps</span>
+                    <button class="bh-chip" id="bh-sound" type="button" aria-pressed="true">Звук: вкл</button>
+                  </div>
+                </div>
+                <div class="bh-hud-row bh-hud-bottom">
+                  <div class="bh-meter">
+                    <div class="bh-meter-head"><span>Масса диска</span><strong id="bh-mass-pct">0%</strong></div>
+                    <div class="bh-meter-bar"><i id="bh-mass-bar"></i></div>
+                    <p class="bh-hint" id="bh-hint">Нажми «Запустить симуляцию»</p>
+                  </div>
+                  <div class="bh-clock">
+                    <span class="bh-clock-label">Время</span>
+                    <strong id="bh-time">00:00</strong>
+                    <small id="bh-eta">до вспышки ≈ 15:00</small>
+                  </div>
+                </div>
+              </div>
+
+              <div class="bh-warn" id="bh-warn" hidden>
+                <span id="bh-warn-text">Низкий FPS</span>
+                <button class="bh-chip bh-chip-hot" id="bh-warn-reduce" type="button">Снизить качество</button>
+                <button class="bh-chip" id="bh-warn-close" type="button" aria-label="Скрыть предупреждение">×</button>
+              </div>
+              <div class="bh-toast" id="bh-toast" role="status" aria-live="polite"></div>
+
+              <div class="bh-overlay bh-overlay-start" id="bh-start">
+                <div class="bh-overlay-card">
+                  <span class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> симуляция</span>
+                  <h2 class="bh-title">Чёрная <span class="grad">дыра</span></h2>
+                  <p class="bh-lead">Аккреционный диск из раскалённой пыли и света, искривление пространства и тонкое пылевое кольцо у фотонной сферы. Вращай камеру, приближай и отдаляй — когда масса диска дойдёт до предела, родится квазар.</p>
+                  <button class="btn btn-primary bh-start-btn" id="bh-start-btn" type="button" disabled>Подготовка GPU…</button>
+                  <p class="bh-load" id="bh-load-note">Инициализация рендера…</p>
+                </div>
+              </div>
+
+              <div class="bh-overlay bh-overlay-end" id="bh-end" hidden>
+                <div class="bh-overlay-card">
+                  <span class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> квазар</span>
+                  <h2 class="bh-title">Вспышка <span class="grad">квазара</span></h2>
+                  <p class="bh-lead" id="bh-end-stats">…</p>
+                  <button class="btn btn-primary bh-start-btn" id="bh-restart-btn" type="button">Запустить снова</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="bh-dock">
+              <div class="bh-dock-row">
+                <button class="bh-btn" id="bh-play" type="button" disabled>Пауза</button>
+                <div class="bh-seg" id="bh-speed" role="group" aria-label="Скорость времени">
+                  <button type="button" data-speed="1" class="is-active" aria-pressed="true">1×</button>
+                  <button type="button" data-speed="2" aria-pressed="false">2×</button>
+                  <button type="button" data-speed="4" aria-pressed="false">4×</button>
+                  <button type="button" data-speed="8" aria-pressed="false">8×</button>
+                  <button type="button" data-speed="16" aria-pressed="false">16×</button>
+                </div>
+                <button class="bh-btn" id="bh-cam-reset" type="button">Сбросить камеру</button>
+                <button class="bh-btn" id="bh-fullscreen" type="button">Во весь экран</button>
+                <button class="bh-btn" id="bh-settings-toggle" type="button" aria-expanded="false" aria-controls="bh-settings">Настройки</button>
+              </div>
+
+              <div class="bh-settings" id="bh-settings" hidden>
+                <div class="bh-setting-block">
+                  <span class="bh-setting-title">Качество рендера</span>
+                  <div class="bh-seg bh-seg-wrap" id="bh-quality" role="group" aria-label="Качество рендера">
+                    <button type="button" data-quality="auto" aria-pressed="false">Авто</button>
+                    <button type="button" data-quality="light" aria-pressed="false">Лёгкий</button>
+                    <button type="button" data-quality="medium" aria-pressed="false">Средний</button>
+                    <button type="button" data-quality="heavy" class="is-active" aria-pressed="true">Тяжёлый</button>
+                  </div>
+                  <p class="bh-setting-note" id="bh-quality-note">…</p>
+                </div>
+
+                <div class="bh-setting-block">
+                  <span class="bh-setting-title">Пресеты</span>
+                  <div class="bh-preset-row" id="bh-presets" role="group" aria-label="Пресеты">
+                    <button type="button" class="bh-btn" data-preset="gargantua">Гаргантюа</button>
+                    <button type="button" class="bh-btn" data-preset="quasar">Квазар</button>
+                    <button type="button" class="bh-btn" data-preset="minimal">Минимал</button>
+                  </div>
+                </div>
+
+                <div class="bh-sliders">
+                  <label class="bh-slider" for="bh-set-mass">
+                    <span class="bh-slider-top"><span>Масса чёрной дыры</span><output id="bh-val-mass" for="bh-set-mass">1.00×</output></span>
+                    <input type="range" id="bh-set-mass" data-setting="mass" min="0.6" max="1.8" step="0.01" value="1">
+                  </label>
+                  <label class="bh-slider" for="bh-set-spin">
+                    <span class="bh-slider-top"><span>Спин (вращение)</span><output id="bh-val-spin" for="bh-set-spin">0.35</output></span>
+                    <input type="range" id="bh-set-spin" data-setting="spin" min="0" max="0.95" step="0.01" value="0.35">
+                  </label>
+                  <label class="bh-slider" for="bh-set-dust">
+                    <span class="bh-slider-top"><span>Плотность диска</span><output id="bh-val-dust" for="bh-set-dust">1.00×</output></span>
+                    <input type="range" id="bh-set-dust" data-setting="dust" min="0.2" max="2" step="0.05" value="1">
+                  </label>
+                  <label class="bh-slider" for="bh-set-brightness">
+                    <span class="bh-slider-top"><span>Яркость диска</span><output id="bh-val-brightness" for="bh-set-brightness">1.00×</output></span>
+                    <input type="range" id="bh-set-brightness" data-setting="brightness" min="0.5" max="1.8" step="0.01" value="1">
+                  </label>
+                  <label class="bh-slider" for="bh-set-temperature">
+                    <span class="bh-slider-top"><span>Температура диска</span><output id="bh-val-temperature" for="bh-set-temperature">1.00×</output></span>
+                    <input type="range" id="bh-set-temperature" data-setting="temperature" min="0.5" max="1.8" step="0.01" value="1">
+                  </label>
+                  <label class="bh-slider" for="bh-set-accel">
+                    <span class="bh-slider-top"><span>Скорость набора массы</span><output id="bh-val-accel" for="bh-set-accel">1.00×</output></span>
+                    <input type="range" id="bh-set-accel" data-setting="accel" min="0.25" max="3" step="0.05" value="1">
+                  </label>
+                </div>
+                <p class="bh-setting-note">Настройки применяются сразу и на лету. «Скорость набора массы» вместе с множителем времени задаёт длительность пути до квазара: на 1× и 1.00× — около 15 минут.</p>
               </div>
             </div>
           </div>
