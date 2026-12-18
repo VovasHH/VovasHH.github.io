@@ -50,20 +50,26 @@
     return smoothstep(phase, 0, inEnd) * (1 - smoothstep(phase, outStart, 0.985));
   }
 
-  // Случайное «дыхание» разрыва: значение держится, затем за fade секунд
-  // плавно переходит к новой случайной цели. Моменты смены и цели зависят от
-  // номера цикла, а промежутки между сменами слегка дрожат — движение не
-  // повторяется ни по периоду, ни по высоте. При time = 0 — статичный снимок.
-  function holdRandom(id, salt, time, pMin, pMax, fade, vMin, vMax) {
+  // Случайное «дыхание» разрыва: значение держится, затем плавно переходит
+  // к новой случайной цели. Моменты смены и цели зависят от номера цикла, а
+  // промежутки между сменами слегка дрожат — движение не повторяется ни по
+  // периоду, ни по высоте. Время перехода у каждой смены своё, случайное в
+  // пределах [fadeMin, fadeMax] секунд: от короткого плавного до подольше,
+  // но всегда с паузой до следующей смены. При time = 0 — статичный снимок.
+  function holdRandom(id, salt, time, pMin, pMax, fadeMin, fadeMax, vMin, vMax) {
     const period = pMin + hash(id * 37.19 + 0.37, salt) * (pMax - pMin);
     const phase = hash(id * 37.19 + 0.71, salt + 1.7) * period;
     const tt = time + phase;
-    const when = (k) => k * period + (hash(id * 53.11 + k * 77.07, salt + 3.7) - 0.5) * period * 0.6;
+    // Разброс моментов смены ±0.18 периода: соседние переходы не накладываются.
+    const when = (k) => k * period + (hash(id * 53.11 + k * 77.07, salt + 3.7) - 0.5) * period * 0.36;
     let k = Math.max(0, Math.floor(tt / period));
     while (k > 0 && when(k) > tt) k--;
     while (when(k + 1) <= tt) k++;
     const val = (idx) => vMin + hash(id * 71.31 + idx * 101.73 + 5.1, salt + 7.3) * (vMax - vMin);
     if (k <= 0) return val(0);
+    // Переход не длиннее 78% промежутка до следующей смены, чтобы оставалась пауза.
+    const gap = when(k + 1) - when(k);
+    const fade = Math.min(fadeMin + hash(id * 29.41 + k * 61.37, salt + 13.9) * (fadeMax - fadeMin), gap * 0.78);
     const f = smoothstep(tt - when(k), 0, fade);
     const prev = val(k - 1), cur = val(k);
     return prev + (cur - prev) * f;
@@ -764,20 +770,21 @@
       const nK = notches.length, nM = micro.length;
       // Языки, трещины и зазубрины меняют высоту и ширину случайными
       // удержаниями: без синусоидального периода, каждая смена — к новой
-      // случайной цели через случайный промежуток.
+      // случайной цели через случайный промежуток, а время самого перехода
+      // каждый раз своё — от короткого плавного до подольше.
       const sN = seed * 0.137 + 3.3 + (sc.mode === 1 ? 41.7 : 0);
       for (let j = 0; j < nK; j++) {
         const n = notches[j];
-        n.dyn = holdRandom(n.id, sN, T, 1.6, 4.2, 0.55, 0.24, 1.0);
-        n.wl = n.wL * holdRandom(n.id + 13.1, sN + 19.1, T, 2.2, 4.8, 0.55, 0.84, 1.12);
-        n.wr = n.wR * holdRandom(n.id + 29.7, sN + 37.3, T, 2.2, 4.8, 0.55, 0.84, 1.12);
+        n.dyn = holdRandom(n.id, sN, T, 1.6, 4.2, 0.75, 1.9, 0.24, 1.0);
+        n.wl = n.wL * holdRandom(n.id + 13.1, sN + 19.1, T, 2.2, 4.8, 0.85, 2.0, 0.84, 1.12);
+        n.wr = n.wR * holdRandom(n.id + 29.7, sN + 37.3, T, 2.2, 4.8, 0.85, 2.0, 0.84, 1.12);
       }
       const sM = seed * 0.211 + 7.1 + (sc.mode === 1 ? 29.3 : 0);
       for (let j = 0; j < nM; j++) {
         const m = micro[j];
-        m.dyn = holdRandom(m.id, sM, T, 1.2, 3.2, 0.38, 0.25, 1.0);
-        m.wl = m.wL * holdRandom(m.id + 17.3, sM + 11.9, T, 1.6, 3.6, 0.42, 0.85, 1.14);
-        m.wr = m.wR * holdRandom(m.id + 31.1, sM + 23.7, T, 1.6, 3.6, 0.42, 0.85, 1.14);
+        m.dyn = holdRandom(m.id, sM, T, 1.2, 3.2, 0.55, 1.25, 0.25, 1.0);
+        m.wl = m.wL * holdRandom(m.id + 17.3, sM + 11.9, T, 1.6, 3.6, 0.6, 1.35, 0.85, 1.14);
+        m.wr = m.wR * holdRandom(m.id + 31.1, sM + 23.7, T, 1.6, 3.6, 0.6, 1.35, 0.85, 1.14);
       }
       const s0 = seed * 1.37 + 2.1, s1 = seed * 2.91 + 5.3, s2 = seed * 4.13 + 9.7;
       // Медленный «разгон/торможение» бега волн: сдвиг координаты шума во
