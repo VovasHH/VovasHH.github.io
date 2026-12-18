@@ -430,6 +430,18 @@
 
     const state = { posts: [], index: 0, open: false, lastFocus: null };
 
+    // Системный «Назад» на телефоне должен закрывать просмотрщик, а не уводить
+    // со страницы: при открытии добавляем шаг истории с тем же URL и меткой
+    // текущей загрузки (она отличает шаг, оставшийся от прошлой загрузки).
+    const LB_HISTORY_KEY = '__vovashLightbox';
+    const lbToken = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+    let lastOpen = null;
+    let closingByUi = false;
+    function ownsHistory() {
+      const s = window.history.state;
+      return !!(s && s[LB_HISTORY_KEY] === lbToken);
+    }
+
     function stopMedia() {
       const video = lbMedia.querySelector('video');
       if (video) {
@@ -632,10 +644,8 @@
       if (state.open && opts.onChange) opts.onChange(state.index, state.posts[state.index]);
     }
 
-    function open(posts, index) {
-      const list = Array.isArray(posts) ? posts.slice() : [];
-      if (!list.length) return;
-      state.posts = list;
+    function showOpen(posts, index) {
+      state.posts = posts;
       if (!state.open) state.lastFocus = document.activeElement;
       openAt(index | 0);
       lb.classList.add('is-open');
@@ -643,21 +653,80 @@
       document.body.classList.add('no-scroll');
       state.open = true;
       if (opts.onOpen) opts.onOpen(state.index, state.posts[state.index]);
-      btnClose.focus({ preventScroll: true });
+      // Фокус переносим на следующий кадр: сразу после добавления is-open слой
+      // ещё вычисляется как visibility:hidden из-за перехода, и focus() не срабатывает.
+      // Поэтому пробуем в каждом кадре, пока кнопка не станет видимой и не получит фокус.
+      let focusTries = 0;
+      const focusClose = () => {
+        if (!state.open) return;
+        btnClose.focus({ preventScroll: true });
+        if (document.activeElement !== btnClose && ++focusTries < 30) {
+          if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(focusClose);
+          else setTimeout(focusClose, 16);
+        }
+      };
+      if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(focusClose);
+      else setTimeout(focusClose, 0);
     }
 
-    function close() {
+    function open(posts, index) {
+      const list = Array.isArray(posts) ? posts.slice() : [];
+      if (!list.length) return;
+      if (!state.open) {
+        // Отдельный шаг истории на каждый показ: «Назад» закроет просмотрщик,
+        // а не уйдёт со страницы. Если pushState недоступен — показываем без
+        // шага истории, закрытие отработает как раньше.
+        try {
+          if (typeof history.pushState === 'function') {
+            const prev = history.state && typeof history.state === 'object' ? history.state : {};
+            const next = Object.assign({}, prev);
+            next[LB_HISTORY_KEY] = lbToken;
+            history.pushState(next, '', location.href);
+          }
+        } catch (e) { /* работаем без шага истории */ }
+      }
+      showOpen(list, index);
+    }
+
+    function finalizeClose() {
       if (!state.open) return;
       stopMedia();
       lb.classList.remove('is-open');
       lb.setAttribute('aria-hidden', 'true');
       document.body.classList.remove('no-scroll');
       state.open = false;
+      lastOpen = { posts: state.posts, index: state.index };
       if (state.lastFocus && typeof state.lastFocus.focus === 'function') {
         state.lastFocus.focus({ preventScroll: true });
       }
       if (opts.onClose) opts.onClose();
     }
+
+    // Закрытие крестиком / Esc / кликом по фону: если просмотрщик сидит на
+    // собственном шаге истории, сначала убираем этот шаг, а окончательно
+    // закрываемся в popstate — так не остаётся лишнего «пустого» шага.
+    function close() {
+      if (!state.open) return;
+      if (ownsHistory() && !closingByUi) {
+        closingByUi = true;
+        history.back();
+        return;
+      }
+      if (closingByUi) return;
+      finalizeClose();
+    }
+
+    // Навигация по истории: уход с открытого шага (назад или вперёд) закрывает
+    // просмотрщик без повторного history.back(); возврат вперёд на наш шаг
+    // снова показывает последний открытый пост.
+    window.addEventListener('popstate', () => {
+      if (state.open) {
+        closingByUi = false;
+        finalizeClose();
+      } else if (ownsHistory() && lastOpen) {
+        showOpen(lastOpen.posts, lastOpen.index);
+      }
+    });
 
     btnClose.addEventListener('click', close);
     btnPrev.addEventListener('click', () => openAt(state.index - 1));

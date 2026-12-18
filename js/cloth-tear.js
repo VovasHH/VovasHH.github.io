@@ -50,6 +50,25 @@
     return smoothstep(phase, 0, inEnd) * (1 - smoothstep(phase, outStart, 0.985));
   }
 
+  // Случайное «дыхание» разрыва: значение держится, затем за fade секунд
+  // плавно переходит к новой случайной цели. Моменты смены и цели зависят от
+  // номера цикла, а промежутки между сменами слегка дрожат — движение не
+  // повторяется ни по периоду, ни по высоте. При time = 0 — статичный снимок.
+  function holdRandom(id, salt, time, pMin, pMax, fade, vMin, vMax) {
+    const period = pMin + hash(id * 37.19 + 0.37, salt) * (pMax - pMin);
+    const phase = hash(id * 37.19 + 0.71, salt + 1.7) * period;
+    const tt = time + phase;
+    const when = (k) => k * period + (hash(id * 53.11 + k * 77.07, salt + 3.7) - 0.5) * period * 0.6;
+    let k = Math.max(0, Math.floor(tt / period));
+    while (k > 0 && when(k) > tt) k--;
+    while (when(k + 1) <= tt) k++;
+    const val = (idx) => vMin + hash(id * 71.31 + idx * 101.73 + 5.1, salt + 7.3) * (vMax - vMin);
+    if (k <= 0) return val(0);
+    const f = smoothstep(tt - when(k), 0, fade);
+    const prev = val(k - 1), cur = val(k);
+    return prev + (cur - prev) * f;
+  }
+
   // ---------- Шейдеры ----------
   const VERT_QUAD = [
     'attribute vec2 aPos;',
@@ -447,9 +466,12 @@
   // vPx / 420.0 — период и позиции звёзд совпадают с CSS-фоном.
   const STAR_TILE = 1024;
   const STAR_PERIOD = 420;
+  let starTileCache = null;
   function makeStarTile() {
+    if (starTileCache) return starTileCache;
     const c = document.createElement('canvas');
     c.width = c.height = STAR_TILE;
+    starTileCache = c;
     const ctx = c.getContext('2d');
     if (!ctx) return c;
     const k = STAR_TILE / STAR_PERIOD;
@@ -514,11 +536,8 @@
 
   function create(canvas, opts) {
     opts = opts || {};
-    // Сначала проверяем поддержку на отдельном canvas, чтобы не занять контекст
-    // настоящего canvas, если WebGL недоступен (нужен запасной 2D-режим).
-    const probe = document.createElement('canvas');
-    const pgl = probe.getContext('webgl') || probe.getContext('experimental-webgl');
-    if (!pgl) return null;
+    // Создаём контекст сразу на целевом canvas: лишний пробный WebGL-контекст
+    // не нужен, а при неудаче canvas остаётся доступным для 2D-фолбэка.
     const glOpts = { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' };
     const gl = canvas.getContext('webgl', glOpts) || canvas.getContext('experimental-webgl', glOpts);
     if (!gl) return null;
@@ -678,19 +697,19 @@
         if (r0 < 0.52) {
           // Тёмный язык, свисающий в лист.
           wK = 0.16 + r1 * 0.16;
-          aK = 0.45 + r2 * 0.80;
+          aK = 0.36 + r2 * 0.50;
           powK = 0.90 + r1 * 0.50;
           sign = 1;
         } else if (r0 < 0.74) {
           // Узкая световая трещина, пробивающая тьму.
           wK = 0.030 + r1 * 0.045;
-          aK = 0.58 + r2 * 0.72;
+          aK = 0.42 + r2 * 0.46;
           powK = 1.15 + r1 * 0.55;
           sign = -1;
         } else {
           // Средний рваный выступ.
           wK = 0.08 + r1 * 0.085;
-          aK = 0.32 + r2 * 0.48;
+          aK = 0.24 + r2 * 0.34;
           powK = 0.95 + r1 * 0.55;
           sign = r5 < 0.72 ? 1 : -1;
         }
@@ -698,11 +717,10 @@
         const wL = half * (0.50 + r3 * 1.0);
         const wR = half * (0.50 + r4 * 1.0);
         notches.push({
+          id: i + 1,
           cx: ((i + 0.10 + r6 * 0.80) / K) * w,
-          wL: wL, wR: wR,
+          wL: wL, wR: wR, wl: wL, wr: wR,
           a: sign * aK, pow: powK,
-          sp: 0.35 + r2 * 0.95,
-          ph: r3 * 6.2832 + i * 1.31,
           dyn: 1
         });
       }
@@ -716,14 +734,14 @@
       for (let i = 0; i < M; i++) {
         const r0 = rng(), r1 = rng(), r2 = rng(), r3 = rng(), r4 = rng();
         const half = cellM * (0.12 + r0 * 0.20);
+        const wL = half * (0.55 + r1 * 0.9);
+        const wR = half * (0.55 + r2 * 0.9);
         micro.push({
+          id: i + 211,
           cx: ((i + 0.08 + r3 * 0.84) / M) * w,
-          wL: half * (0.55 + r1 * 0.9),
-          wR: half * (0.55 + r2 * 0.9),
-          a: (r4 < 0.58 ? 1 : -1) * (0.05 + r1 * 0.14),
+          wL: wL, wR: wR, wl: wL, wr: wR,
+          a: (r4 < 0.58 ? 1 : -1) * (0.04 + r1 * 0.10),
           pow: 1.30 + r2 * 0.60,
-          sp: 0.75 + r3 * 1.6,
-          ph: r4 * 6.2832 + i * 2.17,
           dyn: 1
         });
       }
@@ -739,60 +757,78 @@
       const w = sc.w, h = sc.h, seed = sc.seed;
       const k1 = 6.2831853 / (w * 0.62 + 200);
       const k2 = 6.2831853 / (w * 0.31 + 140);
-      const k3 = 6.2831853 / (w * 0.15 + 90);
-      const ph1 = seed * 1.7 + q * 3.1 + T * 0.55;
       const ph2 = seed * 2.9 - q * 5.0 - T * 0.8;
       const ph3 = seed * 0.6 + q * 7.3 + T * 1.15;
       const env = 0.55 + 0.45 * smoothstep(p, 0.02, 0.28);
       const notches = sc.notches, micro = sc.micro;
       const nK = notches.length, nM = micro.length;
+      // Языки, трещины и зазубрины меняют высоту и ширину случайными
+      // удержаниями: без синусоидального периода, каждая смена — к новой
+      // случайной цели через случайный промежуток.
+      const sN = seed * 0.137 + 3.3 + (sc.mode === 1 ? 41.7 : 0);
       for (let j = 0; j < nK; j++) {
         const n = notches[j];
-        n.dyn = 0.52 + 0.48 * Math.sin(T * n.sp + n.ph);
+        n.dyn = holdRandom(n.id, sN, T, 1.6, 4.2, 0.55, 0.24, 1.0);
+        n.wl = n.wL * holdRandom(n.id + 13.1, sN + 19.1, T, 2.2, 4.8, 0.55, 0.84, 1.12);
+        n.wr = n.wR * holdRandom(n.id + 29.7, sN + 37.3, T, 2.2, 4.8, 0.55, 0.84, 1.12);
       }
+      const sM = seed * 0.211 + 7.1 + (sc.mode === 1 ? 29.3 : 0);
       for (let j = 0; j < nM; j++) {
         const m = micro[j];
-        m.dyn = 0.55 + 0.45 * Math.sin(T * m.sp + m.ph);
+        m.dyn = holdRandom(m.id, sM, T, 1.2, 3.2, 0.38, 0.25, 1.0);
+        m.wl = m.wL * holdRandom(m.id + 17.3, sM + 11.9, T, 1.6, 3.6, 0.42, 0.85, 1.14);
+        m.wr = m.wR * holdRandom(m.id + 31.1, sM + 23.7, T, 1.6, 3.6, 0.42, 0.85, 1.14);
       }
       const s0 = seed * 1.37 + 2.1, s1 = seed * 2.91 + 5.3, s2 = seed * 4.13 + 9.7;
+      // Медленный «разгон/торможение» бега волн: сдвиг координаты шума во
+      // времени не даёт слоям пересекать узлы шума по расписанию.
+      const dw1 = (noise1(T * 0.39 + 17.3, seed + 67.1) - 0.5) * 1.5;
+      const dw2 = (noise1(T * 0.47 + 29.7, seed + 73.7) - 0.5) * 1.3;
+      const dw3 = (noise1(T * 0.61 + 43.1, seed + 79.3) - 0.5) * 1.0;
       let minY = 1e9, maxY = -1e9;
       for (let i = 0; i < SEAM_N; i++) {
         const x = (i / (SEAM_N - 1)) * w;
-        const wave = 0.60 * Math.sin(x * k1 + ph1) + 0.30 * Math.sin(x * k2 + ph2) + 0.18 * Math.sin(x * k3 + ph3);
+        // Бегущая волна — не синусы с постоянным периодом, а гладкие полосы
+        // шума, ползущие вдоль шва с разной скоростью и в разные стороны:
+        // ни в одной точке высота не повторяется через равный промежуток.
+        const wave = 1.45 * (noise1(x * 0.0022 + T * 0.12 + dw1, seed + 31.7) - 0.5) +
+                     0.90 * (noise1(x * 0.0050 - T * 0.20 + dw2, seed + 43.1) - 0.5) +
+                     0.50 * (noise1(x * 0.0115 + T * 0.30 + dw3, seed + 57.9) - 0.5);
         // Рвань вдоль линии: сравнительно высокочастотная и невысокая, чтобы
         // силуэт не превращался в плавные «горные хребты» — крупную форму
         // задают языки и трещины, а не низкочастотный рельеф.
         const ragC = ((noise1(x * 0.017 + s0, seed) - 0.5) * 0.34 +
                       (noise1(x * 0.047 + s1, seed + 3) - 0.5) * 0.30 +
                       (noise1(x * 0.125 + s2, seed + 7) - 0.5) * 0.20 +
-                      (noise1(x * 0.34 + s0 * 1.7, seed + 13) - 0.5) * 0.10) * amp * 0.85;
+                      (noise1(x * 0.34 + s0 * 1.7, seed + 13) - 0.5) * 0.10) * amp * 0.65;
         let tooth = 0;
         for (let j = 0; j < nK; j++) {
           const n = notches[j];
-          if (x > n.cx - n.wL && x < n.cx + n.wR) {
-            const t = x < n.cx ? (x - (n.cx - n.wL)) / n.wL : ((n.cx + n.wR) - x) / n.wR;
+          if (x > n.cx - n.wl && x < n.cx + n.wr) {
+            const t = x < n.cx ? (x - (n.cx - n.wl)) / n.wl : ((n.cx + n.wr) - x) / n.wr;
             tooth += n.a * n.dyn * Math.pow(t, n.pow);
           }
         }
         for (let j = 0; j < nM; j++) {
           const m = micro[j];
-          if (x > m.cx - m.wL && x < m.cx + m.wR) {
-            const t = x < m.cx ? (x - (m.cx - m.wL)) / m.wL : ((m.cx + m.wR) - x) / m.wR;
+          if (x > m.cx - m.wl && x < m.cx + m.wr) {
+            const t = x < m.cx ? (x - (m.cx - m.wl)) / m.wl : ((m.cx + m.wr) - x) / m.wr;
             tooth += m.a * m.dyn * Math.pow(t, m.pow);
           }
         }
         const jit = (hash(i * 1.713 + 0.37, seed + 31) - 0.5) * 1.6;
-        const y = E + env * (amp * 0.42 * wave + ragC + tooth * amp) + jit;
+        const ySm = E + env * amp * 0.32 * wave;
+        const y = ySm + env * (ragC + tooth * amp) + jit;
         seamF[i] = y;
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
         const y16 = Math.round(clamp(y / h, 0, 1) * 65535);
         seamU8[i * 4] = (y16 >> 8) & 255;
         seamU8[i * 4 + 1] = y16 & 255;
-        const fold = clamp01(0.5 + 0.30 * Math.sin(x * k2 - ph2 + 0.7) + 0.25 * Math.sin(x * k1 + ph3 * 0.5) + 0.32 * tooth * env);
+        const flick = noise1(x * 0.019 + s0 + T * 0.11, seed + 89.7) - 0.5;
+        const fold = clamp01(0.5 + 0.20 * Math.sin(x * k2 - ph2 + 0.7) + 0.16 * Math.sin(x * k1 + ph3 * 0.5) + 0.32 * tooth * env + 0.42 * flick);
         seamU8[i * 4 + 2] = Math.round(fold * 255);
-        const ysm = E + env * amp * 0.42 * wave;
-        seamU8[i * 4 + 3] = Math.round(clamp(ysm / h, 0, 1) * 255);
+        seamU8[i * 4 + 3] = Math.round(clamp(ySm / h, 0, 1) * 255);
       }
       seamW = w;
       seamMinY = minY;

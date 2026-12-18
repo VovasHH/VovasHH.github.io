@@ -134,7 +134,12 @@
     view.w = w;
     view.h = h;
     // Размах рваного шва вверх-вниз и высота узких выступов-лоскутов.
-    view.amp = Math.max(76, Math.min(140, Math.round(h * 0.125)));
+    // На телефоне вертикальный размах ограничиваем ещё и шириной экрана:
+    // на узком экране высокие языки выглядят непропорционально крупными.
+    const ampByH = Math.round(h * 0.125);
+    view.amp = isHandheld()
+      ? Math.max(52, Math.min(140, ampByH, Math.round(w * 0.16)))
+      : Math.max(76, Math.min(140, ampByH));
     view.spike = Math.round(view.amp * 0.85);
     // Насколько шов с выступами и островками выходит за базовую линию (выход
     // за верх экрана в конце прохода — чтобы кадр перед раскрытием был чистым
@@ -165,8 +170,45 @@
       return null;
     }
   }
-  const turnEngine = makeEngine(turnCanvas);
-  const footerEngine = makeEngine(footerCanvas);
+  // Движки создаются лениво: на старте страницы не тратим время на компиляцию
+  // двух WebGL-программ и текстуры звёзд. Первый вызов происходит, когда
+  // портал реально появляется в кадре, либо заранее в простое (scheduleWarmup).
+  let turnEngine = null;
+  let turnEngineTried = false;
+  let footerEngine = null;
+  let footerEngineTried = false;
+  function getTurnEngine() {
+    if (!turnEngineTried) {
+      turnEngineTried = true;
+      turnEngine = makeEngine(turnCanvas);
+    }
+    return turnEngine;
+  }
+  function getFooterEngine() {
+    if (!footerEngineTried) {
+      footerEngineTried = true;
+      footerEngine = makeEngine(footerCanvas);
+    }
+    return footerEngine;
+  }
+
+  // Прогрев движков после загрузки страницы, в простое: сначала верхний
+  // портал, затем подвал — чтобы первый скролл к разрыву не подвисал на
+  // компиляции шейдеров, а сама загрузка не блокировалась.
+  let warmScheduled = false;
+  function scheduleWarmup() {
+    if (warmScheduled) return;
+    warmScheduled = true;
+    const idle = typeof window.requestIdleCallback === 'function'
+      ? (fn) => window.requestIdleCallback(fn, { timeout: 1800 })
+      : (fn) => setTimeout(fn, 320);
+    idle(() => {
+      getTurnEngine();
+      idle(() => {
+        getFooterEngine();
+      });
+    });
+  }
 
   // Порог прогресса, начиная с которого разрыв полностью ушёл за верх экрана.
   function doneQ() { return 0.9995; }
@@ -935,7 +977,7 @@
     seed: Number(turnCanvas.dataset.seed) || 1,
     w: 0, h: 0, dpr: 1,
     q: 0, time: 0, ready: false, lastKey: null, done: false,
-    drawTs: 0,
+    drawTs: 0, drawn2d: false,
     edgeT: 1e5,
     // Интерактивные элементы старого экрана (кнопки TikTok/Steam и т.п.):
     // клики по ним выключаются только когда кромка портала доползла до них.
@@ -998,7 +1040,7 @@
     noteEl: footerEl ? footerEl.querySelector('.footer-inner') : null,
     seed: Number(footerCanvas.dataset.seed) || 1,
     w: 0, h: 0, dpr: 1,
-    q: 0, time: 0, ready: false, lastKey: null, drawTs: 0,
+    q: 0, time: 0, ready: false, lastKey: null, drawTs: 0, drawn2d: false,
     seamTop: 1e5, seamNote: 1e5, live: false,
     noteVal: 0, noteReady: false, noteOp: ''
   } : null;
@@ -1151,33 +1193,41 @@
   // снизу плавно проявляется портал (fadeIn 0..1 за PORTAL_FADE_IN доли p);
   // q = 1 — разрыв ушёл за верх, виден чистый фон листа.
   function drawTurn(t, q, time, dt) {
+    const w = t.w, h = t.h, dpr = t.dpr;
+    const done = q >= doneQ();
+    const p = portalP(q);
+    // Портал вне кадра (ещё не начался или уже ушёл за верх): движок не
+    // создаём — только гасим прошлый кадр, если он уже был нарисован.
+    if (done || p <= 0) {
+      if (turnEngine) {
+        turnEngine.clear();
+      } else if (t.drawn2d) {
+        const ctx = t.canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, t.canvas.width, t.canvas.height);
+        }
+      }
+      t.drawn2d = false;
+      t.edgeT = done ? -1e5 : h + 400;
+      t.tops = null;
+      return;
+    }
+
     const place = sheetBgPlace(t);
     const bg = place ? place.bg : getBg(t.seed, t.w, t.h, t.dpr);
     const bgTop = place ? place.top : 0;
     const bgH = place ? place.h : t.h;
     const ranges = turnItemRanges(t);
 
-    if (turnEngine) {
-      const w = t.w, h = t.h, dpr = t.dpr;
-      if (q >= doneQ()) {
-        turnEngine.clear();
-        t.edgeT = -1e5;
-        t.tops = null;
-        return;
-      }
-      const p = portalP(q);
-      if (p <= 0) {
-        // Портал ещё не начался: холст прозрачный, виден только старый экран.
-        turnEngine.clear();
-        t.edgeT = h + 400;
-        t.tops = null;
-        return;
-      }
+    // Движок создаётся лениво — только когда портал реально виден в кадре.
+    const engine = getTurnEngine();
+    if (engine) {
       const reduce = reduceMotion;
       // От низа экрана со стартовым запасом lead (портал уже чуть входит в кадр,
       // пока проявляется) до верха с запасом reach (шов полностью уходит за верх).
       const E = (h + view.lead) - p * (h + view.lead + view.reach);
-      const res = turnEngine.drawTurn({
+      const res = engine.drawTurn({
         w: w, h: h, dpr: dpr, seed: t.seed,
         bg: bg, bgTop: bgTop, bgH: bgH,
         q: q, p: p, E: E, amp: view.amp, fadeIn: portalFadeIn(p),
@@ -1186,11 +1236,13 @@
       });
       t.edgeT = res.edgeT;
       t.tops = res.rangeTops || null;
+      t.drawn2d = false;
       return;
     }
     const ctx = t.canvas.getContext('2d');
     if (!ctx) return;
-    const w = t.w, h = t.h, dpr = t.dpr, AMP = view.amp, SH = view.spike;
+    const AMP = view.amp, SH = view.spike;
+    t.drawn2d = true;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
@@ -1206,20 +1258,6 @@
       c.drawImage(bg, 0, bgTop, w, bgH);
       c.restore();
     };
-
-    if (q >= doneQ()) {
-      paintBg(ctx);
-      t.edgeT = -1e5;
-      t.tops = null;
-      return;
-    }
-    const p = portalP(q);
-    if (p <= 0) {
-      // Портал ещё не начался: холст прозрачный, виден только старый экран.
-      t.edgeT = h + 400;
-      t.tops = null;
-      return;
-    }
 
     // Свет из прорехи гаснет на последних процентах пути (p 0.94..0.995) —
     // как в WebGL-движке, чтобы стык с .sheet-bg был без скачка.
@@ -1296,32 +1334,40 @@
   // ширины строки подвала (по ней JS проявляет текст, когда строка накрыта).
   function drawFooterFrame(f, q, time, dt) {
     if (!f || !f.w || !f.h) return;
+    const w = f.w, h = f.h, dpr = f.dpr;
+    const done = q >= doneQ();
+    const p = portalP(q);
+    // Вне кадра нижний движок тоже не создаём — только гасим прошлый кадр.
+    if (done || p <= 0) {
+      if (footerEngine) {
+        footerEngine.clear();
+      } else if (f.drawn2d) {
+        const ctx = f.canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, f.canvas.width, f.canvas.height);
+        }
+      }
+      f.drawn2d = false;
+      f.seamTop = done ? -1e5 : h + 400;
+      f.seamNote = done ? -1e5 : h + 400;
+      return;
+    }
+
     const place = footerBgPlace();
     const bg = place ? place.bg : getBg(f.seed, f.w, f.h, f.dpr);
     const bgTop = place ? place.top : 0;
     const bgH = place ? place.h : f.h;
-    const w = f.w, h = f.h, dpr = f.dpr;
     const nr = f.noteEl ? f.noteEl.getBoundingClientRect() : null;
     const nx0 = nr ? nr.left : 0;
     const nx1 = nr ? nr.right : w;
 
-    if (footerEngine) {
-      if (q >= doneQ()) {
-        footerEngine.clear();
-        f.seamTop = -1e5;
-        f.seamNote = -1e5;
-        return;
-      }
-      const p = portalP(q);
-      if (p <= 0) {
-        footerEngine.clear();
-        f.seamTop = h + 400;
-        f.seamNote = h + 400;
-        return;
-      }
+    // Движок создаётся лениво — только когда разрыв реально виден.
+    const engine = getFooterEngine();
+    if (engine) {
       const E = (h + view.lead) - p * (h + view.lead + view.reach);
       const fade = 1 - smoothstep(p, 0.94, 0.995);
-      const res = footerEngine.drawFooter({
+      const res = engine.drawFooter({
         w: w, h: h, dpr: dpr, seed: f.seed,
         bg: bg, bgTop: bgTop, bgH: bgH,
         q: q, p: p, E: E, amp: view.amp, fade: fade, fadeIn: portalFadeIn(p),
@@ -1330,17 +1376,16 @@
       });
       f.seamTop = res && typeof res.seamTop === 'number' ? res.seamTop : -1e5;
       f.seamNote = res && typeof res.seamNote === 'number' ? res.seamNote : -1e5;
+      f.drawn2d = false;
       return;
     }
 
     const ctx = f.canvas.getContext('2d');
     if (!ctx) return;
+    f.drawn2d = true;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    if (q >= doneQ()) { f.seamTop = -1e5; f.seamNote = -1e5; return; }
-    const p = portalP(q);
-    if (p <= 0) { f.seamTop = h + 400; f.seamNote = h + 400; return; }
     const fade = 1 - smoothstep(p, 0.94, 0.995);
     const fadeIn = portalFadeIn(p);
     const AMP = view.amp, SH = view.spike;
@@ -1773,6 +1818,8 @@
   window.addEventListener('scroll', requestTick, { passive: true });
   window.addEventListener('load', requestTick);
   window.addEventListener('resize', onResize);
+  if (document.readyState === 'complete') scheduleWarmup();
+  else window.addEventListener('load', scheduleWarmup, { once: true });
   if (window.ResizeObserver) {
     const ro = new ResizeObserver(() => {
       sheetsDirty = true;
