@@ -1,7 +1,7 @@
 // WGSL-шейдеры симуляции чёрной дыры (WebGPU): геодезические лучи в метрике
 // Шварцшильда с увлечением пространства, тонкий аккреционный диск с чёрнотельным
 // свечением, доплеровским и гравитационным сдвигом, самозатенением и кольцами,
-// линзированное звёздное небо с Млечным Путём, джеты и вспышка квазара,
+// линзированное звёздное небо с Млечным Путём, джеты и гало квазара,
 // bloom/композит.
 (function () {
   'use strict';
@@ -150,10 +150,11 @@ fn photonRing(p0: vec3f, v0: vec3f, h2: f32, spin: f32, bright: f32, temp: f32,
   let gam = inverseSqrt(1.0 - beta * beta);
   let dop = 1.0 / (gam * (1.0 + dot(tang, vca) * beta));
   let freq = clamp(dop * 0.86, 0.38, 2.3);
-  let tc = 1.10 * tp * pow(freq, 0.72) * (1.0 + 0.04 * q);
-  let col = diskPalette(tc);
-  let intenK = 0.66 + 0.28 * fill + 0.05 * q;
-  let hotK = tp * (1.0 + 0.18 * q);
+  let tc = 1.10 * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
+  let col0 = diskPalette(tc);
+  let col = mix(col0, col0 * vec3f(0.84, 0.93, 1.16), q);
+  let intenK = 0.66 + 0.28 * fill + 0.07 * q;
+  let hotK = tp * (1.0 + 0.15 * q);
   let dk = clamp(dust, 0.2, 2.0);
   let ringK = 0.26 + 0.10 * dk;
   let emis = 0.46 * bright * intenK * hotK * pow(freq, 1.85) * ringK;
@@ -241,6 +242,74 @@ fn skyColor(dir: vec3f, oct: i32, detail: f32) -> vec3f {
   return col;
 }
 
+// Турбулентность диска живёт ограниченное время. Два поколения со сдвигом по
+// фазе плавно сменяют друг друга, поэтому дифференциальное кеплеровское
+// вращение не накапливает закрутку: «пышные» волокна и сгустки сохраняются на
+// любой длительности, а смена поколения в точке совпадения лагов не даёт скачка.
+// Крупные сгустки и кольца живут дольше, тонкие волокна и зерно — меньше,
+// чтобы на середине цикла смешение слоёв не съедало мелкую фактуру.
+const TURB_LIFE_SLOW: f32 = 6.0;
+const TURB_LIFE_FAST: f32 = 1.5;
+const TAU: f32 = 6.283185307;
+
+struct DiskLayer {
+  lane: f32,
+  turb: f32,
+  ringHi: f32,
+  ringLo: f32,
+  spArm: f32,
+  n1: f32,
+  n2: f32
+};
+struct DiskFast {
+  fiber: f32,
+  fiber2: f32,
+  grain: f32,
+  knot: f32
+};
+
+// Крупный масштаб: турбулентные сгустки, кольца и спиральные волны.
+// Координаты уже повёрнуты на ограниченный лаг, поэтому рисунок не вырождается
+// в параллельные полосы. Абсолютное время даёт только равномерное «кипение»
+// (сдвиг в пространстве шума), без дифференциального сдвига.
+fn diskLayer(rx: f32, rz: f32, rho: f32, time: f32, oct: i32, detail: f32) -> DiskLayer {
+  let cph = rx / rho;
+  let sph = rz / rho;
+  let n1 = fbm(vec3f(rx * 0.70, rho * 0.50, rz * 0.70) + vec3f(1.7, 3.1, 0.4) + vec3f(time * 0.030, time * 0.018, -time * 0.036), oct);
+  let n2 = fbm(vec3f(cph * 1.65 + 2.3, rho * 3.05 + (n1 - 0.5) * 1.7, sph * 1.65 - 1.1) + vec3f(time * 0.041, time * 0.023, -time * 0.035), max(oct - 1, 1));
+  let lane = smoothstep(0.36, 0.68, n2);
+  let turb = smoothstep(0.22, 0.80, n1);
+  let ringPh = rho * 9.2 + (n1 - 0.5) * 4.4 + 1.1 * sin(cph * 2.0 + sph * 2.0 + rho * 3.1);
+  let rings = 0.5 + 0.5 * sin(ringPh);
+  let ringHi = smoothstep(0.58, 0.96, rings);
+  let ringLo = 1.0 - smoothstep(0.04, 0.42, rings);
+  var spArm = 0.0;
+  if (detail > 0.5) {
+    // ПК: закрученные двухрукавные спиральные волны плотности.
+    let spA = 3.6 * log(rho) + 1.8 * (n1 - 0.5) + 0.5 * sin(rho * 1.9);
+    let spiral = 0.5 + 0.5 * (2.0 * cph * sph * cos(spA) + (cph * cph - sph * sph) * sin(spA));
+    spArm = smoothstep(0.50, 0.94, spiral);
+  }
+  return DiskLayer(lane, turb, ringHi, ringLo, spArm, n1, n2);
+}
+
+// Мелкий масштаб: тонкие волокна, второй слой волокон и зерно. Смещение
+// варпа берётся из уже смешанных крупных полей n1/n2, поэтому фактура остаётся
+// связной, а собственное вращение волокон ограничено коротким циклом.
+fn diskFast(rx: f32, rz: f32, rho: f32, n1: f32, n2: f32, time: f32, detail: f32) -> DiskFast {
+  let cph = rx / rho;
+  let sph = rz / rho;
+  let fib = vnoise(vec3f(cph * 5.2 + (n2 - 0.5) * 2.2, rho * 7.8 + (n1 - 0.5) * 1.8, sph * 5.2 + 0.9) + vec3f(0.0, time * 0.012, 0.0));
+  let fiber = smoothstep(0.54, 0.86, fib);
+  let grain = vnoise(vec3f(rx * 4.3, rho * 6.1, rz * 4.3) + vec3f(0.0, time * 0.015, 0.0));
+  var fiber2 = 0.0;
+  if (detail > 0.5) {
+    let fib2 = vnoise(vec3f(cph * 9.6 + (n2 - 0.5) * 3.0, rho * 13.2 + (n1 - 0.5) * 2.4, sph * 9.6 - 1.7) + vec3f(0.0, time * 0.02, 0.0));
+    fiber2 = smoothstep(0.58, 0.88, fib2);
+  }
+  return DiskFast(fiber, fiber2, grain, smoothstep(0.60, 0.86, fib));
+}
+
 // Тонкий аккреционный диск: вызывается в точке пересечения луча с плоскостью
 // y = 0. Возвращает (излучение с учётом непрозрачности, альфа) для slab-модели:
 // col += rgb * trans; trans *= 1 - a.
@@ -254,39 +323,62 @@ fn diskSample(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
   if (tn < 0.002) { return vec4f(0.0); }
   let rn = clamp((rho - rin) / max(diskOuter - rin, 0.1), 0.0, 1.0);
 
-  // Коротирующие координаты: дифференциальное кеплеровское вращение.
+  // Общее жёсткое вращение (omRef) непрерывно увлекает весь рисунок, а
+  // ограниченный лаг остаётся только у дифференциальной части (om - omRef):
+  // она не успевает намотать бесконечные параллельные полосы.
   let om = 0.70710678 * pow(rho, -1.5) * (1.0 + 0.35 * spin);
-  let ang = -om * time;
-  let ca = cos(ang);
-  let sa = sin(ang);
-  let rx = p.x * ca - p.z * sa;
-  let rz = p.x * sa + p.z * ca;
-  let cph = rx / rho;
-  let sph = rz / rho;
+  let omRef = 0.35355339 * (1.0 + 0.35 * spin) * (pow(rin, -1.5) + pow(diskOuter, -1.5));
+  let dom = om - omRef;
+  let gTurns = omRef * time;
+  let gPhase = gTurns - TAU * floor(gTurns / TAU);
 
-  // Крупная турбулентность, концентрические кольца, тонкие волокна и зерно.
-  let n1 = fbm(vec3f(rx * 0.70, rho * 0.50, rz * 0.70) + vec3f(1.7, 3.1, 0.4), oct);
-  let n2 = fbm(vec3f(cph * 1.65 + 2.3, rho * 3.05 + (n1 - 0.5) * 1.7, sph * 1.65 - 1.1), max(oct - 1, 1));
-  let lane = smoothstep(0.36, 0.68, n2);
-  let turb = smoothstep(0.22, 0.80, n1);
-  let ringPh = rho * 9.2 + (n1 - 0.5) * 4.4 + 1.1 * sin(cph * 2.0 + sph * 2.0 + rho * 3.1);
-  let rings = 0.5 + 0.5 * sin(ringPh);
-  let ringHi = smoothstep(0.58, 0.96, rings);
-  let ringLo = 1.0 - smoothstep(0.04, 0.42, rings);
-  let fib = vnoise(vec3f(cph * 5.2 + (n2 - 0.5) * 2.2, rho * 7.8 + (n1 - 0.5) * 1.8, sph * 5.2 + 0.9) + vec3f(0.0, time * 0.012, 0.0));
-  let fiber = smoothstep(0.54, 0.86, fib);
-  let grain = vnoise(vec3f(rx * 4.3, rho * 6.1, rz * 4.3) + vec3f(0.0, time * 0.015, 0.0));
+  // Крупный масштаб (цикл TURB_LIFE_SLOW).
+  let phS = fract(time / TURB_LIFE_SLOW);
+  let lagSA = phS * TURB_LIFE_SLOW;
+  let lagSB = (phS - 1.0) * TURB_LIFE_SLOW;
+  let wSB = phS * phS * (3.0 - 2.0 * phS);
+  let wSA = 1.0 - wSB;
+  let angSA = -(gPhase + dom * lagSA);
+  let caSA = cos(angSA);
+  let saSA = sin(angSA);
+  let angSB = -(gPhase + dom * lagSB);
+  let caSB = cos(angSB);
+  let saSB = sin(angSB);
+  let la = diskLayer(p.x * caSA - p.z * saSA, p.x * saSA + p.z * caSA, rho, time, oct, detail);
+  let lb = diskLayer(p.x * caSB - p.z * saSB, p.x * saSB + p.z * caSB, rho, time, oct, detail);
+
+  let lane = wSA * la.lane + wSB * lb.lane;
+  let turb = wSA * la.turb + wSB * lb.turb;
+  let ringHi = wSA * la.ringHi + wSB * lb.ringHi;
+  let ringLo = wSA * la.ringLo + wSB * lb.ringLo;
+  let n1m = wSA * la.n1 + wSB * lb.n1;
+  let n2m = wSA * la.n2 + wSB * lb.n2;
+
+  // Мелкий масштаб (короткий цикл TURB_LIFE_FAST).
+  let phF = fract(time / TURB_LIFE_FAST);
+  let lagFA = phF * TURB_LIFE_FAST;
+  let lagFB = (phF - 1.0) * TURB_LIFE_FAST;
+  let wFB = phF * phF * (3.0 - 2.0 * phF);
+  let wFA = 1.0 - wFB;
+  let angFA = -(gPhase + dom * lagFA);
+  let caFA = cos(angFA);
+  let saFA = sin(angFA);
+  let angFB = -(gPhase + dom * lagFB);
+  let caFB = cos(angFB);
+  let saFB = sin(angFB);
+  let fa = diskFast(p.x * caFA - p.z * saFA, p.x * saFA + p.z * caFA, rho, n1m, n2m, time, detail);
+  let fb = diskFast(p.x * caFB - p.z * saFB, p.x * saFB + p.z * caFB, rho, n1m, n2m, time, detail);
+
+  let fiber = wFA * fa.fiber + wFB * fb.fiber;
+  let grain = wFA * fa.grain + wFB * fb.grain;
+  let knotS = wFA * fa.knot + wFB * fb.knot;
+
   var tex = 0.27 + 0.62 * lane + 0.56 * (turb - 0.5) + 0.24 * ringHi - 0.14 * ringLo + 0.26 * fiber;
   var fiber2 = 0.0;
   var spArm = 0.0;
   if (detail > 0.5) {
-    // ПК: закрученные двухрукавные спиральные волны плотности и второй, более
-    // тонкий слой волокон — диск плотнее, контрастнее и «тканевее».
-    let spA = 3.6 * log(rho) + 1.8 * (n1 - 0.5) + 0.5 * sin(rho * 1.9);
-    let spiral = 0.5 + 0.5 * (2.0 * cph * sph * cos(spA) + (cph * cph - sph * sph) * sin(spA));
-    spArm = smoothstep(0.50, 0.94, spiral);
-    let fib2 = vnoise(vec3f(cph * 9.6 + (n2 - 0.5) * 3.0, rho * 13.2 + (n1 - 0.5) * 2.4, sph * 9.6 - 1.7) + vec3f(0.0, time * 0.02, 0.0));
-    fiber2 = smoothstep(0.58, 0.88, fib2);
+    fiber2 = wFA * fa.fiber2 + wFB * fb.fiber2;
+    spArm = wSA * la.spArm + wSB * lb.spArm;
     tex = tex * (0.90 + 0.16 * spArm + 0.22 * fiber2) + 0.12 * spArm + 0.16 * fiber2;
   }
   tex = max(tex, 0.04) * (0.85 + 0.28 * grain);
@@ -297,32 +389,66 @@ fn diskSample(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
   var tauK = 2.9;
   if (detail > 0.5) { tauK = 2.9 * (1.14 + 0.10 * spArm); }
   let tau = tauK * (0.30 + 0.70 * dk) * tex * radial * pow(rin / rho, 0.35);
-  let alpha = 1.0 - exp(-tau);
-  if (alpha < 0.003) { return vec4f(0.0); }
+  let alphaE = 1.0 - exp(-tau);
+  if (alphaE < 0.003) { return vec4f(0.0); }
+  // Тёмные пылевые прожилки вдоль колец: поглощают свет, не добавляя свечения.
+  let vein = smoothstep(0.42, 0.90, ringLo) * (0.40 + 0.60 * (1.0 - smoothstep(0.28, 0.64, lane))) * (0.60 + 0.40 * (1.0 - fiber));
+  let tauD = 1.15 * (0.55 + 0.45 * dk) * vein * radial * (1.0 - 0.45 * rn);
+  let alpha = 1.0 - exp(-(tau + tauD));
 
   // Чёрнотельное свечение: T^4-подобная яркость, цвет от наблюдаемой температуры.
   // Экспозиция откалибрована так, чтобы золото/оранжевый читались в середине
   // диска, а в белое уходили только ISCO и приближающаяся сторона.
   let freq = diskShift(p, rayDir, rho, spin);
   let tp = pow(clamp(temp, 0.4, 2.0), 0.60);
-  let tc0 = tn * tp * pow(freq, 0.72) * (1.0 + 0.04 * q);
+  let tc0 = tn * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
   // Горячие сгустки у ISCO: плотные волокна у внутреннего края разогреты сильнее.
   let kk = (x - 1.16) / 0.40;
-  let knots = smoothstep(0.60, 0.86, fib) * exp(-kk * kk);
+  let knots = knotS * exp(-kk * kk);
   var tc = tc0 + 0.10 * knots;
   var emisMod = 0.80 + 0.34 * turb + 0.26 * fiber + 0.08 * ringHi;
   if (detail > 0.5) {
     tc += 0.07 * fiber2 * (1.0 - smoothstep(1.0, 2.6, x)) + 0.04 * spArm * (1.0 - smoothstep(0.9, 2.2, x));
     emisMod = 0.76 + 0.34 * turb + 0.20 * fiber + 0.08 * ringHi + 0.22 * fiber2 + 0.20 * spArm;
   }
-  let col = diskPalette(tc);
-  let intenK = 0.66 + 0.28 * fill + 0.05 * q;
-  let hotK = tp * (1.0 + 0.18 * q);
+  // Реализм: контрастные горячие сгустки в волокнах и тёмные прожилки в зазорах.
+  let clumpSeed = 0.55 * turb + 0.32 * lane + 0.20 * fiber + 0.10 * ringHi;
+  let clump = smoothstep(0.50, 0.82, clumpSeed) * (0.35 + 0.65 * smoothstep(0.02, 0.30, rn)) * (1.0 - smoothstep(0.55, 0.95, rn)) * (1.0 - 0.75 * vein);
+  tc = tc * (1.0 - 0.09 * vein) + 0.08 * clump;
+  emisMod = emisMod * (1.0 - 0.34 * vein) + 0.28 * clump;
+  // Квазар: внутренний край диска горячее и синее.
+  tc += 0.16 * q * (1.0 - smoothstep(1.0, 2.4, x));
+  let col0 = diskPalette(tc);
+  let col = mix(col0, col0 * vec3f(0.84, 0.93, 1.16), q);
+  let intenK = 0.66 + 0.28 * fill + 0.07 * q;
+  let hotK = tp * (1.0 + 0.15 * q);
   let ik = (x - 1.08) / 0.13;
   let isco = 1.0 + 0.46 * exp(-ik * ik);
   let radE = pow(tn, 2.5) + 0.14 * tn;
   let emis = 0.40 * bright * intenK * hotK * radE * pow(freq, 1.55) * (isco + 0.60 * knots) * emisMod;
-  return vec4f(col * emis * alpha, alpha);
+  return vec4f(col * emis * alphaE, alpha);
+}
+
+// Плотность мягкой атмосферы над диском для одного поколения турбулентности.
+fn diskGlowDens(p: vec3f, rho: f32, om: f32, ang: f32, time: f32, hot: f32, detail: f32) -> f32 {
+  let ca = cos(ang);
+  let sa = sin(ang);
+  let rx = p.x * ca - p.z * sa;
+  let rz = p.x * sa + p.z * ca;
+  let cph = rx / rho;
+  let sph = rz / rho;
+  let nz = vnoise(vec3f(rx * 0.95, rho * 1.35 + time * 0.02, rz * 0.95));
+  let band = 0.55 + 0.45 * sin(rho * 5.2 + 2.2 * cph + 1.8 * sph + 2.4 * nz);
+  var dens = smoothstep(0.15, 0.85, band) * (0.45 + 0.55 * nz) * (0.84 + 0.16 * sin(rho * 8.3 + 2.0 * sph - 1.4 * cph + 3.0 * nz));
+  // Мягкие вихревые слои: широкие закрученные волны плотности в атмосфере.
+  let swirl = 0.5 + 0.5 * sin(rho * 2.7 - 1.5 * cph + 2.1 * sph + 1.8 * nz + 0.9 * sin(rho * 1.6 + 2.0 * cph));
+  dens *= 0.82 + 0.34 * smoothstep(0.22, 0.88, swirl);
+  if (detail > 0.5) {
+    // ПК: мелкая струйчатость атмосферы и разогретая внутренняя корона.
+    let band2 = 0.5 + 0.5 * sin(rho * 15.5 + 3.1 * cph - 2.4 * sph + 4.0 * nz + 0.8 * sin(rho * 21.0 - 3.0 * cph));
+    dens *= (0.82 + 0.30 * smoothstep(0.30, 0.85, band2)) * (1.0 + 0.12 * hot);
+  }
+  return dens;
 }
 
 // Мягкое утолщение диска: слабое свечение «атмосферы» над плоскостью.
@@ -341,52 +467,71 @@ fn diskGlow(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
   let rn = clamp((rho - rin) / max(diskOuter - rin, 0.1), 0.0, 1.0);
   let radial = smoothstep(0.0, 0.016, rn) * (1.0 - smoothstep(0.58, 1.0, rn));
   let om = 0.70710678 * pow(rho, -1.5) * (1.0 + 0.35 * spin);
-  let ax = -om * time;
-  let ca = cos(ax);
-  let sa = sin(ax);
-  let rx = p.x * ca - p.z * sa;
-  let rz = p.x * sa + p.z * ca;
-  let cph = rx / rho;
-  let sph = rz / rho;
-  let nz = vnoise(vec3f(rx * 0.95, rho * 1.35 + time * 0.02, rz * 0.95));
-  let band = 0.55 + 0.45 * sin(rho * 5.2 + 2.2 * cph + 1.8 * sph + 2.4 * nz);
-  var dens = smoothstep(0.15, 0.85, band) * (0.45 + 0.55 * nz) * (0.84 + 0.16 * sin(rho * 8.3 + 2.0 * sph - 1.4 * cph + 3.0 * nz));
+  let omRef = 0.35355339 * (1.0 + 0.35 * spin) * (pow(rin, -1.5) + pow(diskOuter, -1.5));
+  let dom = om - omRef;
+  let gTurns = omRef * time;
+  let gPhase = gTurns - TAU * floor(gTurns / TAU);
+  let ph = fract(time / TURB_LIFE_SLOW);
+  let lagA = ph * TURB_LIFE_SLOW;
+  let lagB = (ph - 1.0) * TURB_LIFE_SLOW;
+  let wB = ph * ph * (3.0 - 2.0 * ph);
+  let hx = (x - 1.12) / 0.30;
+  let hot = exp(-hx * hx);
+  let dens = (1.0 - wB) * diskGlowDens(p, rho, om, -(gPhase + dom * lagA), time, hot, detail)
+           + wB * diskGlowDens(p, rho, om, -(gPhase + dom * lagB), time, hot, detail);
   let freq = diskShift(p, rayDir, rho, spin);
   let tp = pow(clamp(temp, 0.4, 2.0), 0.60);
-  let tc = tn * tp * pow(freq, 0.72) * (1.0 + 0.04 * q);
-  let col = diskPalette(tc);
-  let intenK = 0.66 + 0.28 * fill + 0.05 * q;
-  let hotK = tp * (1.0 + 0.18 * q);
+  let tc = tn * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
+  let col0 = diskPalette(tc);
+  let col = mix(col0, col0 * vec3f(0.84, 0.93, 1.16), q);
+  let intenK = 0.66 + 0.28 * fill + 0.07 * q;
+  let hotK = tp * (1.0 + 0.15 * q);
   let radE = pow(tn, 2.5) + 0.14 * tn;
   let emis = 0.38 * bright * intenK * hotK * radE * pow(freq, 1.55);
   let dk = clamp(dust, 0.2, 2.0);
   var glowK = 0.34 + 0.12 * dk;
   if (detail > 0.5) {
-    // ПК: мелкая струйчатость атмосферы и разогретая внутренняя корона.
-    let band2 = 0.5 + 0.5 * sin(rho * 15.5 + 3.1 * cph - 2.4 * sph + 4.0 * nz + 0.8 * sin(rho * 21.0 - 3.0 * cph));
-    let hx = (x - 1.12) / 0.30;
-    let hot = exp(-hx * hx);
-    dens *= (0.82 + 0.30 * smoothstep(0.30, 0.85, band2)) * (1.0 + 0.12 * hot);
     glowK *= 1.0 + 0.60 * hot;
   }
   return col * emis * radial * dens * exp(-yk * yk) * glowK;
 }
 
-fn jetSample(p: vec3f, time: f32, q: f32, oct: i32) -> vec3f {
+// Релятивистские джеты квазара вдоль оси вращения (ось Y): узкий яркий
+// позвоночник, мягкая оболочка с винтовыми волокнами, бегущие наружу сгустки-
+// узлы (knots) и холодный фиолетово-голубой край. Интенсивность ∝ q.
+fn jetSample(p: vec3f, time: f32, q: f32) -> vec3f {
   if (q <= 0.002) { return vec3f(0.0); }
   let ay = abs(p.y);
-  if (ay < 0.9 || ay > 28.0) { return vec3f(0.0); }
+  if (ay < 0.75 || ay > 30.0) { return vec3f(0.0); }
   let rho = length(p.xz);
-  let halfW = 0.13 + 0.075 * (ay - 0.9);
-  if (rho > halfW * 3.4) { return vec3f(0.0); }
+  let w = 0.105 + 0.072 * (ay - 0.75);
+  let rc = rho / w;
+  if (rc > 3.6) { return vec3f(0.0); }
   let ang = atan2(p.z, p.x);
-  let helix = ang * 2.0 + p.y * 0.9 - time * 2.4;
-  let kn = vnoise(vec3f(p.x * 0.7, ay * 0.55, p.z * 0.7) + vec3f(0.0, time * 0.5, 0.0));
-  let n = 0.55 + 0.45 * sin(helix + 2.5 * kn);
-  let core = exp(-(rho * rho) / (halfW * halfW) * 1.6);
-  let fall = exp(-ay * 0.16) * smoothstep(0.9, 2.6, ay);
-  let col = mix(vec3f(0.32, 0.52, 1.0), vec3f(0.95, 0.85, 1.0), core);
-  return col * core * n * fall * q * 2.2;
+  let flow = ay - 0.9 * time;
+  let n1 = vnoise(vec3f(p.x * 0.85, flow * 0.62, p.z * 0.85) + vec3f(0.0, 11.3, 4.7));
+  let n2 = vnoise(vec3f(p.x * 2.1, flow * 1.35, p.z * 2.1) + vec3f(5.2, 1.7, 9.1));
+  let helix = ang * 2.0 + ay * 0.85 - time * 2.5 + 2.0 * n1;
+  let strand = max(0.5 + 0.5 * sin(helix), 0.0);
+  let filament = strand * strand * strand;
+  let spine = exp(-rc * rc * 2.6);
+  let sheath = exp(-rc * rc * 0.72);
+  let dr = rc - 0.68;
+  let limb = exp(-dr * dr * 5.5);
+  let knotPh = ay * 1.05 - time * 1.25 + 1.5 * (n1 - 0.5);
+  let knotS = max(0.5 + 0.5 * sin(knotPh), 0.0);
+  let knotS2 = knotS * knotS;
+  let knots = knotS2 * knotS2 * knotS2 * (0.4 + 0.6 * n2);
+  let onset = smoothstep(0.75, 2.3, ay);
+  let fall = exp(-ay * 0.11) * (1.0 - smoothstep(19.0, 30.0, ay));
+  let inten = (spine * (0.82 + 0.30 * n1) + sheath * (0.22 + 0.20 * filament) +
+    limb * 0.28 * filament + knots * (spine * 1.0 + sheath * 0.38)) * onset * fall;
+  let hotC = vec3f(0.74, 0.86, 1.0);
+  let coldC = vec3f(0.20, 0.40, 1.0);
+  let edgeC = vec3f(0.44, 0.36, 1.0);
+  var col = mix(coldC, hotC, clamp(spine * 0.68 + knots * 0.45 + 0.08, 0.0, 1.0));
+  col = mix(col, edgeC, clamp((rc - 0.55) * 0.6, 0.0, 0.55) * (1.0 - spine));
+  return col * inten * q * 2.10;
 }
 `;
 
@@ -441,8 +586,8 @@ fn jetSample(p: vec3f, time: f32, q: f32, oct: i32) -> vec3f {
     var dl = clamp(0.10 * r + 0.03, 0.05, 1.6 + 0.07 * max(r - 24.0, 0.0));
     if (r < 4.0) { dl = min(dl, 0.05 + 0.035 * r); }
     if (r < diskOuter + 2.0 && abs(p.y) < 2.0) { dl = min(dl, 0.14 + 0.016 * r); }
-    if (quasar > 0.01 && abs(p.y) > 0.8 && abs(p.y) < 28.0 && length(p.xz) < 2.2 + 0.16 * abs(p.y)) {
-      dl = min(dl, 0.34 + 0.03 * abs(p.y));
+    if (quasar > 0.01 && abs(p.y) > 0.7 && abs(p.y) < 30.0 && length(p.xz) < 1.2 + 0.26 * abs(p.y)) {
+      dl = min(dl, 0.28 + 0.024 * abs(p.y));
     }
     if (explosion > 0.001 && abs(r - shockR) < 1.6) { dl = min(dl, 0.2); }
 
@@ -472,10 +617,15 @@ fn jetSample(p: vec3f, time: f32, q: f32, oct: i32) -> vec3f {
       }
     }
 
-    var emit = jetSample(p, time, quasar, oct) * dl;
+    var emit = jetSample(p, time, quasar) * dl;
     if (quasar > 0.002) {
-      let halo = exp(-r * 0.55) * 0.032 + exp(-r * 1.35) * 0.075;
-      emit += vec3f(0.68, 0.82, 1.0) * halo * quasar * quasar * dl;
+      // Горячая голубая корона у горизонта и подсветка полярной воронки.
+      let q2 = quasar * quasar;
+      let rhoP = length(p.xz);
+      let halo = exp(-r * 0.50) * 0.024 + exp(-r * 1.25) * 0.078;
+      let polar = exp(-rhoP * rhoP * 0.9) * exp(-abs(p.y) * 0.55) * smoothstep(0.7, 1.7, abs(p.y));
+      emit += vec3f(0.50, 0.72, 1.0) * halo * quasar * dl;
+      emit += vec3f(0.62, 0.80, 1.0) * (polar * 0.09) * q2 * dl;
     }
     if (explosion > 0.001) {
       let shell = exp(-abs(r - shockR) * 5.0) * (1.0 - smoothstep(0.7, 1.0, explosion));

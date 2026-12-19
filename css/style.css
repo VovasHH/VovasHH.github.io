@@ -1109,43 +1109,10 @@ button { font-family: inherit; }
   filter: brightness(1.08);
   transform: translateY(-1px);
 }
-.bh-meter { width: min(340px, 48%); min-width: 168px; }
-.bh-meter-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 10px;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #cfcbe6;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8);
-}
-.bh-meter-head strong { font-size: 12.5px; letter-spacing: 0.02em; color: #fff; font-variant-numeric: tabular-nums; }
-.bh-meter-bar {
-  height: 6px;
-  margin-top: 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.13);
-  overflow: hidden;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06), 0 4px 14px -6px rgba(0, 0, 0, 0.8);
-}
-.bh-meter-bar i {
-  display: block;
-  width: 0%;
-  height: 100%;
-  border-radius: inherit;
-  background: linear-gradient(90deg, rgb(var(--av-1)) 0%, rgb(var(--av-2)) 62%, #e8fbff 100%);
-  box-shadow: 0 0 14px rgba(34, 211, 238, 0.65);
-  transition: width 0.22s linear, background 0.3s, box-shadow 0.3s;
-}
-.bh-meter-bar i.is-full {
-  background: linear-gradient(90deg, rgb(var(--av-1)) 0%, rgb(var(--av-2)) 42%, #fff 68%, rgb(var(--av-3)) 100%);
-  box-shadow: 0 0 18px rgba(255, 255, 255, 0.85), 0 0 26px rgba(244, 114, 182, 0.7);
-}
 .bh-hint {
-  margin: 8px 0 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
   max-width: 54ch;
   color: #cbc7e2;
   font-size: 11.5px;
@@ -1225,7 +1192,7 @@ button { font-family: inherit; }
 }
 .bh-toast.is-show { opacity: 1; transform: translate(-50%, 0); }
 
-/* Стартовый и финальный оверлеи */
+/* Стартовый оверлей */
 .bh-overlay {
   position: absolute;
   inset: 0;
@@ -1237,7 +1204,6 @@ button { font-family: inherit; }
   animation: bh-fade 0.35s ease both;
 }
 .bh-overlay-start { background: radial-gradient(ellipse at center, rgba(5, 5, 14, 0.2) 0%, rgba(3, 3, 9, 0.72) 100%); }
-.bh-overlay-end { background: radial-gradient(ellipse at center, rgba(8, 10, 26, 0.28) 0%, rgba(3, 3, 9, 0.68) 100%); }
 .bh-overlay-card {
   margin: auto;
   display: flex;
@@ -1371,6 +1337,14 @@ button { font-family: inherit; }
   color: #bcb8d6;
 }
 .bh-setting-note { margin: 0; max-width: 86ch; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.bh-settings-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
 .bh-preset-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .bh-sliders { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 22px; }
 .bh-slider { display: flex; flex-direction: column; gap: 8px; min-width: 0; cursor: pointer; }
@@ -1483,6 +1457,26 @@ body.bh-pseudo-lock { overflow: hidden; }
   aspect-ratio: auto;
   border-radius: 18px;
 }
+/* Страховка от inline pointer-events:none (общий cosmic-edge.js) на элементах
+   #bh-app в полноэкранном режиме: нативный fullscreen оставляет #bh-app внутри
+   .sheet-body, и кромка подвала не должна отключать его кнопки. */
+.bh-app:fullscreen button,
+.bh-app:fullscreen a,
+.bh-app:fullscreen input,
+.bh-app:fullscreen select,
+.bh-app:fullscreen textarea,
+.bh-app:-webkit-full-screen button,
+.bh-app:-webkit-full-screen a,
+.bh-app:-webkit-full-screen input,
+.bh-app:-webkit-full-screen select,
+.bh-app:-webkit-full-screen textarea,
+.bh-app.is-pseudo-full button,
+.bh-app.is-pseudo-full a,
+.bh-app.is-pseudo-full input,
+.bh-app.is-pseudo-full select,
+.bh-app.is-pseudo-full textarea {
+  pointer-events: auto !important;
+}
 
 @keyframes bh-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes bh-pop {
@@ -1507,10 +1501,7 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-chip { padding: 4px 9px; font-size: 10.5px; }
   .bh-warn { top: 46px; padding: 6px 8px 6px 11px; border-radius: 16px; font-size: 11px; }
   .bh-toast { bottom: 96px; font-size: 11.5px; padding: 7px 12px; }
-  .bh-meter { width: 56%; min-width: 0; }
-  .bh-meter-head { font-size: 9.5px; }
-  .bh-meter-head strong { font-size: 11.5px; }
-  .bh-hint { margin-top: 6px; font-size: 10.5px; line-height: 1.4; }
+  .bh-hint { font-size: 10.5px; line-height: 1.4; }
   .bh-clock strong { font-size: 18px; }
   .bh-clock small { font-size: 10px; }
   .bh-overlay { padding: 12px; }
@@ -1544,7 +1535,7 @@ body.bh-pseudo-lock { overflow: hidden; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bh-overlay, .bh-overlay-card, .bh-warn, .bh-settings { animation: none; }
-  .bh-btn, .bh-chip, .bh-toast, .bh-meter-bar i, .bh-seg button { transition: none; }
+  .bh-btn, .bh-chip, .bh-toast, .bh-seg button { transition: none; }
 }
 
 /* ================= Космическое «перелистывание страниц» =================

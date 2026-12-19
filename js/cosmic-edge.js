@@ -1006,18 +1006,29 @@
   // кликабельными, а накрытые подвалом — нет. seamTop — верхняя точка шва;
   // если низ элемента ниже неё, кромка уже могла его накрыть.
   const sheetItemBlocked = new WeakMap();
+  const bhAppEl = document.getElementById('bh-app');
   let sheetPtrActive = false;
+  function bhFullscreenActive() {
+    if (!bhAppEl) return false;
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl && (fsEl === bhAppEl || bhAppEl.contains(fsEl))) return true;
+    return bhAppEl.classList.contains('is-pseudo-full');
+  }
   function updateSheetItems(seamTop, footEdge) {
     if (!sheetPtrActive && !footEdge) return;
     const sel = '.sheet-body a[href], .sheet-body button, .sheet-body [role="button"], .sheet-body input, .sheet-body select, .sheet-body textarea, .sheet-body [tabindex]';
+    const skipApp = !!bhAppEl && bhFullscreenActive();
     for (const s of sheets) {
       if (!s.body) continue;
       const nodes = s.el.querySelectorAll(sel);
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         const wasBlocked = sheetItemBlocked.get(node) === true;
+        // Нативный fullscreen оставляет #bh-app внутри .sheet-body: кромка
+        // подвала не должна блокировать его кнопки в полноэкранном режиме.
+        const inFullscreenApp = skipApp && bhAppEl.contains(node);
         let blocked = false;
-        if (footEdge && s.revealed && !node.disabled && node.getAttribute('aria-hidden') !== 'true') {
+        if (!inFullscreenApp && footEdge && s.revealed && !node.disabled && node.getAttribute('aria-hidden') !== 'true') {
           const r = node.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) {
             if (wasBlocked) blocked = !(r.bottom + FOOT_CLEAR_PX < seamTop);
@@ -1818,6 +1829,11 @@
   window.addEventListener('scroll', requestTick, { passive: true });
   window.addEventListener('load', requestTick);
   window.addEventListener('resize', onResize);
+  // Нативный fullscreen не меняет скролл, но #bh-app остаётся внутри
+  // .sheet-body — пересчитываем блокировку кнопок листа под кромкой подвала,
+  // чтобы в полноэкранном режиме они не теряли клики (и возвращали их на выходе).
+  document.addEventListener('fullscreenchange', requestTick);
+  document.addEventListener('webkitfullscreenchange', requestTick);
   if (document.readyState === 'complete') scheduleWarmup();
   else window.addEventListener('load', scheduleWarmup, { once: true });
   if (window.ResizeObserver) {

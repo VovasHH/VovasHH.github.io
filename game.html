@@ -13,7 +13,7 @@
   <script src="js/config.js" defer></script>
   <script src="js/site.js" defer></script>
   <script src="js/bh-sim.js" defer></script>
-  <script src="js/bh-audio.js" defer></script>
+  <script src="js/bh-music.js" defer></script>
   <script src="js/bh-wgsl.js" defer></script>
   <script src="js/bh-webgpu.js" defer></script>
   <script src="js/bh-glsl.js" defer></script>
@@ -46,7 +46,7 @@
       <div class="container page-head">
         <span class="eyebrow">эксперименты</span>
         <h1 class="page-title">Играть</h1>
-        <p class="page-lead">Здесь живут мои браузерные эксперименты. Запусти симуляцию чёрной дыры: раскалённый аккреционный диск закручивается вокруг горизонта, а пространство линзирует звёздное небо. Вращай камеру, приближай и отдаляй — когда масса диска дойдёт до предела, вспыхнет квазар.</p>
+        <p class="page-lead">Здесь живут мои браузерные эксперименты. Запусти бесконечную симуляцию чёрной дыры: раскалённый аккреционный диск закручивается вокруг горизонта, а пространство линзирует звёздное небо. Вращай камеру, приближай и отдаляй, переключай вид — чёрная дыра или квазар с релятивистскими джетами — и меняй настройки на лету.</p>
       </div>
       <canvas class="turn-canvas" data-seed="21" aria-hidden="true"></canvas>
     </section>
@@ -74,15 +74,11 @@
                   </div>
                 </div>
                 <div class="bh-hud-row bh-hud-bottom">
-                  <div class="bh-meter">
-                    <div class="bh-meter-head"><span>Масса диска</span><strong id="bh-mass-pct">0%</strong></div>
-                    <div class="bh-meter-bar"><i id="bh-mass-bar"></i></div>
-                    <p class="bh-hint" id="bh-hint">Нажми «Запустить симуляцию»</p>
-                  </div>
+                  <p class="bh-hint" id="bh-hint">Нажми «Запустить симуляцию»</p>
                   <div class="bh-clock">
                     <span class="bh-clock-label">Время</span>
                     <strong id="bh-time">00:00</strong>
-                    <small id="bh-eta">до вспышки ≈ 15:00</small>
+                    <small>бесконечная симуляция</small>
                   </div>
                 </div>
               </div>
@@ -98,18 +94,9 @@
                 <div class="bh-overlay-card">
                   <span class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> симуляция</span>
                   <h2 class="bh-title">Чёрная <span class="grad">дыра</span></h2>
-                  <p class="bh-lead">Аккреционный диск из раскалённой пыли и света, искривление пространства и тонкое пылевое кольцо у фотонной сферы. Вращай камеру, приближай и отдаляй — когда масса диска дойдёт до предела, родится квазар.</p>
+                  <p class="bh-lead">Аккреционный диск из раскалённой пыли и света, искривление пространства и тонкое пылевое кольцо у фотонной сферы. Это бесконечная симуляция: вращай камеру, приближай и отдаляй, а в настройках переключай вид — чёрная дыра или квазар с релятивистскими джетами.</p>
                   <button class="btn btn-primary bh-start-btn" id="bh-start-btn" type="button" disabled>Подготовка GPU…</button>
                   <p class="bh-load" id="bh-load-note">Инициализация рендера…</p>
-                </div>
-              </div>
-
-              <div class="bh-overlay bh-overlay-end" id="bh-end" hidden>
-                <div class="bh-overlay-card">
-                  <span class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> квазар</span>
-                  <h2 class="bh-title">Вспышка <span class="grad">квазара</span></h2>
-                  <p class="bh-lead" id="bh-end-stats">…</p>
-                  <button class="btn btn-primary bh-start-btn" id="bh-restart-btn" type="button">Запустить снова</button>
                 </div>
               </div>
             </div>
@@ -142,6 +129,15 @@
                 </div>
 
                 <div class="bh-setting-block">
+                  <span class="bh-setting-title">Вид</span>
+                  <div class="bh-seg bh-seg-wrap" id="bh-view" role="group" aria-label="Вид симуляции">
+                    <button type="button" data-view="blackhole" class="is-active" aria-pressed="true">Чёрная дыра</button>
+                    <button type="button" data-view="quasar" aria-pressed="false">Квазар</button>
+                  </div>
+                  <p class="bh-setting-note">«Чёрная дыра» — спокойный аккреционный диск; «Квазар» — горячее голубое гало, ярче диск и фотонное кольцо, коллимированные джеты вдоль оси вращения. Вид переключается плавно, без перезапуска.</p>
+                </div>
+
+                <div class="bh-setting-block">
                   <span class="bh-setting-title">Пресеты</span>
                   <div class="bh-preset-row" id="bh-presets" role="group" aria-label="Пресеты">
                     <button type="button" class="bh-btn" data-preset="gargantua">Гаргантюа</button>
@@ -171,12 +167,19 @@
                     <span class="bh-slider-top"><span>Температура диска</span><output id="bh-val-temperature" for="bh-set-temperature">1.00×</output></span>
                     <input type="range" id="bh-set-temperature" data-setting="temperature" min="0.5" max="1.8" step="0.01" value="1">
                   </label>
-                  <label class="bh-slider" for="bh-set-accel">
-                    <span class="bh-slider-top"><span>Скорость набора массы</span><output id="bh-val-accel" for="bh-set-accel">1.00×</output></span>
-                    <input type="range" id="bh-set-accel" data-setting="accel" min="0.25" max="3" step="0.05" value="1">
+                  <label class="bh-slider" for="bh-set-music">
+                    <span class="bh-slider-top"><span>Громкость музыки</span><output id="bh-val-music" for="bh-set-music">80%</output></span>
+                    <input type="range" id="bh-set-music" data-audio="music" min="0" max="100" step="1" value="80" aria-label="Громкость музыки">
+                  </label>
+                  <label class="bh-slider" for="bh-set-effects">
+                    <span class="bh-slider-top"><span>Громкость эффектов</span><output id="bh-val-effects" for="bh-set-effects">80%</output></span>
+                    <input type="range" id="bh-set-effects" data-audio="effects" min="0" max="100" step="1" value="80" aria-label="Громкость эффектов">
                   </label>
                 </div>
-                <p class="bh-setting-note">Настройки применяются сразу и на лету. «Скорость набора массы» вместе с множителем времени задаёт длительность пути до квазара: на 1× и 1.00× — около 15 минут.</p>
+                <div class="bh-settings-foot">
+                  <button class="bh-btn" id="bh-settings-reset" type="button">Сбросить настройки</button>
+                </div>
+                <p class="bh-setting-note">Настройки применяются сразу и на лету. Симуляция бесконечна: время идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска и вид к исходным значениям — качество рендера, звук и громкость, скорость и камеру это не затрагивает. Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
               </div>
             </div>
           </div>
