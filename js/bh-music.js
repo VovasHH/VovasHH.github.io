@@ -1,7 +1,11 @@
 // Звук симуляции состоит из двух частей:
-// 1) трек «Sorrow» (audio/sorrow.flac). В покое идёт чистым (только усиление);
-//    при приближении камеры к чёрной дыре на тракте музыки плавно закрывается
-//    lowpass и добавляется лёгкий подъём низа — ощущение гравитации.
+// 1) плейлист треков (сейчас один — «Sorrow», audio/sorrow.flac; играет по кругу).
+//    Громкость треков выровнена по интегральной громкости (LUFS, EBU R128):
+//    у каждой записи в TRACKS указаны измеренные lufs и peak (true peak, dBFS),
+//    а гейн считается автоматически под цель TARGET_LUFS с запасом по пику.
+//    В покое трек идёт чистым (только усиление); при приближении камеры к чёрной
+//    дыре на тракте музыки плавно закрывается lowpass и добавляется лёгкий подъём
+//    низа — ощущение гравитации.
 // 2) отдельный синтезируемый слой «звуков пространства» без шума и «пыли» —
 //    только тональный синтез: низкий гул ЧД (растёт с близостью и массой),
 //    орбитальный резонанс с эхом (реагирует на вращение камеры вокруг ЧД,
@@ -12,9 +16,24 @@
 (function () {
   'use strict';
 
-  const TRACK_URL = 'audio/sorrow.flac';
-  const TRACK_LEVEL = 0.95;
+  // Плейлист. Чтобы добавить трек: положить файл в audio/ (mp3/m4a/ogg/flac),
+  // измерить громкость: ffmpeg -i файл -af ebur128=peak=true -f null -
+  // (нужны «Integrated loudness I» и «True peak Peak»), затем добавить запись
+  // в TRACKS: lufs — интегральная громкость (LUFS), peak — истинный пик (dBFS).
+  // Гейн считается в gainForTrack(): приведение к TARGET_LUFS и лимит по пику TP_MAX_DB.
+  const TRACKS = [
+    {
+      id: 'sorrow', title: 'Sorrow', artist: 'Xdrian',
+      url: 'audio/sorrow.flac', lufs: -10.3, peak: 0.7,
+      href: 'https://www.tiktok.com/@xdriangm', handle: '@xdriangm'
+    }
+  ];
+  const TARGET_LUFS = -14;       // общая цель выравнивания громкости, LUFS
+  const TP_MAX_DB = -1;          // максимальный истинный пик после усиления, dBFS
   const FADE_IN = 1.2;
+  const SWITCH_FADE_DOWN = 0.16; // затухание перед сменой трека, с
+  const SWITCH_FADE_UP = 0.22;   // возврат громкости после старта нового трека, с
+  const SWITCH_SAFETY_MS = 6000; // страховка, если новый трек так и не начал играть
   const MUSIC_OPEN_HZ = 20000;
   const MUSIC_CLOSE_HZ = 1900;
 
@@ -36,6 +55,15 @@
     let retryBound = false, retryHandler = null;
     let musicVolume = 0.8, effectsVolume = 0.8;
     let lastUpdate = 0;
+    // Плейлист (с рассчитанным гейном) и состояние переключения треков.
+    const tracks = TRACKS.map(function (t) {
+      const copy = {};
+      for (const k in t) copy[k] = t[k];
+      copy.gain = gainForTrack(t);
+      return copy;
+    });
+    let trackIndex = 0, loadedIndex = -1, switching = false;
+    let switchTimer = 0, switchSafety = 0;
     // Сглаженные параметры: интенсивность, близость, орбита, направление,
     // скорость приближения и «вес» (масса) чёрной дыры.
     let cur = 0.34, proxCur = 0, orbitCur = 0, dirCur = 0, approachCur = 0, weightCur = 0.33;
@@ -43,6 +71,27 @@
     function AudioCtor() { return window.AudioContext || window.webkitAudioContext; }
     function now() { return ctx ? ctx.currentTime : 0; }
     function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+    // Гейн трека: приведение интегральной громкости к TARGET_LUFS, но не громче,
+    // чем позволяет запас по истинному пику TP_MAX_DB (защита от клиппинга).
+    function gainForTrack(tr) {
+      let g = 1;
+      if (tr && typeof tr.lufs === 'number' && isFinite(tr.lufs)) {
+        g = Math.pow(10, (TARGET_LUFS - tr.lufs) / 20);
+      }
+      if (tr && typeof tr.peak === 'number' && isFinite(tr.peak)) {
+        const lim = Math.pow(10, (TP_MAX_DB - tr.peak) / 20);
+        if (lim < g) g = lim;
+      }
+      return clamp(g, 0.05, 4);
+    }
+    function currentTrack() { return tracks[trackIndex] || tracks[0] || { gain: 0.95 }; }
+    function currentGain() { return currentTrack().gain; }
+    function trackInfo(t) {
+      return t ? {
+        id: t.id, title: t.title, artist: t.artist, url: t.url,
+        href: t.href, handle: t.handle, lufs: t.lufs, peak: t.peak, gain: t.gain
+      } : null;
+    }
     function num(v, fallback, a, b) {
       return typeof v === 'number' && isFinite(v) ? clamp(v, a, b) : fallback;
     }
@@ -80,8 +129,21 @@
         param.setValueAtTime(Math.max(0.0001, value), t);
       } catch (e) {}
     }
+    // Снимает запланированную автоматизацию и удерживает текущее значение параметра
+    // на моменте t, чтобы старое затухание не перебило новый плавный переход.
+    function holdParam(param, t) {
+      if (!param) return;
+      try {
+        if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(t);
+        else {
+          const curVal = Math.max(0.0001, param.value);
+          param.cancelScheduledValues(t);
+          param.setValueAtTime(curVal, t);
+        }
+      } catch (e) {}
+    }
     function masterTarget() { return muted ? 0.0001 : 1.0; }
-    function musicTarget() { return Math.max(0.0001, TRACK_LEVEL * musicVolume); }
+    function musicTarget() { return Math.max(0.0001, currentGain() * musicVolume); }
     function spaceFactor() {
       return 0.52 + 0.12 * proxCur + 0.10 * orbitCur;
     }
@@ -92,11 +154,30 @@
       if (!forceRamp && ctx.state !== 'running') snapMaster(masterTarget(), t);
       else writeMaster(masterTarget(), t, dur);
     }
-    function applyMusicLevel(dur) {
+    function applyMusicLevel(dur, hold) {
+      if (!ctx) return;
+      if (!musicGain) {
+        // Экзотический браузер без MediaElementSource: громкость на элементе.
+        if (media && !mediaSrc) {
+          try { media.volume = clamp(currentGain() * musicVolume, 0, 1); } catch (e) {}
+        }
+        return;
+      }
+      if (switching) return; // во время смены трека громкостью управляет switchTo/finishSwitch
+      const t = now();
+      if (ctx.state !== 'running') {
+        snapParam(musicGain.gain, musicTarget(), t);
+        return;
+      }
+      if (hold) holdParam(musicGain.gain, t);
+      ramp(musicGain.gain, musicTarget(), t, dur);
+    }
+    function fadeMusicOut(dur) {
       if (!ctx || !musicGain) return;
       const t = now();
-      if (ctx.state !== 'running') snapParam(musicGain.gain, musicTarget(), t);
-      else ramp(musicGain.gain, musicTarget(), t, dur);
+      const g = musicGain.gain;
+      holdParam(g, t);
+      try { g.exponentialRampToValueAtTime(0.0001, t + dur); } catch (e) {}
     }
     function applyEffectsLevel(dur) {
       if (!ctx || !spaceOut) return;
@@ -215,15 +296,21 @@
       master.gain.value = 0.0001;
       master.connect(ctx.destination);
 
-      // Трек: потоковый FLAC с бесконечным повтором.
+      // Трек: потоковый аудиофайл с бесконечным повтором; при смене трека
+      // источник подменяется после короткого затухания (см. switchTo).
       media = new window.Audio();
       media.preload = 'auto';
       media.loop = true;
       media.autoplay = false;
       try { media.playsInline = true; } catch (e) {}
       try { media.setAttribute('playsinline', ''); } catch (e) {}
-      media.src = TRACK_URL;
-      media.addEventListener('error', function () {}, false);
+      media.addEventListener('error', function () {
+        if (switching) finishSwitch();
+      }, false);
+      media.addEventListener('playing', function () {
+        if (switching && loadedIndex === trackIndex) finishSwitch();
+      }, false);
+      loadTrack();
       try { mediaSrc = ctx.createMediaElementSource(media); }
       catch (e) { mediaSrc = null; }
 
@@ -243,7 +330,7 @@
         buildSpace();
       } else {
         // Экзотический браузер без MediaElementSource: трек играет напрямую.
-        try { media.volume = 0.72; } catch (e) {}
+        try { media.volume = clamp(currentGain() * musicVolume, 0, 1); } catch (e) {}
       }
       return true;
     }
@@ -285,8 +372,74 @@
       if (p && typeof p.catch === 'function') {
         p.catch(function () {
           if (wantPlay && !disposed) bindRetry();
+          if (switching) finishSwitch();
         });
       }
+    }
+    function loadTrack() {
+      if (!media) return;
+      const tr = currentTrack();
+      loadedIndex = trackIndex;
+      try {
+        media.src = tr.url;
+        media.load();
+      } catch (e) {}
+    }
+    function clearSwitchTimers() {
+      if (switchTimer) { clearTimeout(switchTimer); switchTimer = 0; }
+      if (switchSafety) { clearTimeout(switchSafety); switchSafety = 0; }
+    }
+    function finishSwitch() {
+      clearSwitchTimers();
+      if (!switching) return;
+      switching = false;
+      applyMusicLevel(SWITCH_FADE_UP, true);
+    }
+    function abortSwitch(restoreLevel) {
+      clearSwitchTimers();
+      if (!switching) return;
+      switching = false;
+      if (media && loadedIndex !== trackIndex) loadTrack();
+      if (restoreLevel) applyMusicLevel(0.05, true);
+    }
+    // Переключение трека: при играющем звуке сначала плавно гасим музыку,
+    // затем меняем источник и возвращаем громкость, когда новый трек заиграл.
+    function switchTo(index) {
+      if (disposed || tracks.length < 2) return false;
+      const n = ((index % tracks.length) + tracks.length) % tracks.length;
+      if (n === trackIndex) return false;
+      trackIndex = n;
+      if (!media) return true; // звук ещё не запускали — выбор запомнен
+      const playingNow = started && wantPlay && !media.paused;
+      if (!playingNow) {
+        loadTrack();
+        if (wantPlay) tryPlay();
+        return true;
+      }
+      // Возврат к треку, который уже звучит (быстрый «next → prev» или двойной
+      // «next» в плейлисте из двух песен): отменяем запланированную смену и
+      // сразу возвращаем громкость, не дожидаясь страховочного таймера.
+      if (switching && loadedIndex === n && media.readyState >= 2) {
+        clearSwitchTimers();
+        switching = false;
+        applyMusicLevel(SWITCH_FADE_UP, true);
+        return true;
+      }
+      switching = true;
+      clearSwitchTimers();
+      if (ctx && ctx.state === 'running') fadeMusicOut(SWITCH_FADE_DOWN);
+      switchTimer = setTimeout(function () {
+        switchTimer = 0;
+        if (disposed || !media) { switching = false; return; }
+        if (loadedIndex !== trackIndex) loadTrack();
+        if (wantPlay) {
+          tryPlay();
+          switchSafety = setTimeout(finishSwitch, SWITCH_SAFETY_MS);
+        } else {
+          finishSwitch();
+        }
+      }, Math.round(SWITCH_FADE_DOWN * 1000) + 20);
+      return true;
     }
 
     function start() {
@@ -388,6 +541,7 @@
     function suspend() {
       wantPlay = false;
       unbindRetry();
+      abortSwitch(true);
       if (media) { try { media.pause(); } catch (e) {} }
       if (ctx && (ctx.state === 'running' || ctx.state === 'interrupted')) {
         try {
@@ -402,12 +556,16 @@
       wantPlay = true;
       resumeCtx();
       if (media && media.paused) tryPlay();
+      applyMusicLevel(0.05);
       lastUpdate = now();
     }
 
     function dispose() {
       unbindRetry();
       disposed = true; started = false; wantPlay = false;
+      clearSwitchTimers();
+      switching = false;
+      loadedIndex = -1;
       if (media) {
         try { media.pause(); } catch (e) {}
         try { media.removeAttribute('src'); media.load(); } catch (e) {}
@@ -435,12 +593,21 @@
 
     return {
       start, update, setMuted, setMusicVolume, setEffectsVolume, suspend, resume, dispose,
+      next: function () { return switchTo(trackIndex + 1); },
+      prev: function () { return switchTo(trackIndex - 1); },
+      select: switchTo,
+      get track() { return trackInfo(currentTrack()); },
+      get trackIndex() { return trackIndex; },
+      get trackCount() { return tracks.length; },
+      get switching() { return switching; },
       get muted() { return muted; },
       get musicVolume() { return musicVolume; },
       get effectsVolume() { return effectsVolume; },
       get started() { return started; },
       get playing() {
-        return !!(started && !disposed && wantPlay && media && !media.paused && !media.ended && media.readyState >= 2);
+        if (!(started && !disposed && wantPlay)) return false;
+        if (switching) return true; // новый трек ещё грузится — островок не прячем
+        return !!(media && !media.paused && !media.ended && media.readyState >= 2);
       },
       get supported() {
         return !!(AudioCtor() && typeof window.Audio === 'function' &&

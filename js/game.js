@@ -13,7 +13,10 @@
   const el = {
     app: $('bh-app'), viewport: $('bh-viewport'),
     phase: $('bh-phase'), renderer: $('bh-renderer'), fps: $('bh-fps'), sound: $('bh-sound'),
-    island: $('bh-island'),
+    island: $('bh-island'), islandLink: $('bh-island-link'),
+    islandPrev: $('bh-island-prev'), islandNext: $('bh-island-next'),
+    islandTitle: document.querySelector('#bh-island .bh-island-title'),
+    islandArtist: document.querySelector('#bh-island .bh-island-artist'),
     warn: $('bh-warn'), warnText: $('bh-warn-text'), warnReduce: $('bh-warn-reduce'), warnClose: $('bh-warn-close'),
     toast: $('bh-toast'),
     start: $('bh-start'), startBtn: $('bh-start-btn'), loadNote: $('bh-load-note'),
@@ -326,8 +329,29 @@
   }
   // Островок с треком в поле: виден, только когда симуляция идёт, звук включён
   // и трек действительно играет. В паузе/при выключенном звуке сворачивается.
+  // Название, ссылка и кнопки ‹ › следуют за текущим треком плейлиста.
+  let islandTrackKey = '';
+  function syncIslandTrack() {
+    const t = audio.track;
+    if (!t || !el.island) return;
+    const multi = audio.trackCount > 1;
+    const key = t.id + '|' + t.title + '|' + t.artist + '|' + t.href + '|' + t.handle + '|' + (multi ? 'multi' : 'single');
+    if (key === islandTrackKey) return;
+    islandTrackKey = key;
+    if (el.islandTitle) el.islandTitle.textContent = t.title || '';
+    if (el.islandArtist) el.islandArtist.textContent = t.artist || '';
+    if (el.islandLink) {
+      if (t.href) el.islandLink.setAttribute('href', t.href);
+      el.islandLink.setAttribute('aria-label',
+        'Сейчас играет: ' + t.title + ' — ' + t.artist + '. Открыть TikTok автора ' + (t.handle || t.artist));
+    }
+    el.island.classList.toggle('is-single', !multi);
+    if (el.islandPrev) { el.islandPrev.hidden = !multi; el.islandPrev.disabled = !multi; }
+    if (el.islandNext) { el.islandNext.hidden = !multi; el.islandNext.disabled = !multi; }
+  }
   function syncIsland() {
     if (!el.island) return;
+    syncIslandTrack();
     const on = sim.phase === 'running' && !sim.paused && !state.muted && !state.fatal &&
       audio.started && audio.state === 'running' && !!audio.playing;
     if (on === state.islandOn) return;
@@ -948,6 +972,14 @@
     });
   }
   if (el.sound) el.sound.addEventListener('click', function () { if (audio.supported) setMuted(!state.muted); });
+  if (el.islandPrev) el.islandPrev.addEventListener('click', function (e) {
+    e.preventDefault();
+    if (audio.prev()) syncIsland();
+  });
+  if (el.islandNext) el.islandNext.addEventListener('click', function (e) {
+    e.preventDefault();
+    if (audio.next()) syncIsland();
+  });
   if (el.warnReduce) {
     el.warnReduce.addEventListener('click', function () {
       const target = lowerQualityTarget();

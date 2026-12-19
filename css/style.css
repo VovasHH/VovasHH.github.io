@@ -1105,8 +1105,8 @@ button { font-family: inherit; }
   transform: translateY(-1px);
 }
 /* Островок «сейчас играет» внутри поля (в духе Dynamic Island): чёрная
-   капсула с вращающейся «пластинкой», эквалайзером, бликом по названию и
-   раскрытием ссылки на TikTok автора при наведении/фокусе. */
+   капсула с вращающейся «пластинкой», эквалайзером, бликом по названию,
+   ссылкой на TikTok автора и кнопками переключения треков ‹ ›. */
 .bh-island {
   align-self: center;
   pointer-events: none;
@@ -1121,7 +1121,6 @@ button { font-family: inherit; }
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   color: #f3f1ff;
-  text-decoration: none;
   box-shadow: 0 12px 30px -12px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 255, 255, 0.03) inset;
   opacity: 0;
   visibility: hidden;
@@ -1144,10 +1143,49 @@ button { font-family: inherit; }
   transition: opacity 0.3s ease, transform 0.25s cubic-bezier(0.2, 0.9, 0.25, 1.15), border-color 0.25s ease, filter 0.25s ease;
   filter: brightness(1.06);
 }
-.bh-island.is-on:focus-visible {
+.bh-island-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  border-radius: 999px;
+}
+.bh-island-main:focus-visible,
+.bh-island-nav:focus-visible {
   outline: 2px solid rgba(251, 191, 36, 0.8);
   outline-offset: 2px;
 }
+/* Кнопки ‹ ›: показываются, только когда в плейлисте больше одного трека. */
+.bh-island:not(.is-single) { gap: 6px; padding: 5px 6px; }
+.bh-island.is-single .bh-island-nav,
+.bh-island-nav[hidden] { display: none; }
+.bh-island-nav {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e6e2f8;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.bh-island-nav:hover {
+  background: rgba(251, 191, 36, 0.18);
+  border-color: rgba(251, 191, 36, 0.5);
+  color: #fff;
+}
+.bh-island-nav:active { transform: scale(0.9); }
+.bh-island-nav svg { display: block; }
 .bh-island-disc {
   flex: none;
   width: 26px;
@@ -1228,8 +1266,8 @@ button { font-family: inherit; }
   white-space: nowrap;
   transition: max-width 0.36s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.2s ease, margin-left 0.36s ease, padding 0.36s ease, background 0.25s ease, box-shadow 0.25s ease;
 }
-.bh-island.is-on:hover .bh-island-cta,
-.bh-island.is-on:focus-visible .bh-island-cta {
+.bh-island.is-on .bh-island-main:hover .bh-island-cta,
+.bh-island.is-on .bh-island-main:focus-visible .bh-island-cta {
   max-width: 92px;
   padding: 3px 9px;
   margin-left: 2px;
@@ -1238,8 +1276,8 @@ button { font-family: inherit; }
   box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.36);
 }
 .bh-island-arrow { font-size: 11px; transition: transform 0.25s ease; }
-.bh-island.is-on:hover .bh-island-arrow,
-.bh-island.is-on:focus-visible .bh-island-arrow { transform: translate(1px, -1px); }
+.bh-island.is-on .bh-island-main:hover .bh-island-arrow,
+.bh-island.is-on .bh-island-main:focus-visible .bh-island-arrow { transform: translate(1px, -1px); }
 @keyframes bh-island-spin { to { transform: rotate(360deg); } }
 @keyframes bh-island-eq {
   from { transform: scaleY(0.28); }
@@ -1619,7 +1657,10 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-chip { padding: 4px 9px; font-size: 10.5px; }
   .bh-warn { top: 118px; padding: 6px 8px 6px 11px; border-radius: 16px; font-size: 11px; }
   .bh-toast { bottom: 96px; font-size: 11.5px; padding: 7px 12px; }
-  .bh-island { gap: 7px; padding: 5px 11px 5px 6px; }
+  .bh-island { gap: 6px; padding: 5px 11px 5px 6px; }
+  .bh-island:not(.is-single) { padding: 4px 5px; }
+  .bh-island-main { gap: 7px; }
+  .bh-island-nav { width: 26px; height: 26px; }
   .bh-island-disc { width: 24px; height: 24px; }
   .bh-island-title { font-size: 12px; }
   .bh-island-artist { font-size: 11px; }
@@ -1647,6 +1688,8 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-hud { padding: 8px 10px 9px; }
   .bh-warn { top: 88px; }
   .bh-island { padding: 4px 10px 4px 5px; }
+  .bh-island:not(.is-single) { padding: 3px 5px; }
+  .bh-island-nav { width: 24px; height: 24px; }
   .bh-island-disc { width: 22px; height: 22px; }
   .bh-overlay { padding: 8px; }
   .bh-overlay-card { padding: 12px 16px; gap: 7px; }
@@ -1657,7 +1700,7 @@ body.bh-pseudo-lock { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .bh-overlay, .bh-overlay-card, .bh-warn, .bh-settings { animation: none; }
   .bh-btn, .bh-chip, .bh-toast, .bh-seg button { transition: none; }
-  .bh-island, .bh-island-cta, .bh-island-arrow { transition: none; }
+  .bh-island, .bh-island-main, .bh-island-nav, .bh-island-cta, .bh-island-arrow { transition: none; }
   .bh-island.is-on { animation: none; box-shadow: 0 12px 30px -12px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 255, 255, 0.04) inset, 0 0 24px -8px rgba(167, 139, 250, 0.5); }
   .bh-island-disc, .bh-island-wave i, .bh-island-title { animation: none !important; }
   .bh-island-wave i { transform: scaleY(0.7); }

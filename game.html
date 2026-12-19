@@ -73,12 +73,20 @@
                     <button class="bh-chip" id="bh-sound" type="button" aria-pressed="true">Звук: вкл</button>
                   </div>
                 </div>
-                <a class="bh-island" id="bh-island" href="https://www.tiktok.com/@xdriangm" target="_blank" rel="noopener noreferrer" aria-label="Сейчас играет: Sorrow — Xdrian. Открыть TikTok автора @xdriangm">
-                  <span class="bh-island-disc" aria-hidden="true"></span>
-                  <span class="bh-island-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-                  <span class="bh-island-track"><strong class="bh-island-title">Sorrow</strong><span class="bh-island-artist">Xdrian</span></span>
-                  <span class="bh-island-cta" aria-hidden="true">TikTok <span class="bh-island-arrow">↗</span></span>
-                </a>
+                <div class="bh-island" id="bh-island" role="group" aria-label="Плеер">
+                  <button class="bh-island-nav" id="bh-island-prev" type="button" aria-label="Предыдущий трек" hidden>
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><path d="M9.8 3.2 5 8l4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <a class="bh-island-main" id="bh-island-link" href="https://www.tiktok.com/@xdriangm" target="_blank" rel="noopener noreferrer" aria-label="Сейчас играет: Sorrow — Xdrian. Открыть TikTok автора @xdriangm">
+                    <span class="bh-island-disc" aria-hidden="true"></span>
+                    <span class="bh-island-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                    <span class="bh-island-track"><strong class="bh-island-title">Sorrow</strong><span class="bh-island-artist">Xdrian</span></span>
+                    <span class="bh-island-cta" aria-hidden="true">TikTok <span class="bh-island-arrow">↗</span></span>
+                  </a>
+                  <button class="bh-island-nav" id="bh-island-next" type="button" aria-label="Следующий трек" hidden>
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><path d="M6.2 3.2 11 8l-4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                </div>
               </div>
 
               <div class="bh-warn" id="bh-warn" hidden>
