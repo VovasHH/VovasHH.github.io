@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Играть — Vovash</title>
-  <meta name="description" content="Браузерные игры и эксперименты.">
+  <meta name="description" content="Симуляция чёрной дыры в браузере.">
   <meta name="theme-color" content="#06060b">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/fonts/unbounded-cyr.woff2" as="font" type="font/woff2" crossorigin>
@@ -44,9 +44,9 @@
     <!-- Заголовок «прилипает» к экрану, пока поверх него снизу вверх накатывается лист -->
     <section class="turn">
       <div class="container page-head">
-        <span class="eyebrow">эксперименты</span>
+        <span class="eyebrow">симуляция</span>
         <h1 class="page-title">Играть</h1>
-        <p class="page-lead">Здесь живут мои браузерные эксперименты. Запусти бесконечную симуляцию чёрной дыры: раскалённый аккреционный диск закручивается вокруг горизонта, а пространство линзирует звёздное небо. Вращай камеру, приближай и отдаляй, переключай вид — чёрная дыра или квазар с релятивистскими джетами — и меняй настройки на лету.</p>
+        <p class="page-lead">Здесь симуляция, а поиграть ты можешь пальчиком в попе</p>
       </div>
       <canvas class="turn-canvas" data-seed="21" aria-hidden="true"></canvas>
     </section>
@@ -73,14 +73,12 @@
                     <button class="bh-chip" id="bh-sound" type="button" aria-pressed="true">Звук: вкл</button>
                   </div>
                 </div>
-                <div class="bh-hud-row bh-hud-bottom">
-                  <p class="bh-hint" id="bh-hint">Нажми «Запустить симуляцию»</p>
-                  <div class="bh-clock">
-                    <span class="bh-clock-label">Время</span>
-                    <strong id="bh-time">00:00</strong>
-                    <small>бесконечная симуляция</small>
-                  </div>
-                </div>
+                <a class="bh-island" id="bh-island" href="https://www.tiktok.com/@xdriangm" target="_blank" rel="noopener noreferrer" aria-label="Сейчас играет: Sorrow — Xdrian. Открыть TikTok автора @xdriangm">
+                  <span class="bh-island-disc" aria-hidden="true"></span>
+                  <span class="bh-island-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                  <span class="bh-island-track"><strong class="bh-island-title">Sorrow</strong><span class="bh-island-artist">Xdrian</span></span>
+                  <span class="bh-island-cta" aria-hidden="true">TikTok <span class="bh-island-arrow">↗</span></span>
+                </a>
               </div>
 
               <div class="bh-warn" id="bh-warn" hidden>
@@ -94,7 +92,7 @@
                 <div class="bh-overlay-card">
                   <span class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> симуляция</span>
                   <h2 class="bh-title">Чёрная <span class="grad">дыра</span></h2>
-                  <p class="bh-lead">Аккреционный диск из раскалённой пыли и света, искривление пространства и тонкое пылевое кольцо у фотонной сферы. Это бесконечная симуляция: вращай камеру, приближай и отдаляй, а в настройках переключай вид — чёрная дыра или квазар с релятивистскими джетами.</p>
+                  <p class="bh-lead">Аккреционный диск из раскалённой пыли и света, искривление пространства и тонкое пылевое кольцо у фотонной сферы. Вращай камеру, приближай и отдаляй, а настройки меняй на лету.</p>
                   <button class="btn btn-primary bh-start-btn" id="bh-start-btn" type="button" disabled>Подготовка GPU…</button>
                   <p class="bh-load" id="bh-load-note">Инициализация рендера…</p>
                 </div>
@@ -129,19 +127,9 @@
                 </div>
 
                 <div class="bh-setting-block">
-                  <span class="bh-setting-title">Вид</span>
-                  <div class="bh-seg bh-seg-wrap" id="bh-view" role="group" aria-label="Вид симуляции">
-                    <button type="button" data-view="blackhole" class="is-active" aria-pressed="true">Чёрная дыра</button>
-                    <button type="button" data-view="quasar" aria-pressed="false">Квазар</button>
-                  </div>
-                  <p class="bh-setting-note">«Чёрная дыра» — спокойный аккреционный диск; «Квазар» — горячее голубое гало, ярче диск и фотонное кольцо, коллимированные джеты вдоль оси вращения. Вид переключается плавно, без перезапуска.</p>
-                </div>
-
-                <div class="bh-setting-block">
                   <span class="bh-setting-title">Пресеты</span>
                   <div class="bh-preset-row" id="bh-presets" role="group" aria-label="Пресеты">
                     <button type="button" class="bh-btn" data-preset="gargantua">Гаргантюа</button>
-                    <button type="button" class="bh-btn" data-preset="quasar">Квазар</button>
                     <button type="button" class="bh-btn" data-preset="minimal">Минимал</button>
                   </div>
                 </div>
@@ -179,7 +167,7 @@
                 <div class="bh-settings-foot">
                   <button class="bh-btn" id="bh-settings-reset" type="button">Сбросить настройки</button>
                 </div>
-                <p class="bh-setting-note">Настройки применяются сразу и на лету. Симуляция бесконечна: время идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска и вид к исходным значениям — качество рендера, звук и громкость, скорость и камеру это не затрагивает. Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
+                <p class="bh-setting-note">Настройки применяются сразу и на лету. Симуляция идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска к исходным значениям — качество рендера, звук и громкость, скорость и камеру это не затрагивает. Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
               </div>
             </div>
           </div>

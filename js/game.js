@@ -1,31 +1,26 @@
 // Контроллер симуляции чёрной дыры на странице game.html.
 // Связывает ядро BHSim, рендерер (WebGPU с откатом на WebGL2), звук, HUD,
-// настройки/качество/вид («Чёрная дыра» / «Квазар»), камеру, ввод
-// (мышь/тач: вращение и зум), FPS-предупреждение и паузу с остановкой рендера.
+// настройки/качество, камеру, ввод (мышь/тач: вращение и зум),
+// FPS-предупреждение и паузу с остановкой рендера.
 (function () {
   'use strict';
 
   const $ = function (id) { return document.getElementById(id); };
   const params = new URLSearchParams(location.search);
   const clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
-  const pad2 = function (n) { return n < 10 ? '0' + n : '' + n; };
-  const fmtTime = function (sec) {
-    const s = Math.max(0, Math.round(Number(sec) || 0));
-    return pad2(Math.floor(s / 60)) + ':' + pad2(s % 60);
-  };
   const errText = function (e) { return (e && (e.message || e.reason || e)) ? String(e.message || e.reason || e) : 'неизвестная ошибка'; };
 
   const el = {
     app: $('bh-app'), viewport: $('bh-viewport'),
     phase: $('bh-phase'), renderer: $('bh-renderer'), fps: $('bh-fps'), sound: $('bh-sound'),
-    hint: $('bh-hint'), time: $('bh-time'),
+    island: $('bh-island'),
     warn: $('bh-warn'), warnText: $('bh-warn-text'), warnReduce: $('bh-warn-reduce'), warnClose: $('bh-warn-close'),
     toast: $('bh-toast'),
     start: $('bh-start'), startBtn: $('bh-start-btn'), loadNote: $('bh-load-note'),
     play: $('bh-play'), speed: $('bh-speed'), camReset: $('bh-cam-reset'),
     fullscreen: $('bh-fullscreen'), settingsToggle: $('bh-settings-toggle'), settings: $('bh-settings'),
     quality: $('bh-quality'), qualityNote: $('bh-quality-note'), presets: $('bh-presets'),
-    view: $('bh-view'), settingsReset: $('bh-settings-reset'),
+    settingsReset: $('bh-settings-reset'),
     musicVolume: $('bh-set-music'), musicVolumeOut: $('bh-val-music'),
     effectsVolume: $('bh-set-effects'), effectsVolumeOut: $('bh-val-effects'),
     sliders: {}
@@ -74,7 +69,7 @@
     fps: 60, fpsFrames: 0, fpsTime: 0,
     warnVisible: false, lowTime: 0, goodTime: 0, grace: 0, cooldownUntil: 0,
     clock: 0, last: 0, frames: 0,
-    renderCount: 0, frameDirty: false, quasarMix: sim.settings.quasar ? 1 : 0,
+    renderCount: 0, frameDirty: false, islandOn: false,
     lastFrame: null,
     toastTimer: 0,
     hudAccum: 0, audioAccum: 0,
@@ -321,19 +316,23 @@
   }
 
   // ---- HUD и предупреждение о низком FPS ----
-  const hudCache = { phase: '', hint: '', fps: -1, time: '' };
+  const hudCache = { phase: '', fps: -1 };
   function phaseBadge() {
     if (sim.phase === 'running') {
       if (sim.paused) return { tag: 'пауза', dp: 'paused' };
-      if (sim.settings.quasar >= 0.5) return { tag: 'квазар', dp: 'quasar' };
       return { tag: 'аккреция', dp: 'running' };
     }
     return { tag: 'ожидание', dp: 'idle' };
   }
-  function hintText() {
-    if (sim.phase === 'idle') return 'Нажми «Запустить симуляцию»';
-    if (sim.paused) return 'Пауза — рендер и звук остановлены, нажми «Продолжить» в доке.';
-    return 'Тяни — вращение камеры, колесо или щипок — зум. В настройках можно сменить вид на квазар.';
+  // Островок с треком в поле: виден, только когда симуляция идёт, звук включён
+  // и трек действительно играет. В паузе/при выключенном звуке сворачивается.
+  function syncIsland() {
+    if (!el.island) return;
+    const on = sim.phase === 'running' && !sim.paused && !state.muted && !state.fatal &&
+      audio.started && audio.state === 'running' && !!audio.playing;
+    if (on === state.islandOn) return;
+    state.islandOn = on;
+    el.island.classList.toggle('is-on', on);
   }
   function updateHud(dt) {
     state.hudAccum += dt;
@@ -346,12 +345,9 @@
       el.phase.textContent = badge.tag;
       el.phase.dataset.phase = badge.dp;
     }
-    const tText = fmtTime(sim.simTime);
-    if (hudCache.time !== tText) { hudCache.time = tText; el.time.textContent = tText; }
-    const hint = hintText();
-    if (hudCache.hint !== hint) { hudCache.hint = hint; el.hint.textContent = hint; }
     const fpsInt = Math.round(state.fps);
     if (hudCache.fps !== fpsInt) { hudCache.fps = fpsInt; el.fps.textContent = fpsInt + ' fps'; }
+    syncIsland();
   }
   function updateFps(rawDt) {
     if (rawDt > 0.0005 && rawDt < 1.5) {
@@ -392,7 +388,7 @@
     }
   }
 
-  // ---- Настройки, пресеты, вид и скорость ----
+  // ---- Настройки, пресеты и скорость ----
   function fmtSettingValue(key, v) {
     const n = Number(v);
     if (key === 'spin') return n.toFixed(2);
@@ -409,14 +405,6 @@
       const pct = clamp((val - min) / Math.max(max - min, 0.0001), 0, 1) * 100;
       it.input.style.setProperty('--p', pct.toFixed(1) + '%');
       if (it.out) it.out.textContent = fmtSettingValue(key, val);
-    }
-    if (el.view) {
-      Array.prototype.forEach.call(el.view.querySelectorAll('button[data-view]'), function (b) {
-        const want = b.dataset.view === 'quasar' ? 1 : 0;
-        const on = (s.quasar >= 0.5 ? 1 : 0) === want;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      });
     }
     if (el.presets) {
       Array.prototype.forEach.call(el.presets.querySelectorAll('button[data-preset]'), function (b) {
@@ -445,6 +433,7 @@
       });
     }
     if (typeof syncCanvasCursor === 'function') syncCanvasCursor();
+    syncIsland();
   }
   function markDirty() { state.frameDirty = true; }
   function setSetting(key, value) {
@@ -452,16 +441,6 @@
     const patch = {};
     patch[key] = Number(value);
     sim.applySettings(patch);
-    syncSettingsUI();
-    state.hudAccum = 1;
-    updateHud(0.2);
-    markDirty();
-    return true;
-  }
-  function setView(view) {
-    const v = (view === 'quasar' || view === 1 || view === true || view === '1') ? 1 : 0;
-    if (sim.settings.quasar === v) return false;
-    sim.applySettings({ quasar: v });
     syncSettingsUI();
     state.hudAccum = 1;
     updateHud(0.2);
@@ -481,7 +460,7 @@
     state.hudAccum = 1;
     updateHud(0.2);
     markDirty();
-    toast('Пресет: ' + preset.label + (preset.quasar ? ' · вид «Квазар»' : ' · вид «Чёрная дыра»'));
+    toast('Пресет: ' + preset.label);
     return true;
   }
   function resetSettings() {
@@ -511,8 +490,6 @@
     resetAudioMotion();
     state.grace = 0; state.lowTime = 0; state.goodTime = 0;
     try { audio.suspend(); } catch (e) {}
-    const qTarget = sim.settings.quasar >= 0.5 ? 1 : 0;
-    if (state.quasarMix !== qTarget) { state.quasarMix = qTarget; markDirty(); }
     syncControls();
     state.hudAccum = 1; updateHud(0.2);
     return true;
@@ -546,6 +523,7 @@
     el.sound.textContent = !supported ? 'Звук недоступен' : (state.muted ? 'Звук: выкл' : 'Звук: вкл');
     el.sound.setAttribute('aria-pressed', (!state.muted && supported) ? 'true' : 'false');
     el.sound.classList.toggle('is-off', state.muted || !supported);
+    syncIsland();
   }
   function setMuted(m) {
     state.muted = !!m;
@@ -608,7 +586,7 @@
     resetAudioMotion();
     updateHud(0.2);
     updateAudio(0, true);
-    toast('Симуляция запущена · бесконечный визуал');
+    toast('Симуляция запущена');
     return true;
   }
   function processEvents() {
@@ -630,7 +608,7 @@
     let intensity = 0.08;
     if (active) {
       intensity = clamp(0.42 + (s.mass - 0.6) * 0.10 + (s.dust - 0.2) * 0.07 +
-        (s.brightness - 0.5) * 0.06 + (s.temperature - 0.5) * 0.03 + state.quasarMix * 0.14, 0, 1);
+        (s.brightness - 0.5) * 0.06 + (s.temperature - 0.5) * 0.03, 0, 1);
     }
     if (active) {
       // Скорость вращения камеры вокруг ЧД (рад/с) -> орбитальный резонанс.
@@ -652,7 +630,7 @@
     const weight = clamp((s.mass - 0.6) / 1.2, 0, 1);
     try {
       audio.update({
-        intensity: intensity, quasar: state.quasarMix, paused: active && sim.paused,
+        intensity: intensity, paused: active && sim.paused,
         prox: prox, orbit: audioCam.orbit, orbitDir: audioCam.orbitDir,
         approach: audioCam.approach, weight: weight
       });
@@ -703,7 +681,7 @@
       mass: s.mass, spin: s.spin, diskOuter: 9.0 + 2.6 * s.mass,
       diskBright: s.brightness, diskTemp: s.temperature,
       fill: 1.0,
-      quasar: state.quasarMix, flash: 0, explosion: 0,
+      quasar: 0, flash: 0, explosion: 0,
       dust: s.dust, exposure: exposure, shadow: shadow,
       camera: { pos: pos, right: right, up: up, fwd: fwd, tanHalfFov: tanH, aspect: aspect }
     };
@@ -716,12 +694,11 @@
     state.renderCount++;
     return true;
   }
-  // Одиночный кадр в паузе (только по явному действию): догоняем камеру и вид,
+  // Одиночный кадр в паузе (только по явному действию): догоняем камеру,
   // чтобы картинка сразу соответствовала настройкам, и снова останавливаем рендер.
   function renderPausedFrame() {
     if (state.fatal || !state.ready || !state.renderer) return;
     cam.theta = camT.theta; cam.phi = camT.phi; cam.dist = camT.dist;
-    state.quasarMix = sim.settings.quasar >= 0.5 ? 1 : 0;
     renderFrame(buildFrame(0));
   }
   function projectToScreen(x, y, z, camera, w, h) {
@@ -954,13 +931,6 @@
       applyPreset(b.dataset.preset);
     });
   }
-  if (el.view) {
-    el.view.addEventListener('click', function (e) {
-      const b = e.target.closest ? e.target.closest('button[data-view]') : null;
-      if (!b) return;
-      setView(b.dataset.view);
-    });
-  }
   if (el.settingsReset) el.settingsReset.addEventListener('click', function () { resetSettings(); });
   el.sliders.root.forEach(function (input) {
     input.addEventListener('input', function () {
@@ -995,10 +965,12 @@
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
       if (audio.started) { try { audio.suspend(); } catch (e) {} }
+      syncIsland();
     } else {
       state.last = 0;
       resetAudioMotion();
       if (audio.started && sim.phase !== 'idle' && !sim.paused) { try { audio.resume(); } catch (e) {} }
+      syncIsland();
     }
   });
 
@@ -1013,8 +985,7 @@
     get state() {
       return {
         phase: sim.phase, paused: sim.paused, simTime: sim.simTime,
-        view: sim.settings.quasar >= 0.5 ? 'quasar' : 'blackhole',
-        quasarMix: state.quasarMix, renderCount: state.renderCount,
+        renderCount: state.renderCount, islandOn: state.islandOn,
         qualityMode: state.qualityMode, resolvedQuality: state.resolvedQuality,
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
         fps: state.fps, fatal: state.fatal, warnVisible: state.warnVisible,
@@ -1035,7 +1006,6 @@
     setSpeed: setSpeed,
     setQuality: function (mode) { setQuality(mode); return state.resolvedQuality; },
     setSetting: setSetting,
-    setView: setView,
     applySettings: function (patch) {
       cancelGesture();
       sim.applySettings(patch);
@@ -1090,13 +1060,6 @@
     }
     sim.update(dt);
     processEvents();
-    const qTarget = sim.settings.quasar >= 0.5 ? 1 : 0;
-    if (state.quasarMix !== qTarget) {
-      const step = dt / 0.35;
-      state.quasarMix = state.quasarMix < qTarget
-        ? Math.min(qTarget, state.quasarMix + step)
-        : Math.max(qTarget, state.quasarMix - step);
-    }
     smoothCamera(dt);
     const frame = buildFrame(dt);
     renderFrame(frame);

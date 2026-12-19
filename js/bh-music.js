@@ -5,8 +5,8 @@
 // 2) отдельный синтезируемый слой «звуков пространства» без шума и «пыли» —
 //    только тональный синтез: низкий гул ЧД (растёт с близостью и массой),
 //    орбитальный резонанс с эхом (реагирует на вращение камеры вокруг ЧД,
-//    панорама следует направлению вращения), «приливный» напор приближения
-//    (зум к ЧД и от неё) и тональные высокие обертоны квазара.
+//    панорама следует направлению вращения) и «приливный» напор приближения
+//    (зум к ЧД и от неё).
 // Громкость музыки и громкость эффектов регулируются раздельно; «Звук» выключает
 // оба слоя. Аудиофайл ленивый: элемент, граф и осцилляторы создаются при первом старте.
 (function () {
@@ -30,16 +30,15 @@
     let orbitFb = null, orbitFbTone = null, orbitLfo = null, orbitLfoDepth = null;
     let pullMix = null, pullFilter = null, pullGain = null;
     const pullOscs = [];
-    let shimmerFilter = null, shimmerGain = null, shimmerLfo = null;
     const spaceStoppers = [];
 
     let started = false, muted = false, disposed = false, wantPlay = false;
     let retryBound = false, retryHandler = null;
     let musicVolume = 0.8, effectsVolume = 0.8;
     let lastUpdate = 0;
-    // Сглаженные параметры: интенсивность, квазар, близость, орбита, направление,
+    // Сглаженные параметры: интенсивность, близость, орбита, направление,
     // скорость приближения и «вес» (масса) чёрной дыры.
-    let cur = 0.34, qCur = 0, proxCur = 0, orbitCur = 0, dirCur = 0, approachCur = 0, weightCur = 0.33;
+    let cur = 0.34, proxCur = 0, orbitCur = 0, dirCur = 0, approachCur = 0, weightCur = 0.33;
 
     function AudioCtor() { return window.AudioContext || window.webkitAudioContext; }
     function now() { return ctx ? ctx.currentTime : 0; }
@@ -84,7 +83,7 @@
     function masterTarget() { return muted ? 0.0001 : 1.0; }
     function musicTarget() { return Math.max(0.0001, TRACK_LEVEL * musicVolume); }
     function spaceFactor() {
-      return 0.52 + 0.12 * proxCur + 0.10 * orbitCur + 0.12 * qCur;
+      return 0.52 + 0.12 * proxCur + 0.10 * orbitCur;
     }
     function spaceTarget() { return Math.max(0.0001, effectsVolume * spaceFactor()); }
     function applyMaster(dur, forceRamp) {
@@ -203,27 +202,6 @@
       pullMix.connect(pullFilter);
       pullGain = ctx.createGain(); pullGain.gain.value = 0.0015;
       pullFilter.connect(pullGain); pullGain.connect(sum);
-
-      // 4. Квазар: тональные высокие обертоны (без шума), проявляются при quasarMix → 1.
-      const shimmerMix = ctx.createGain(); shimmerMix.gain.value = 1.0;
-      const shimmerVoices = [
-        [587.33, 0.050], [880.0, 0.045], [1174.66, 0.034],
-        [1318.51, 0.030], [1760.0, 0.022], [2349.32, 0.012]
-      ];
-      for (let i = 0; i < shimmerVoices.length; i++) {
-        const v = shimmerVoices[i];
-        const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = v[0];
-        try { o.detune.value = (i - 2.5) * 4; } catch (e) {}
-        const g = ctx.createGain(); g.gain.value = v[1];
-        o.connect(g); g.connect(shimmerMix); o.start();
-        spaceStoppers.push(o);
-      }
-      shimmerFilter = ctx.createBiquadFilter();
-      shimmerFilter.type = 'highpass'; shimmerFilter.frequency.value = 420; shimmerFilter.Q.value = 0.6;
-      shimmerMix.connect(shimmerFilter);
-      shimmerGain = ctx.createGain(); shimmerGain.gain.value = 0.0004;
-      shimmerFilter.connect(shimmerGain); shimmerGain.connect(sum);
-      shimmerLfo = addLfo('sine', 0.08, 0.003, shimmerGain.gain);
     }
 
     function build() {
@@ -349,27 +327,24 @@
       const dt = Math.min(0.3, Math.max(0, t - lastUpdate));
       lastUpdate = t;
       const target = info ? num(info.intensity, 0.34, 0, 1) : 0.34;
-      const qTarget = info ? num(info.quasar, 0, 0, 1) : 0;
       const proxTarget = info ? num(info.prox, 0, 0, 1) : 0;
       const orbitTarget = info ? num(info.orbit, 0, 0, 1) : 0;
       const dirTarget = info ? num(info.orbitDir, 0, -1, 1) : 0;
       const apprTarget = info ? num(info.approach, 0, -1, 1) : 0;
       const weightTarget = info ? num(info.weight, 0.33, 0, 1) : 0.33;
       const kBase = Math.min(1, dt * 1.8 + 0.05);
-      const kQ = Math.min(1, dt * 1.6 + 0.05);
       const kProx = Math.min(1, dt * 2.6 + 0.06);
       const kOrbit = Math.min(1, dt * 3.4 + 0.08);
       const kDir = Math.min(1, dt * 3.4 + 0.08);
       const kAppr = Math.min(1, dt * 3.2 + 0.06);
       const kWeight = Math.min(1, dt * 1.5 + 0.04);
       cur += (target - cur) * kBase;
-      qCur += (qTarget - qCur) * kQ;
       proxCur += (proxTarget - proxCur) * kProx;
       orbitCur += (orbitTarget - orbitCur) * kOrbit;
       dirCur += (dirTarget - dirCur) * kDir;
       approachCur += (apprTarget - approachCur) * kAppr;
       weightCur += (weightTarget - weightCur) * kWeight;
-      const s = clamp(cur * 0.80 + qCur * 0.22, 0, 1);
+      const s = clamp(cur * 0.80, 0, 1);
       const apprPos = Math.max(0, approachCur);
       const apprNeg = Math.max(0, -approachCur);
 
@@ -403,12 +378,7 @@
       if (pullFilter) ramp(pullFilter.frequency, 150 + 520 * proxCur + 300 * apprPos + 90 * apprNeg, t, 0.22);
       for (let i = 0; i < pullOscs.length; i++) ramp(pullOscs[i].detune, 85 * approachCur, t, 0.25);
 
-      // 5. Квазар: тональные высокие обертоны вместо шумового шиммера.
-      if (shimmerGain) ramp(shimmerGain.gain, 0.0004 + 0.22 * qCur * (0.55 + 0.45 * proxCur) + 0.045 * qCur * orbitCur, t, 0.35);
-      if (shimmerFilter) ramp(shimmerFilter.frequency, 420 + 260 * qCur, t, 0.4);
-      if (shimmerLfo) ramp(shimmerLfo.osc.frequency, 0.08 + 0.05 * qCur, t, 0.4);
-
-      // 6. Выход слоя пространства и панорама (только космос; музыка не панорамируется).
+      // 5. Выход слоя пространства и панорама (только космос; музыка не панорамируется).
       if (spaceOut) ramp(spaceOut.gain, Math.max(0.0001, effectsVolume * spaceFactor()), t, 0.25);
       if (spacePan && spacePan.pan) ramp(spacePan.pan, clamp(0.58 * dirCur, -0.75, 0.75), t, 0.3);
       if (panDepth) ramp(panDepth.gain, 0.14 + 0.20 * orbitCur, t, 0.3);
@@ -461,7 +431,6 @@
       orbitMix = null; orbitFilter = null; orbitDry = null; orbitDelay = null; orbitWet = null;
       orbitFb = null; orbitFbTone = null; orbitLfo = null; orbitLfoDepth = null;
       pullMix = null; pullFilter = null; pullGain = null;
-      shimmerFilter = null; shimmerGain = null; shimmerLfo = null;
     }
 
     return {
@@ -470,6 +439,9 @@
       get musicVolume() { return musicVolume; },
       get effectsVolume() { return effectsVolume; },
       get started() { return started; },
+      get playing() {
+        return !!(started && !disposed && wantPlay && media && !media.paused && !media.ended && media.readyState >= 2);
+      },
       get supported() {
         return !!(AudioCtor() && typeof window.Audio === 'function' &&
           typeof document !== 'undefined' && document.createElement);
