@@ -27,6 +27,9 @@
     musicVolume: $('bh-set-music'), musicVolumeOut: $('bh-val-music'),
     effectsVolume: $('bh-set-effects'), effectsVolumeOut: $('bh-val-effects'),
     inertia: $('bh-set-inertia'), inertiaOut: $('bh-val-inertia'),
+    map: $('bh-map'), mapHint: $('bh-map-open'), mapClose: $('bh-map-close'),
+    mapStage: $('bh-map-stage'), mapCanvas: $('bh-map-canvas'),
+    mapBh: $('bh-map-bh'), mapSun: $('bh-map-sun'), mapInfo: $('bh-map-info'),
     sliders: {}
   };
   let renderCanvas = $('bh-canvas');
@@ -83,11 +86,13 @@
     warnVisible: false, lowTime: 0, goodTime: 0, grace: 0, cooldownUntil: 0,
     clock: 0, last: 0, frames: 0,
     renderCount: 0, frameDirty: false, islandOn: false,
+    mapOpen: false, mapHint: false, mapAutoPaused: false, mapReturnFocus: null,
     lastFrame: null,
     toastTimer: 0,
     hudAccum: 0, audioAccum: 0,
     fullscreenPseudo: false, homeParent: null, homeNext: null
   };
+  let mapCtrl = null;
   const qualityParam = params.get('quality');
   state.qualityMode = Object.prototype.hasOwnProperty.call(QUALITY_LABELS, qualityParam) && qualityParam ? qualityParam : 'heavy';
   {
@@ -557,7 +562,61 @@
     cam.theta = CAM_DEFAULT.theta; cam.phi = CAM_DEFAULT.phi; cam.dist = CAM_DEFAULT.dist;
     resetAudioMotion();
     markDirty();
+    syncMapHint();
     toast('Камера сброшена');
+  }
+
+  // ---- Карта Галактики (этап 2): подсказка на пределе отдаления и оверлей ----
+  function mapAvailable() { return !!mapCtrl && state.ready && !state.fatal; }
+  function atZoomLimit() {
+    return camT.dist >= CAM_DIST_MAX - 0.01 && cam.dist >= CAM_DIST_MAX - 0.75;
+  }
+  function syncMapHint() {
+    const show = mapAvailable() && !state.mapOpen && atZoomLimit();
+    if (show === state.mapHint) return;
+    state.mapHint = show;
+    if (el.mapHint) el.mapHint.hidden = !show;
+  }
+  function openMap(trigger) {
+    if (!mapAvailable() || state.mapOpen || !mapCtrl) return false;
+    const active = document.activeElement;
+    state.mapReturnFocus = (trigger && trigger.focus) ? trigger
+      : (active && active !== document.body && el.app && el.app.contains(active)) ? active
+      : (el.mapHint && !el.mapHint.hidden) ? el.mapHint
+      : (el.camReset || null);
+    state.mapOpen = true;
+    document.body.classList.add('bh-map-open');
+    state.mapAutoPaused = sim.phase === 'running' && !sim.paused;
+    cancelGesture();
+    vTheta = 0; vPhi = 0;
+    state.frameDirty = false;
+    if (state.mapAutoPaused) pauseGame();
+    syncMapHint();
+    mapCtrl.open();
+    syncControls();
+    return true;
+  }
+  function closeMap() {
+    if (!state.mapOpen || !mapCtrl) return false;
+    state.mapOpen = false;
+    document.body.classList.remove('bh-map-open');
+    mapCtrl.close();
+    const wasPaused = state.mapAutoPaused;
+    state.mapAutoPaused = false;
+    if (wasPaused && sim.phase === 'running' && sim.paused) resumeGame();
+    state.last = 0;
+    vTheta = 0; vPhi = 0;
+    resetAudioMotion();
+    syncMapHint();
+    syncControls();
+    const back = state.mapReturnFocus;
+    state.mapReturnFocus = null;
+    if (back && back.focus && back.isConnected && !back.hidden && !back.disabled) {
+      try { back.focus({ preventScroll: true }); } catch (e) { try { back.focus(); } catch (e2) {} }
+    } else if (el.mapHint && !el.mapHint.hidden) {
+      try { el.mapHint.focus({ preventScroll: true }); } catch (e) {}
+    }
+    return true;
   }
   function syncSoundUI() {
     if (!el.sound) return;
@@ -792,6 +851,7 @@
     if (state.fatal || !state.ready || !state.renderer) return;
     vTheta = 0; vPhi = 0;
     cam.theta = camT.theta; cam.phi = camT.phi; cam.dist = camT.dist;
+    syncMapHint();
     renderFrame(buildFrame(0));
   }
   function projectToScreen(x, y, z, camera, w, h) {
@@ -1041,6 +1101,7 @@
     });
   }
   if (el.camReset) el.camReset.addEventListener('click', resetCamera);
+  if (el.mapHint) el.mapHint.addEventListener('click', function () { openMap(el.mapHint); });
   if (el.fullscreen) el.fullscreen.addEventListener('click', toggleFullscreen);
   if (el.settingsToggle) el.settingsToggle.addEventListener('click', function () { setSettingsOpen(!!(el.settings && el.settings.hidden)); });
   if (el.quality) {
@@ -1095,6 +1156,7 @@
   if (el.warnClose) el.warnClose.addEventListener('click', function () { hideWarn(true); });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape' && e.key !== 'Esc') return;
+    if (state.mapOpen) { e.preventDefault(); closeMap(); return; }
     if (state.fullscreenPseudo) { e.preventDefault(); setPseudoFull(false); return; }
     if (document.fullscreenElement || document.webkitFullscreenElement) { toggleFullscreen(); return; }
     if (el.settings && !el.settings.hidden) setSettingsOpen(false);
@@ -1127,7 +1189,8 @@
         inertia: state.inertia,
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
         fps: state.fps, fatal: state.fatal, warnVisible: state.warnVisible,
-        rendererKind: state.rendererKind, ready: state.ready, desktop: state.desktop
+        rendererKind: state.rendererKind, ready: state.ready, desktop: state.desktop,
+        mapOpen: state.mapOpen, mapHint: state.mapHint
       };
     },
     get camera() {
@@ -1157,6 +1220,8 @@
     applyPreset: applyPreset,
     resetSettings: resetSettings,
     resetCamera: resetCamera,
+    openMap: openMap,
+    closeMap: closeMap,
     setInertia: function (v) { return setInertia(v); },
     setMuted: setMuted,
     setMusicVolume: setMusicVolume,
@@ -1181,6 +1246,8 @@
     if (document.hidden) return;
     const dt = Math.min(raw, 0.1);
     if (state.fatal || !state.ready) return;
+    // Карта Галактики открыта: симуляция, камера, инерция, звук и рендер стоят.
+    if (state.mapOpen) { state.last = now; return; }
 
     // Пауза: рендер, камера, время и звук полностью остановлены. Одиночный
     // кадр рисуется только по явному действию (настройки/камера/ресайз/фуллскрин/качество).
@@ -1201,6 +1268,7 @@
     sim.update(dt);
     processEvents();
     smoothCamera(dt);
+    syncMapHint();
     const frame = buildFrame(dt);
     renderFrame(frame);
     state.frameDirty = false;
@@ -1210,6 +1278,13 @@
   }
 
   // ---- Стартовая синхронизация ----
+  if (window.BHMap && el.map) {
+    mapCtrl = window.BHMap.create({
+      root: el.map, stage: el.mapStage, canvas: el.mapCanvas,
+      closeBtn: el.mapClose, bh: el.mapBh, sun: el.mapSun, info: el.mapInfo,
+      onClose: function () { closeMap(); }
+    });
+  }
   state.resolvedQuality = resolveQuality(state.qualityMode);
   state.hudAccum = 1;
   syncSoundUI();
@@ -1218,6 +1293,7 @@
   syncControls();
   syncQualityUI();
   syncInertiaUI();
+  syncMapHint();
   resizeAll();
   state.last = 0;
   requestAnimationFrame(loop);

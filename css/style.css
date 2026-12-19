@@ -1634,7 +1634,218 @@ body.bh-pseudo-lock { overflow: hidden; }
   pointer-events: auto !important;
 }
 
+/* ===== Этап 2: подсказка «Дальше — карта Галактики» и оверлей карты ===== */
+.bh-map-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 7;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(139, 92, 246, 0.62);
+  background: rgba(10, 9, 26, 0.82);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  cursor: pointer;
+  box-shadow: 0 14px 34px -16px rgba(0, 0, 0, 0.9), 0 0 26px -8px rgba(139, 92, 246, 0.75);
+  transition: background 0.2s, border-color 0.2s, transform 0.2s, box-shadow 0.2s;
+  animation: bh-hint-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.bh-map-hint[hidden] { display: none; }
+.bh-map-hint:hover {
+  background: rgba(139, 92, 246, 0.32);
+  border-color: rgba(167, 139, 250, 0.92);
+  transform: translateX(-50%) translateY(-1px);
+}
+.bh-map-hint:active { transform: translateX(-50%); }
+.bh-map-hint:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+.bh-map-hint-arrow { font-size: 15px; line-height: 1; }
+
+/* Открытая карта — модальный слой: шапка (z-index 50) уходит под оверлей
+   (главная секция с картой поднимается над ней), прокрутка страницы заперта. */
+body.bh-map-open { overflow: hidden; }
+body.bh-map-open main { z-index: 60; }
+.bh-map {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: radial-gradient(ellipse at 50% 42%, rgba(18, 15, 44, 0.9) 0%, rgba(5, 5, 14, 0.95) 62%, rgba(2, 2, 7, 0.97) 100%);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: bh-fade 0.28s ease both;
+}
+.bh-map[hidden] { display: none; }
+.bh-map:focus { outline: none; }
+.bh-map-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(1060px, 100%);
+  height: min(86vh, 780px);
+  height: min(86dvh, 780px);
+  max-height: 100%;
+  overflow: hidden;
+  border-radius: 26px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: radial-gradient(ellipse at 50% 42%, rgba(26, 24, 62, 0.85) 0%, rgba(11, 11, 26, 0.95) 55%, #06060d 100%);
+  box-shadow:
+    0 44px 120px -34px rgba(0, 0, 0, 0.95),
+    0 0 0 1px rgba(255, 255, 255, 0.03) inset,
+    0 0 100px -46px rgba(139, 92, 246, 0.8);
+  animation: bh-pop 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.bh-map-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.bh-map-heading { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.bh-map-heading .eyebrow { margin: 0; }
+.bh-map-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(20px, 2.4vw, 30px);
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+}
+.bh-map-close { flex: 0 0 auto; }
+.bh-map-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 14px 18px 0;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background:
+    radial-gradient(ellipse at 50% 50%, rgba(72, 60, 140, 0.2) 0%, rgba(16, 16, 38, 0.16) 45%, rgba(4, 4, 10, 0) 78%),
+    #05050c;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.bh-map-stage.is-dragging { cursor: grabbing; }
+.bh-map-canvas { display: block; width: 100%; height: 100%; }
+.bh-map-marker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  z-index: 3;
+  -webkit-tap-highlight-color: transparent;
+}
+.bh-map-marker-bh { --pin: #a78bfa; --pin-glow: rgba(139, 92, 246, 0.8); }
+.bh-map-marker-sun { --pin: #ffd166; --pin-glow: rgba(251, 191, 36, 0.75); }
+.bh-map-marker:focus { outline: none; }
+.bh-map-marker:focus-visible { outline: 2px solid var(--pin); outline-offset: 2px; }
+.bh-map-pin {
+  position: relative;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--pin);
+  box-shadow: 0 0 12px 2px var(--pin-glow), 0 0 0 3px rgba(5, 5, 12, 0.85);
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+.bh-map-pin::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  border: 1px solid var(--pin);
+  opacity: 0.6;
+  animation: bh-map-pulse 2.8s ease-out infinite;
+}
+.bh-map-label {
+  position: absolute;
+  left: 50%;
+  top: calc(100% - 2px);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 5px 10px 6px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(7, 7, 17, 0.8);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: #f2f0ff;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 10px 26px -14px rgba(0, 0, 0, 0.9);
+  transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
+}
+.bh-map-label strong { font-size: 12px; font-weight: 800; line-height: 1.25; }
+.bh-map-label span { font-size: 10.5px; font-weight: 600; line-height: 1.25; color: #b7b2d4; }
+.bh-map-marker:hover .bh-map-pin,
+.bh-map-marker:focus-visible .bh-map-pin,
+.bh-map-marker.is-active .bh-map-pin {
+  transform: scale(1.22);
+  box-shadow: 0 0 18px 4px var(--pin-glow), 0 0 0 3px rgba(5, 5, 12, 0.85);
+}
+/* Подпись над пином: так подписи ЧД и Солнца всегда разведены по вертикали
+   (маркер, оказавшийся выше, подписывается сверху, нижний — снизу). */
+.bh-map-marker.is-label-above .bh-map-label {
+  top: auto;
+  bottom: calc(100% - 2px);
+}
+.bh-map-marker:hover .bh-map-label,
+.bh-map-marker:focus-visible .bh-map-label,
+.bh-map-marker.is-active .bh-map-label {
+  border-color: var(--pin);
+  background: rgba(15, 13, 34, 0.94);
+  box-shadow: 0 0 26px -6px var(--pin-glow), 0 10px 26px -14px rgba(0, 0, 0, 0.9);
+}
+.bh-map-foot { flex: 0 0 auto; padding: 12px 22px 16px; }
+.bh-map-note { margin: 0; min-height: 2.8em; color: #a9a5c4; font-size: 12.5px; line-height: 1.45; }
+
 @keyframes bh-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes bh-hint-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+@keyframes bh-map-pulse {
+  0% { transform: scale(0.6); opacity: 0.85; }
+  70% { transform: scale(1.7); opacity: 0; }
+  100% { transform: scale(1.7); opacity: 0; }
+}
 @keyframes bh-pop {
   from { opacity: 0; transform: translateY(10px) scale(0.97); }
   to { opacity: 1; transform: none; }
@@ -1683,6 +1894,21 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-app:fullscreen .bh-viewport,
   .bh-app:-webkit-full-screen .bh-viewport,
   .bh-app.is-pseudo-full .bh-viewport { border-radius: 14px; }
+  .bh-map-hint { bottom: 12px; padding: 9px 14px; font-size: 12px; gap: 6px; }
+  .bh-map { padding: 8px; }
+  .bh-map-panel { width: 100%; height: 92vh; height: 92dvh; border-radius: 20px; }
+  .bh-map-head { gap: 8px; padding: 12px 14px 10px; align-items: flex-start; }
+  .bh-map-heading { gap: 5px; }
+  .bh-map-heading .eyebrow { padding: 4px 10px; font-size: 10px; }
+  .bh-map-title { font-size: 19px; }
+  .bh-map-close { padding: 7px 11px; font-size: 12px; }
+  .bh-map-stage { margin: 10px 10px 0; border-radius: 16px; }
+  .bh-map-foot { padding: 10px 14px 12px; }
+  .bh-map-note { font-size: 11.5px; line-height: 1.45; }
+  .bh-map-label { top: calc(100% - 4px); padding: 4px 8px 5px; border-radius: 10px; }
+  .bh-map-marker.is-label-above .bh-map-label { bottom: calc(100% - 4px); }
+  .bh-map-label strong { font-size: 11px; }
+  .bh-map-label span { font-size: 9.5px; }
 }
 @media (max-height: 480px) and (orientation: landscape) {
   .bh-hud { padding: 8px 10px 9px; }
@@ -1696,6 +1922,13 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-lead { font-size: 11.5px; line-height: 1.4; }
   .bh-title { font-size: 22px; }
   .bh-load { display: none; }
+  .bh-map { padding: 6px; }
+  .bh-map-panel { height: calc(100vh - 12px); height: calc(100dvh - 12px); border-radius: 16px; }
+  .bh-map-head { padding: 8px 12px 7px; }
+  .bh-map-title { font-size: 17px; }
+  .bh-map-stage { margin: 8px 10px 0; }
+  .bh-map-foot { padding: 7px 12px 9px; }
+  .bh-map-note { min-height: 0; font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .bh-overlay, .bh-overlay-card, .bh-warn, .bh-settings { animation: none; }
@@ -1704,6 +1937,9 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-island.is-on { animation: none; box-shadow: 0 12px 30px -12px rgba(0, 0, 0, 0.95), 0 0 0 1px rgba(255, 255, 255, 0.04) inset, 0 0 24px -8px rgba(167, 139, 250, 0.5); }
   .bh-island-disc, .bh-island-wave i, .bh-island-title { animation: none !important; }
   .bh-island-wave i { transform: scaleY(0.7); }
+  .bh-map, .bh-map-panel, .bh-map-hint { animation: none; }
+  .bh-map-pin::after { animation: none; opacity: 0.35; }
+  .bh-map-label, .bh-map-pin, .bh-map-hint, .bh-map-close { transition: none; }
 }
 
 /* ================= Космическое «перелистывание страниц» =================
