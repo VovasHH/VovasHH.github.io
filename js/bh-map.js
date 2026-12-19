@@ -1,9 +1,10 @@
-// Карта Галактики (этап 2): наклонная 2.5D-спираль Млечного Пути на 2D-canvas.
-// Vanilla IIFE без сборки и внешних ресурсов. Слои (фон, гало, диск, балдж,
-// пыль, ближние звёзды) рисуются с параллаксом; спираль медленно вращается и
-// замирает на hover / focus / drag (и при prefers-reduced-motion). Маркеры
-// «Чёрная дыра — вы здесь» и «Солнечная система» — DOM-кнопки, которые модуль
-// двигает по проекции. Видимостью, фокусом и паузой симуляции управляет js/game.js.
+// Карта Галактики: второй вид внутри #bh-viewport (этап 3, только тестовая ветка).
+// Открывается/закрывается варпом из js/game.js; управляет собственной сценой,
+// маркерами и подписями. Слои (фон, гало, диск, балдж, пыль, ближние звёзды)
+// рисуются с параллаксом; спираль медленно вращается и замирает на hover / focus /
+// drag (и при prefers-reduced-motion). Маркеры «Чёрная дыра — вы здесь» и
+// «Солнечная система» — DOM-кнопки, которые модуль двигает по проекции.
+// Контекст отрисовки создаётся лениво при первом prepare()/open(), а не при загрузке.
 (function () {
   'use strict';
 
@@ -248,11 +249,21 @@
     };
     const infoEl = opts.info || document.getElementById('bh-map-info');
     if (!root || !stage || !canvas) return null;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
 
-    const sprites = makeSprites();
-    const galaxy = buildGalaxy(opts.seed || 20261219);
+    let ctx = null;
+    let sprites = null;
+    let galaxy = null;
+    function ensureInit() {
+      if (ctx) return true;
+      let c = null;
+      try { c = canvas.getContext('2d'); } catch (e) { c = null; }
+      if (!c) return false;
+      ctx = c;
+      sprites = makeSprites();
+      galaxy = buildGalaxy(opts.seed || 20261219);
+      return true;
+    }
+
     const reduceQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
     let reduceMotion = !!(reduceQuery && reduceQuery.matches);
 
@@ -504,35 +515,6 @@
       });
     }
 
-    function focusables() {
-      const list = root.querySelectorAll('button:not([disabled]):not([hidden]), [href], [tabindex]:not([tabindex="-1"])');
-      const out = [];
-      for (let i = 0; i < list.length; i++) if (list[i].getClientRects().length) out.push(list[i]);
-      return out;
-    }
-    function onDocKey(e) {
-      if (!isOpen) return;
-      if (e.key === 'Escape' || e.key === 'Esc') {
-        e.preventDefault();
-        if (e.stopImmediatePropagation) e.stopImmediatePropagation(); else e.stopPropagation();
-        if (opts.onClose) opts.onClose('escape');
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const items = focusables();
-      if (!items.length) { e.preventDefault(); return; }
-      const first = items[0], lastEl = items[items.length - 1];
-      const act = document.activeElement;
-      if (!root.contains(act)) { e.preventDefault(); first.focus(); return; }
-      if (e.shiftKey) {
-        if (act === first || act === root) { e.preventDefault(); lastEl.focus(); }
-      } else if (act === lastEl) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-    document.addEventListener('keydown', onDocKey, true);
-
     function updatePointer(e) {
       const r = stage.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) return;
@@ -680,8 +662,14 @@
       }
     }
 
+    // Ленивая подготовка: размер окна известен из #bh-viewport ещё до показа
+    // карты, поэтому контекст и данные можно создать на старте варпа.
+    function prepare() {
+      return ensureInit();
+    }
     function open() {
-      if (isOpen) return;
+      if (!ensureInit()) return false;
+      if (isOpen) return true;
       isOpen = true;
       root.hidden = false;
       resize();
@@ -698,6 +686,7 @@
       forceDraw = false;
       try { root.focus({ preventScroll: true }); } catch (e) { try { root.focus(); } catch (e2) {} }
       if (!raf) raf = requestAnimationFrame(frame);
+      return true;
     }
     function close() {
       if (!isOpen) return;
@@ -709,18 +698,19 @@
     }
     function destroy() {
       close();
-      document.removeEventListener('keydown', onDocKey, true);
       window.removeEventListener('resize', onResize);
       if (ro) { try { ro.disconnect(); } catch (e) {} ro = null; }
     }
 
     return {
+      prepare: prepare,
       open: open,
       close: close,
       isOpen: function () { return isOpen; },
       resize: resize,
       redraw: function () { if (isOpen) { forceDraw = false; draw(); } },
       destroy: destroy,
+      get mode() { return '2d'; },
       get angle() { return rot; },
       get tilt() { return tilt; }
     };

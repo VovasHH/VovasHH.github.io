@@ -18,6 +18,7 @@
   <script src="js/bh-webgpu.js" defer></script>
   <script src="js/bh-glsl.js" defer></script>
   <script src="js/bh-webgl.js" defer></script>
+  <script src="js/bh-warp.js" defer></script>
   <script src="js/bh-map.js" defer></script>
   <script src="js/game.js" defer></script>
   <script src="js/cloth-tear.js" defer></script>
@@ -107,17 +108,9 @@
                   <p class="bh-load" id="bh-load-note">Рендер и звук запустятся по кнопке.</p>
                 </div>
               </div>
-            </div>
 
-            <div class="bh-map" id="bh-map" role="dialog" aria-modal="true" aria-labelledby="bh-map-title" aria-describedby="bh-map-info" tabindex="-1" hidden>
-              <div class="bh-map-panel">
-                <header class="bh-map-head">
-                  <div class="bh-map-heading">
-                    <span class="eyebrow">Млечный Путь</span>
-                    <h2 class="bh-map-title" id="bh-map-title">Карта Галактики</h2>
-                  </div>
-                  <button class="bh-btn bh-map-close" id="bh-map-close" type="button">← Назад к симуляции</button>
-                </header>
+              <!-- Второй вид в том же окне: карта Галактики (открывается варпом) -->
+              <section class="bh-map" id="bh-map" role="region" aria-labelledby="bh-map-title" aria-describedby="bh-map-info" tabindex="-1" hidden>
                 <div class="bh-map-stage" id="bh-map-stage">
                   <canvas class="bh-map-canvas" id="bh-map-canvas" aria-hidden="true"></canvas>
                   <button class="bh-map-marker bh-map-marker-bh" id="bh-map-bh" type="button" aria-label="Чёрная дыра — вы здесь" aria-pressed="false">
@@ -129,10 +122,20 @@
                     <span class="bh-map-label" aria-hidden="true"><strong>Солнечная система</strong><span>рукав Ориона</span></span>
                   </button>
                 </div>
+                <header class="bh-map-head">
+                  <div class="bh-map-heading">
+                    <span class="eyebrow">Млечный Путь</span>
+                    <h2 class="bh-map-title" id="bh-map-title">Карта Галактики</h2>
+                  </div>
+                  <button class="bh-btn bh-map-close" id="bh-map-close" type="button">← Назад к симуляции</button>
+                </header>
                 <footer class="bh-map-foot">
                   <p class="bh-map-note" id="bh-map-info">Тяни карту, чтобы вращать и наклонять Галактику. Наведи на маркер или нажми на него — вращение остановится.</p>
                 </footer>
-              </div>
+              </section>
+
+              <!-- Анимация варп-перехода между симуляцией и картой -->
+              <canvas class="bh-warp-canvas" id="bh-warp-canvas" aria-hidden="true" hidden></canvas>
             </div>
 
             <div class="bh-dock">

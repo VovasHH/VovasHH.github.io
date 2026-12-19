@@ -30,6 +30,7 @@
     map: $('bh-map'), mapHint: $('bh-map-open'), mapClose: $('bh-map-close'),
     mapStage: $('bh-map-stage'), mapCanvas: $('bh-map-canvas'),
     mapBh: $('bh-map-bh'), mapSun: $('bh-map-sun'), mapInfo: $('bh-map-info'),
+    warpCanvas: $('bh-warp-canvas'),
     sliders: {}
   };
   let renderCanvas = $('bh-canvas');
@@ -86,13 +87,14 @@
     warnVisible: false, lowTime: 0, goodTime: 0, grace: 0, cooldownUntil: 0,
     clock: 0, last: 0, frames: 0,
     renderCount: 0, frameDirty: false, islandOn: false,
-    mapOpen: false, mapHint: false, mapAutoPaused: false, mapReturnFocus: null,
+    mapOpen: false, mapWarp: '', mapHint: false, mapAutoPaused: false, mapReturnFocus: null,
     lastFrame: null,
     toastTimer: 0,
     hudAccum: 0, audioAccum: 0,
     fullscreenPseudo: false, homeParent: null, homeNext: null
   };
   let mapCtrl = null;
+  let warpCtrl = null;
   const qualityParam = params.get('quality');
   state.qualityMode = Object.prototype.hasOwnProperty.call(QUALITY_LABELS, qualityParam) && qualityParam ? qualityParam : 'heavy';
   {
@@ -573,7 +575,9 @@
     toast('Камера сброшена');
   }
 
-  // ---- Карта Галактики (этап 2): подсказка на пределе отдаления и оверлей ----
+  // ---- Карта Галактики (этап 3): второй вид в том же окне + варп-переход ----
+  const reduceMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  function prefersReducedMotion() { return !!(reduceMotionQuery && reduceMotionQuery.matches); }
   function mapAvailable() { return !!mapCtrl && state.ready && !state.fatal; }
   function atZoomLimit() {
     return camT.dist >= CAM_DIST_MAX - 0.01 && cam.dist >= CAM_DIST_MAX - 0.75;
@@ -584,30 +588,24 @@
     state.mapHint = show;
     if (el.mapHint) el.mapHint.hidden = !show;
   }
-  function openMap(trigger) {
-    if (!mapAvailable() || state.mapOpen || !mapCtrl) return false;
-    const active = document.activeElement;
-    state.mapReturnFocus = (trigger && trigger.focus) ? trigger
-      : (active && active !== document.body && el.app && el.app.contains(active)) ? active
-      : (el.mapHint && !el.mapHint.hidden) ? el.mapHint
-      : (el.camReset || null);
-    state.mapOpen = true;
-    document.body.classList.add('bh-map-open');
-    state.mapAutoPaused = sim.phase === 'running' && !sim.paused;
-    cancelGesture();
-    vTheta = 0; vPhi = 0;
-    state.frameDirty = false;
-    if (state.mapAutoPaused) pauseGame();
-    syncMapHint();
-    mapCtrl.open();
-    syncControls();
-    return true;
+  function restoreMapFocus() {
+    const back = state.mapReturnFocus;
+    state.mapReturnFocus = null;
+    if (back && back.focus && back.isConnected && !back.hidden && !back.disabled &&
+        back.getClientRects && back.getClientRects().length) {
+      try { back.focus({ preventScroll: true }); return; } catch (e) { try { back.focus(); return; } catch (e2) {} }
+    }
+    if (el.mapHint && !el.mapHint.hidden) {
+      try { el.mapHint.focus({ preventScroll: true }); } catch (e) {}
+    }
   }
-  function closeMap() {
-    if (!state.mapOpen || !mapCtrl) return false;
+  // Завершение возврата из карты: показываем интерфейс симуляции, возвращаем
+  // звук (если симуляция шла до открытия карты) и фокус на кнопку-подсказку.
+  function finishMapClose() {
+    state.mapWarp = '';
     state.mapOpen = false;
     document.body.classList.remove('bh-map-open');
-    mapCtrl.close();
+    if (el.app) el.app.classList.remove('is-map-open');
     const wasPaused = state.mapAutoPaused;
     state.mapAutoPaused = false;
     if (wasPaused && sim.phase === 'running' && sim.paused) resumeGame();
@@ -616,13 +614,64 @@
     resetAudioMotion();
     syncMapHint();
     syncControls();
-    const back = state.mapReturnFocus;
-    state.mapReturnFocus = null;
-    if (back && back.focus && back.isConnected && !back.hidden && !back.disabled) {
-      try { back.focus({ preventScroll: true }); } catch (e) { try { back.focus(); } catch (e2) {} }
-    } else if (el.mapHint && !el.mapHint.hidden) {
-      try { el.mapHint.focus({ preventScroll: true }); } catch (e) {}
+    restoreMapFocus();
+  }
+  function openMap(trigger) {
+    if (!mapAvailable() || state.mapOpen || !mapCtrl) return false;
+    const active = document.activeElement;
+    state.mapReturnFocus = (trigger && trigger.focus) ? trigger
+      : (active && active !== document.body && el.app && el.app.contains(active)) ? active
+      : (el.mapHint && !el.mapHint.hidden) ? el.mapHint
+      : (el.camReset || null);
+    state.mapOpen = true;
+    state.mapWarp = '';
+    document.body.classList.add('bh-map-open');
+    if (el.app) el.app.classList.add('is-map-open');
+    state.mapAutoPaused = sim.phase === 'running' && !sim.paused;
+    cancelGesture();
+    vTheta = 0; vPhi = 0;
+    state.frameDirty = false;
+    if (state.mapAutoPaused) pauseGame();
+    syncMapHint();
+    syncControls();
+    // Контекст и данные карты готовим до старта варпа, чтобы не было заминки на вспышке.
+    try {
+      if (mapCtrl.prepare) mapCtrl.prepare(el.viewport ? el.viewport.clientWidth : 0, el.viewport ? el.viewport.clientHeight : 0);
+    } catch (e) {}
+    const reveal = function () {
+      if (!state.mapOpen || !mapCtrl) return;
+      try { mapCtrl.open(); } catch (e) {}
+    };
+    const useWarp = !prefersReducedMotion() && !!warpCtrl && typeof warpCtrl.play === 'function';
+    if (!useWarp) { reveal(); return true; }
+    state.mapWarp = 'in';
+    const started = warpCtrl.play('in', {
+      onReveal: reveal,
+      onDone: function () { if (state.mapWarp === 'in') state.mapWarp = ''; }
+    });
+    if (!started) { state.mapWarp = ''; reveal(); }
+    return true;
+  }
+  function closeMap(source) {
+    if (!state.mapOpen || !mapCtrl) return false;
+    if (state.mapWarp === 'out') return false;
+    if (state.mapWarp === 'in') {
+      // Закрытие до проявления карты: варп сворачиваем, карту не показываем.
+      if (warpCtrl && warpCtrl.cancel) warpCtrl.cancel();
+      if (mapCtrl.isOpen && mapCtrl.isOpen()) mapCtrl.close();
+      finishMapClose();
+      return true;
     }
+    const useWarp = !prefersReducedMotion() && !!warpCtrl && typeof warpCtrl.play === 'function';
+    if (!useWarp) {
+      mapCtrl.close();
+      finishMapClose();
+      return true;
+    }
+    state.mapWarp = 'out';
+    mapCtrl.close();
+    const started = warpCtrl.play('out', { onDone: finishMapClose });
+    if (!started) { state.mapWarp = ''; finishMapClose(); }
     return true;
   }
   function syncSoundUI() {
@@ -903,6 +952,7 @@
   const pointers = new Map(); // pointerId -> { x, y } (клиентские координаты)
 
   function shouldIgnorePointer(e) {
+    if (state.mapOpen) return true;
     const t = e.target;
     if (!t || !t.closest) return false;
     return !!t.closest('button, a, input, label, select, textarea, .bh-warn, .bh-overlay');
@@ -1219,7 +1269,7 @@
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
         fps: state.fps, fatal: state.fatal, warnVisible: state.warnVisible,
         rendererKind: state.rendererKind, ready: state.ready, starting: state.starting, desktop: state.desktop,
-        mapOpen: state.mapOpen, mapHint: state.mapHint
+        mapOpen: state.mapOpen, mapWarp: state.mapWarp, mapHint: state.mapHint
       };
     },
     get camera() {
@@ -1323,6 +1373,7 @@
       onClose: function () { closeMap(); }
     });
   }
+  if (window.BHWarp && el.warpCanvas) warpCtrl = window.BHWarp.create({ canvas: el.warpCanvas });
   state.resolvedQuality = resolveQuality(state.qualityMode);
   state.hudAccum = 1;
   syncSoundUI();
