@@ -14,6 +14,7 @@
   const MAX_TILT = 0.7;
   const ROT_SPEED = 0.045;     // рад/с: медленное вращение спирали
   const SUN_R = 0.62;          // радиус орбиты Солнца в долях радиуса диска
+  const BH_R = 0.46;           // радиус ЧД в другом спиральном рукаве (не в центре)
   const ARM_BASE = -1.72;      // стартовый наклон основного рукава
   const ARM_WIND = 0.24;       // раствор логарифмической спирали (b = tan угла)
   const ARM_R0 = 0.1;
@@ -231,9 +232,10 @@
   }
 
   const SUN_ANGLE = armAngle(ARM_BASE, SUN_R, ARM_R0);
+  const BH_ANGLE = armAngle(ARM_BASE + Math.PI, BH_R, ARM_R0);
   const INFO_DEFAULT = 'Тяни карту, чтобы вращать и наклонять Галактику. Наведи на маркер или нажми на него — вращение остановится.';
   const INFO_MARKER = {
-    bh: 'Чёрная дыра — вы здесь. Симуляция идёт у этой чёрной дыры, а на карте отмечен центр Галактики.',
+    bh: 'Чёрная дыра — вы здесь. Симуляция идёт у этой чёрной дыры в одном из спиральных рукавов Галактики, в стороне от центра.',
     sun: 'Солнечная система. Наш дом на окраине спирального рукава — примерно в 26 тыс. световых лет от центра.'
   };
 
@@ -458,13 +460,16 @@
       drawSprites(galaxy.bright, 0, 1.4, true);
       drawSprites(galaxy.near, 0, 1.5, true);
 
-      // Маркеры: ЧД в центре балджа, Солнце — на рукаве.
+      // Маркеры: ЧД — в одном из спиральных рукавов, Солнце — на окраине
+      // другого рукава; обе точки вращаются вместе с диском.
+      const bhA = BH_ANGLE + rot;
+      const bX = BH_R * Math.cos(bhA), bY = BH_R * Math.sin(bhA);
+      const bhF = 0.72 + 0.3 * bY;
       const sunA = SUN_ANGLE + rot;
       const sX = SUN_R * Math.cos(sunA), sY = SUN_R * Math.sin(sunA);
       const sunF = 0.72 + 0.3 * sY;
-      placeMarker('bh', bx, by);
+      placeMarker('bh', cx + bX * R + pxg * bhF, cy + bY * R * tilt + pyg * bhF);
       placeMarker('sun', cx + sX * R + pxg * sunF, cy + sY * R * tilt + pyg * sunF);
-      // Солнце выше центра — его подпись сверху, подпись ЧД снизу; и наоборот.
       // Подписи всегда с противоположных сторон пинов и не перекрывают друг друга.
       const sunAbove = sY < 0;
       setLabelAbove('bh', !sunAbove);
@@ -720,6 +725,7 @@
   window.BHMap = {
     create: create,
     TILT: BASE_TILT,
-    SUN_R: SUN_R
+    SUN_R: SUN_R,
+    BH_R: BH_R
   };
 })();
