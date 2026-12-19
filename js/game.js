@@ -184,6 +184,7 @@
     state.grace = 0;
     state.frameDirty = true;
     resizeAll();
+    if (mapCtrl && mapCtrl.syncQuality) mapCtrl.syncQuality();
     if (!opts.silent) {
       toast('Качество: ' + (mode === 'auto' ? 'Авто → ' + QUALITY_LABELS[state.resolvedQuality] : QUALITY_LABELS[state.resolvedQuality]));
     }
@@ -1269,7 +1270,15 @@
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
         fps: state.fps, fatal: state.fatal, warnVisible: state.warnVisible,
         rendererKind: state.rendererKind, ready: state.ready, starting: state.starting, desktop: state.desktop,
-        mapOpen: state.mapOpen, mapWarp: state.mapWarp, mapHint: state.mapHint
+        mapOpen: state.mapOpen, mapWarp: state.mapWarp, mapHint: state.mapHint,
+        mapMode: mapCtrl ? mapCtrl.mode : ''
+      };
+    },
+    get mapInfo() {
+      if (!mapCtrl) return null;
+      return {
+        mode: mapCtrl.mode, particles: mapCtrl.particles,
+        budget: mapCtrl.budget, quality: mapCtrl.quality
       };
     },
     get camera() {
@@ -1370,6 +1379,9 @@
     mapCtrl = window.BHMap.create({
       root: el.map, stage: el.mapStage, canvas: el.mapCanvas,
       closeBtn: el.mapClose, bh: el.mapBh, sun: el.mapSun, info: el.mapInfo,
+      quality: function () { return state.resolvedQuality; },
+      coarse: isCoarseDevice(),
+      force2d: params.get('map') === '2d',
       onClose: function () { closeMap(); }
     });
   }

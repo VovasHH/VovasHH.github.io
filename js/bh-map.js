@@ -1,9 +1,11 @@
 // Карта Галактики: второй вид внутри #bh-viewport (этап 3, только тестовая ветка).
 // Открывается/закрывается варпом из js/game.js; управляет собственной сценой,
-// маркерами и подписями. Слои (фон, гало, диск, балдж, пыль, ближние звёзды)
-// рисуются с параллаксом; спираль медленно вращается и замирает на hover / focus /
-// drag (и при prefers-reduced-motion). Маркеры «Чёрная дыра — вы здесь» и
-// «Солнечная система» — DOM-кнопки, которые модуль двигает по проекции.
+// маркерами и подписями. Рендер — WebGL2-галактика (js/bh-galaxy3d.js) с
+// объёмным балджем, рукавами и пылью; при недоступности WebGL2, ошибке шейдеров
+// или параметре ?map=2d — прежний 2D-canvas-fallback. В обоих режимах слои
+// двигаются с параллаксом, спираль медленно вращается и замирает на hover /
+// focus / drag (и при prefers-reduced-motion). Маркеры «Чёрная дыра — вы здесь»
+// и «Солнечная система» — DOM-кнопки, которые модуль двигает по проекции.
 // Контекст отрисовки создаётся лениво при первом prepare()/open(), а не при загрузке.
 (function () {
   'use strict';
@@ -243,7 +245,7 @@
     opts = opts || {};
     const root = opts.root || document.getElementById('bh-map');
     const stage = opts.stage || document.getElementById('bh-map-stage');
-    const canvas = opts.canvas || document.getElementById('bh-map-canvas');
+    let canvas = opts.canvas || document.getElementById('bh-map-canvas');
     const closeBtn = opts.closeBtn || document.getElementById('bh-map-close');
     const markers = {
       bh: opts.bh || document.getElementById('bh-map-bh'),
@@ -255,15 +257,57 @@
     let ctx = null;
     let sprites = null;
     let galaxy = null;
+    // Бэкенд: WebGL2-галактика или 2D-canvas. force2d — по ?map=2d или после
+    // ошибки WebGL2; в этом случае используется прежний 2D-рендер.
+    let backend = null;
+    let backendKind = '';
+    let force2d = !!opts.force2d;
+    let lastQuality = '';
+    let lastCoarse = false;
+
+    function currentQuality() {
+      const q = typeof opts.quality === 'function' ? opts.quality() : opts.quality;
+      return q === 'light' || q === 'medium' || q === 'heavy' ? q : 'heavy';
+    }
+    function currentCoarse() {
+      return typeof opts.coarse === 'function' ? !!opts.coarse() : !!opts.coarse;
+    }
+    function replaceCanvas() {
+      let fresh = null;
+      try { fresh = canvas.cloneNode(false); } catch (e) { fresh = null; }
+      if (!fresh) return false;
+      if (canvas.parentNode) canvas.parentNode.replaceChild(fresh, canvas);
+      canvas = fresh;
+      return true;
+    }
     function ensureInit() {
-      if (ctx) return true;
+      if (backend) return true;
+      if (!force2d && window.BHGalaxy3D && typeof window.BHGalaxy3D.create === 'function') {
+        let glb = null;
+        try { glb = window.BHGalaxy3D.create(canvas, { seed: opts.seed || 20261219 }); } catch (e) { glb = null; }
+        if (glb) { backend = glb; backendKind = 'gl'; return true; }
+        // WebGL2-контекст мог остаться на canvas (ошибка компиляции шейдеров) —
+        // свежий canvas нужен, чтобы получить 2D-контекст.
+        replaceCanvas();
+      }
       let c = null;
       try { c = canvas.getContext('2d'); } catch (e) { c = null; }
       if (!c) return false;
       ctx = c;
+      backendKind = '2d';
       sprites = makeSprites();
       galaxy = buildGalaxy(opts.seed || 20261219);
+      backend = { mode: '2d' };
       return true;
+    }
+    function switchTo2d() {
+      force2d = true;
+      if (backendKind === 'gl' && backend && backend.destroy) {
+        try { backend.destroy(); } catch (e) {}
+      }
+      backend = null; backendKind = ''; ctx = null; sprites = null; galaxy = null;
+      replaceCanvas();
+      ensureInit();
     }
 
     const reduceQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -288,22 +332,38 @@
       if (btn) btn.classList.toggle('is-label-above', above);
     }
 
+    function size2d() {
+      canvas.width = Math.max(2, Math.round(W * DPR));
+      canvas.height = Math.max(2, Math.round(H * DPR));
+      canvas.style.width = W + 'px';
+      canvas.style.height = H + 'px';
+    }
+
     function resize() {
       if (!isOpen) return;
       // clientWidth/clientHeight — размеры layout-бокса: их не искажает
       // transform-анимация появления панели (scale 0.97), в отличие от getBoundingClientRect.
       const w = Math.max(2, stage.clientWidth || 2), h = Math.max(2, stage.clientHeight || 2);
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      if (w === W && h === H && dpr === DPR) return;
-      W = w; H = h; DPR = dpr;
-      canvas.width = Math.max(2, Math.round(w * dpr));
-      canvas.height = Math.max(2, Math.round(h * dpr));
-      canvas.style.width = w + 'px';
-      canvas.style.height = h + 'px';
+      const q = currentQuality();
+      const coarse = currentCoarse();
+      if (w === W && h === H && dpr === DPR && q === lastQuality && coarse === lastCoarse && backend) return;
+      W = w; H = h; DPR = dpr; lastQuality = q; lastCoarse = coarse;
       cx = w / 2; cy = h / 2;
       R = Math.max(40, Math.min(w * 0.42, h * 0.46));
       S = clamp(R / 240, 0.62, 1.35);
       markerLast.bh = ''; markerLast.sun = '';
+      if (backendKind === 'gl') {
+        let res = null;
+        try { res = backend.resize(w, h, dpr, q, coarse); } catch (e) { res = null; }
+        if (!res) {
+          // WebGL не смог пересоздать таргеты — дальше рисуем 2D.
+          switchTo2d();
+          size2d();
+        }
+      } else {
+        size2d();
+      }
       forceDraw = true;
     }
 
@@ -356,7 +416,53 @@
       btn.style.top = sy + 'px';
     }
 
+    function placeMarkers(pxg, pyg) {
+      // Маркеры: ЧД — в одном из спиральных рукавов, Солнце — на окраине
+      // другого рукава; обе точки вращаются вместе с диском.
+      const bhA = BH_ANGLE + rot;
+      const bX = BH_R * Math.cos(bhA), bY = BH_R * Math.sin(bhA);
+      const bhF = 0.72 + 0.3 * bY;
+      const sunA = SUN_ANGLE + rot;
+      const sX = SUN_R * Math.cos(sunA), sY = SUN_R * Math.sin(sunA);
+      const sunF = 0.72 + 0.3 * sY;
+      placeMarker('bh', cx + bX * R + pxg * bhF, cy + bY * R * tilt + pyg * bhF);
+      placeMarker('sun', cx + sX * R + pxg * sunF, cy + sY * R * tilt + pyg * sunF);
+      // Подписи всегда с противоположных сторон пинов и не перекрывают друг друга.
+      const sunAbove = sY < 0;
+      setLabelAbove('bh', !sunAbove);
+      setLabelAbove('sun', sunAbove);
+    }
+
+    // WebGL2-галактика: 3D-частицы проецируются ортографической камерой точно
+    // так же, как 2D-слои (наклон диска = sin угла подъёма), поэтому DOM-маркеры
+    // остаются на своих местах в обоих режимах.
+    function drawGL() {
+      const para = PARA_MAX * clamp(R / 260, 0.62, 1.15);
+      const pxg = px * para, pyg = py * para;
+      const cam = {
+        rot: rot,
+        cosRot: Math.cos(rot), sinRot: Math.sin(rot),
+        tilt: tilt, cosTilt: Math.sqrt(Math.max(0, 1 - tilt * tilt)),
+        W: W, H: H, R: R, pxg: pxg, pyg: pyg
+      };
+      let ok = false;
+      try { ok = backend.draw(cam); } catch (e) { ok = false; }
+      if (!ok) {
+        // WebGL сломался на ходу — возвращаемся к 2D без пустого окна.
+        switchTo2d();
+        size2d();
+        if (ctx) draw2d();
+        return;
+      }
+      placeMarkers(pxg, pyg);
+    }
+
     function draw() {
+      if (backendKind === 'gl') { drawGL(); return; }
+      if (ctx) draw2d();
+    }
+
+    function draw2d() {
       ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
       ctx.clearRect(0, 0, W, H);
       ctx.globalCompositeOperation = 'source-over';
@@ -460,20 +566,7 @@
       drawSprites(galaxy.bright, 0, 1.4, true);
       drawSprites(galaxy.near, 0, 1.5, true);
 
-      // Маркеры: ЧД — в одном из спиральных рукавов, Солнце — на окраине
-      // другого рукава; обе точки вращаются вместе с диском.
-      const bhA = BH_ANGLE + rot;
-      const bX = BH_R * Math.cos(bhA), bY = BH_R * Math.sin(bhA);
-      const bhF = 0.72 + 0.3 * bY;
-      const sunA = SUN_ANGLE + rot;
-      const sX = SUN_R * Math.cos(sunA), sY = SUN_R * Math.sin(sunA);
-      const sunF = 0.72 + 0.3 * sY;
-      placeMarker('bh', cx + bX * R + pxg * bhF, cy + bY * R * tilt + pyg * bhF);
-      placeMarker('sun', cx + sX * R + pxg * sunF, cy + sY * R * tilt + pyg * sunF);
-      // Подписи всегда с противоположных сторон пинов и не перекрывают друг друга.
-      const sunAbove = sY < 0;
-      setLabelAbove('bh', !sunAbove);
-      setLabelAbove('sun', sunAbove);
+      placeMarkers(pxg, pyg);
 
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
@@ -705,9 +798,44 @@
       close();
       window.removeEventListener('resize', onResize);
       if (ro) { try { ro.disconnect(); } catch (e) {} ro = null; }
+      if (backend && backendKind === 'gl' && backend.destroy) { try { backend.destroy(); } catch (e) {} }
+      backend = null; backendKind = '';
+      ctx = null; sprites = null; galaxy = null;
+    }
+    function syncQuality() {
+      if (!isOpen) return;
+      resize();
+      forceDraw = true;
+    }
+    // Отладочная выборка пикселей для тестов: GL читает кадр через readPixels,
+    // 2D — через getImageData (как раньше). Возвращает долю ярких и среднюю яркость.
+    function debugPixels() {
+      if (backendKind === 'gl' && backend && backend.samplePixels) {
+        try { return backend.samplePixels(); } catch (e) { return { mode: 'gl', err: String(e) }; }
+      }
+      const out = { mode: '2d', w: canvas.width, h: canvas.height };
+      if (!ctx) { out.err = 'no-ctx'; return out; }
+      try {
+        const w = canvas.width, h = canvas.height;
+        const d = ctx.getImageData(0, 0, w, h).data;
+        const stride = Math.max(1, Math.round(Math.sqrt(w * h / 40000)));
+        let samples = 0, lit = 0, sum = 0;
+        for (let y = 0; y < h; y += stride) {
+          for (let x = 0; x < w; x += stride) {
+            const i = (y * w + x) * 4;
+            const r = d[i], g = d[i + 1], b = d[i + 2];
+            sum += (r + g + b) / 3;
+            if (r + g + b > 90) lit++;
+            samples++;
+          }
+        }
+        out.samples = samples; out.lit = lit; out.stride = stride;
+        out.mean = samples ? sum / samples : 0;
+      } catch (e) { out.err = String(e); }
+      return out;
     }
 
-    return {
+    const api = {
       prepare: prepare,
       open: open,
       close: close,
@@ -715,10 +843,17 @@
       resize: resize,
       redraw: function () { if (isOpen) { forceDraw = false; draw(); } },
       destroy: destroy,
-      get mode() { return '2d'; },
+      syncQuality: syncQuality,
+      debugPixels: debugPixels,
+      get mode() { return backendKind || '2d'; },
+      get particles() { return backendKind === 'gl' && backend ? backend.particles : 0; },
+      get budget() { return backendKind === 'gl' && backend ? backend.budget : 0; },
+      get quality() { return backend && backend.quality ? backend.quality : lastQuality; },
       get angle() { return rot; },
       get tilt() { return tilt; }
     };
+    window.BHMap.last = api;
+    return api;
   }
 
   // Публичный API: один экземпляр карты на страницу (создаёт js/game.js).
