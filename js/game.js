@@ -78,7 +78,7 @@
   }
   const state = {
     renderer: null, rendererKind: '', rendererInfo: null, token: 0, switching: false, fatal: false,
-    ready: false, viewW: 2, viewH: 2, desktop: !isCoarseDevice(),
+    ready: false, starting: false, pendingStart: false, viewW: 2, viewH: 2, desktop: !isCoarseDevice(),
     muted: false, musicVolume: 0.8, effectsVolume: 0.8,
     qualityMode: 'heavy', resolvedQuality: 'heavy',
     inertia: 1.0,
@@ -107,8 +107,13 @@
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // ---- Качество рендера ----
+  // До старта рендера вид выбирается по параметру адреса (WebGL2), иначе WebGPU.
+  function effectiveKind() {
+    if (state.rendererKind) return state.rendererKind;
+    return params.get('renderer') === 'webgl' ? 'webgl' : '';
+  }
   function qualityModule() {
-    if (state.rendererKind === 'webgl' && window.BHWebGL) return window.BHWebGL;
+    if (effectiveKind() === 'webgl' && window.BHWebGL) return window.BHWebGL;
     return window.BHWebGPU || null;
   }
   function qualityTable() {
@@ -129,19 +134,19 @@
     const cores = navigator.hardwareConcurrency || 4;
     const mem = navigator.deviceMemory || 4;
     if (cores <= 4 || mem <= 3) return 'light';
-    if (state.rendererKind === 'webgl') return coarse ? 'light' : 'medium';
+    if (effectiveKind() === 'webgl') return coarse ? 'light' : 'medium';
     if (coarse) return 'medium';
     return (cores >= 8 && mem >= 8) ? 'heavy' : 'medium';
   }
   function describeQuality() {
     const table = qualityTable();
     const q = table[state.resolvedQuality] || null;
-    const kind = state.rendererKind === 'webgl' ? 'WebGL2' : 'WebGPU';
+    const kind = effectiveKind() === 'webgl' ? 'WebGL2' : 'WebGPU';
     const mode = state.qualityMode === 'auto'
       ? 'Авто → «' + QUALITY_LABELS[state.resolvedQuality] + '»'
       : '«' + QUALITY_LABELS[state.resolvedQuality] + '»';
     if (!q) return 'Ожидание рендера…';
-    const details = state.rendererKind === 'webgl'
+    const details = effectiveKind() === 'webgl'
       ? q.steps + ' шагов луча, ' + q.octaves + ' окт. шума, масштаб ' + Math.round(q.scale * 100) + '%'
       : q.steps + ' шагов луча, ' + q.octaves + ' окт. шума, ' + q.bloomIters + ' итер. bloom, масштаб ' + Math.round(q.scale * 100) + '%';
     return kind + ' · ' + mode + ': ' + details + '. Настройки сами не меняются — при просадке FPS появится предупреждение.';
@@ -243,6 +248,7 @@
   }
   function showFatal(message) {
     state.fatal = true;
+    state.ready = false;
     if (state.renderer) { try { state.renderer.dispose(); } catch (e) {} }
     state.renderer = null;
     cancelGesture();
@@ -328,11 +334,12 @@
     hideWarn(false);
     state.grace = 0;
     if (token !== state.token) return false;
+    startLoop();
     if (sim.phase === 'idle') {
       const note = opts.afterLoss ? 'Продолжаем на WebGL2 · качество «' + QUALITY_LABELS[state.resolvedQuality] + '».'
         : (state.rendererKind === 'webgl' && errors.length) ? 'WebGPU недоступен — используется запасной WebGL2.'
         : (params.get('renderer') === 'webgl') ? 'WebGL2 выбран параметром адреса.'
-        : 'Выбери качество в настройках и нажми «Запустить симуляцию».';
+        : 'Рендер готов — можно запускать симуляцию.';
       setStartMode('ready', 'Запустить симуляцию', note);
     } else if (opts.afterLoss) {
       toast('Продолжаем на WebGL2 · качество «' + QUALITY_LABELS[state.resolvedQuality] + '»', 3000);
@@ -690,7 +697,8 @@
   }
 
   // ---- Запуск, события симуляции и звук ----
-  function startRun() {
+  // Сам запуск симуляции: выполняется, когда рендерер уже готов.
+  function launchSim() {
     if (state.fatal || !state.ready || !state.renderer) return false;
     cancelGesture();
     if (el.start) el.start.hidden = true;
@@ -708,6 +716,27 @@
     updateHud(0.2);
     updateAudio(0, true);
     toast('Симуляция запущена');
+    return true;
+  }
+  // Кнопка старта / BHGame.start(): ленивая инициализация рендера по требованию.
+  // До первого вызова GPU-контекст, шейдеры, цикл рендера и звук не создаются.
+  function startRun() {
+    if (state.fatal) return false;
+    if (state.ready && state.renderer) return launchSim();
+    if (state.starting) { state.pendingStart = true; return true; }
+    if (state.switching || state.renderer) return false;
+    state.starting = true;
+    state.pendingStart = true;
+    initRenderer().then(function (ok) {
+      state.starting = false;
+      const go = state.pendingStart;
+      state.pendingStart = false;
+      if (ok && go && !state.fatal && state.ready && state.renderer) launchSim();
+    }, function (e) {
+      state.starting = false;
+      state.pendingStart = false;
+      showFatal('Не удалось запустить рендер: ' + errText(e));
+    });
     return true;
   }
   function processEvents() {
@@ -1189,7 +1218,7 @@
         inertia: state.inertia,
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
         fps: state.fps, fatal: state.fatal, warnVisible: state.warnVisible,
-        rendererKind: state.rendererKind, ready: state.ready, desktop: state.desktop,
+        rendererKind: state.rendererKind, ready: state.ready, starting: state.starting, desktop: state.desktop,
         mapOpen: state.mapOpen, mapHint: state.mapHint
       };
     },
@@ -1236,6 +1265,15 @@
   window.BHGame = api;
 
   // ---- Главный цикл ----
+  // Цикл рендера стартует только после успешной инициализации рендера (по кнопке
+  // «Запустить симуляцию» или после восстановления контекста), а не при загрузке.
+  let loopStarted = false;
+  function startLoop() {
+    if (loopStarted) return;
+    loopStarted = true;
+    state.last = 0;
+    requestAnimationFrame(loop);
+  }
   function loop(now) {
     requestAnimationFrame(loop);
     if (!state.last) state.last = now;
@@ -1295,7 +1333,16 @@
   syncInertiaUI();
   syncMapHint();
   resizeAll();
+  state.hudAccum = 1;
+  updateHud(0.2);
+  if (el.renderer) {
+    el.renderer.textContent = 'ждёт старта';
+    el.renderer.title = 'Рендер запустится после нажатия «Запустить симуляцию»';
+  }
+  const bootNote = (params.get('renderer') === 'webgl' ? 'WebGL2 выбран параметром адреса. ' : '') +
+    'Рендер и звук запустятся по кнопке.';
+  setStartMode('ready', 'Запустить симуляцию', bootNote);
   state.last = 0;
-  requestAnimationFrame(loop);
-  initRenderer();
+  // Ленивый старт: DOM и интерфейс готовы, а рендер, цикл и звук ждут нажатия кнопки.
+  if (!state.readySettled) { state.readySettled = true; readyResolve(api); }
 })();
