@@ -26,6 +26,7 @@
     settingsReset: $('bh-settings-reset'),
     musicVolume: $('bh-set-music'), musicVolumeOut: $('bh-val-music'),
     effectsVolume: $('bh-set-effects'), effectsVolumeOut: $('bh-val-effects'),
+    inertia: $('bh-set-inertia'), inertiaOut: $('bh-val-inertia'),
     sliders: {}
   };
   let renderCanvas = $('bh-canvas');
@@ -56,8 +57,16 @@
   const CAM_PHI_MIN = -0.55, CAM_PHI_MAX = 1.22, CAM_DIST_MIN = 8, CAM_DIST_MAX = 110;
   const CAM_PHI_DEAD = 0.07; // не даём камере останавливаться ровно в плоскости диска
   const TAN_BASE = Math.tan(25 * Math.PI / 180); // вертикальный FOV 50° в альбомной ориентации
+  // Инерция камеры: после отпускания цель продолжает вращаться с трением, а
+  // плавный вид догоняет её с задержкой — камера ощущается тяжёлой и не
+  // встаёт колом в момент отпускания.
+  const FOLLOW = 17.0;        // скорость подтягивания вида, 1/с
+  const FOLLOW_DIST = 9.0;    // плавность зума, 1/с
+  const FRICTION_BASE = 3.6;  // базовое трение инерции, 1/с (e-fold ~0.28 с)
+  const MAX_VTHETA = 3.2, MAX_VPHI = 2.2; // предельные угловые скорости, рад/с
   const camT = { theta: CAM_DEFAULT.theta, phi: CAM_DEFAULT.phi, dist: CAM_DEFAULT.dist };
   const cam = { theta: CAM_DEFAULT.theta, phi: CAM_DEFAULT.phi, dist: CAM_DEFAULT.dist };
+  let vTheta = 0, vPhi = 0; // угловая скорость цели камеры после отпускания
   // Производные камеры для звука: вращение вокруг ЧД и приближение/отдаление.
   const audioCam = { theta: cam.theta, phi: cam.phi, dist: cam.dist, orbit: 0, orbitDir: 0, approach: 0 };
   function resetAudioMotion() {
@@ -69,6 +78,7 @@
     ready: false, viewW: 2, viewH: 2, desktop: !isCoarseDevice(),
     muted: false, musicVolume: 0.8, effectsVolume: 0.8,
     qualityMode: 'heavy', resolvedQuality: 'heavy',
+    inertia: 1.0,
     fps: 60, fpsFrames: 0, fpsTime: 0,
     warnVisible: false, lowTime: 0, goodTime: 0, grace: 0, cooldownUntil: 0,
     clock: 0, last: 0, frames: 0,
@@ -80,6 +90,13 @@
   };
   const qualityParam = params.get('quality');
   state.qualityMode = Object.prototype.hasOwnProperty.call(QUALITY_LABELS, qualityParam) && qualityParam ? qualityParam : 'heavy';
+  {
+    const inertiaParam = params.get('inertia');
+    if (inertiaParam !== null) {
+      const iv = parseFloat(inertiaParam);
+      state.inertia = isFinite(iv) ? clamp(iv, 0, 2) : 1.0;
+    }
+  }
   try { audio.setMusicVolume(state.musicVolume); audio.setEffectsVolume(state.effectsVolume); } catch (e) {}
 
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -305,6 +322,7 @@
     syncControls();
     hideWarn(false);
     state.grace = 0;
+    if (token !== state.token) return false;
     if (sim.phase === 'idle') {
       const note = opts.afterLoss ? 'Продолжаем на WebGL2 · качество «' + QUALITY_LABELS[state.resolvedQuality] + '».'
         : (state.rendererKind === 'webgl' && errors.length) ? 'WebGPU недоступен — используется запасной WebGL2.'
@@ -534,6 +552,7 @@
     return sim.paused ? resumeGame() : pauseGame();
   }
   function resetCamera() {
+    vTheta = 0; vPhi = 0;
     camT.theta = CAM_DEFAULT.theta; camT.phi = CAM_DEFAULT.phi; camT.dist = CAM_DEFAULT.dist;
     cam.theta = CAM_DEFAULT.theta; cam.phi = CAM_DEFAULT.phi; cam.dist = CAM_DEFAULT.dist;
     resetAudioMotion();
@@ -589,6 +608,25 @@
     state.effectsVolume = clamp(n, 0, 1);
     try { audio.setEffectsVolume(state.effectsVolume); } catch (e) {}
     syncVolumeUI();
+    return true;
+  }
+
+  // ---- Инерция камеры: слайдер 0..2 (0 — без докатывания) ----
+  function inertiaK() { return clamp(state.inertia, 0, 2); }
+  function syncInertiaUI() {
+    const k = inertiaK();
+    if (el.inertia) {
+      if (Math.abs(Number(el.inertia.value) - state.inertia) > 0.0001) el.inertia.value = String(state.inertia);
+      el.inertia.style.setProperty('--p', (k / 2 * 100).toFixed(1) + '%');
+    }
+    if (el.inertiaOut) el.inertiaOut.textContent = state.inertia.toFixed(2);
+  }
+  function setInertia(v) {
+    const n = Number(v);
+    if (!isFinite(n)) return false;
+    state.inertia = clamp(n, 0, 2);
+    if (state.inertia <= 0.001) { vTheta = 0; vPhi = 0; }
+    syncInertiaUI();
     return true;
   }
 
@@ -670,12 +708,42 @@
     const l = Math.hypot(a[0], a[1], a[2]) || 1;
     return [a[0] / l, a[1] / l, a[2] / l];
   }
+  // Наклон камеры с мёртвой зоной у плоскости диска: ровно с ребра диск
+  // выглядит линией, поэтому перескок через плоскость делаем сразу на DEAD.
+  function stepPhi(phi, delta) {
+    const next = clamp(phi + delta, CAM_PHI_MIN, CAM_PHI_MAX);
+    if (next > -CAM_PHI_DEAD && next < CAM_PHI_DEAD) {
+      if (delta > 0) return CAM_PHI_DEAD;
+      if (delta < 0) return -CAM_PHI_DEAD;
+      return phi >= 0 ? CAM_PHI_DEAD : -CAM_PHI_DEAD;
+    }
+    return next;
+  }
   function smoothCamera(dt) {
     if (!(dt > 0)) return;
-    const k = 1 - Math.exp(-dt * 9);
-    cam.theta += (camT.theta - cam.theta) * k;
-    cam.phi += (camT.phi - cam.phi) * k;
-    cam.dist += (camT.dist - cam.dist) * k;
+    // Свободный полёт после отпускания: цель катится с трением, вид догоняет
+    // её с задержкой — поэтому камера не встаёт колом в момент отпускания.
+    if (!gesture && (vTheta !== 0 || vPhi !== 0)) {
+      camT.theta += vTheta * dt;
+      camT.phi = stepPhi(camT.phi, vPhi * dt);
+      if (camT.phi <= CAM_PHI_MIN || camT.phi >= CAM_PHI_MAX) vPhi = 0;
+      const k = inertiaK();
+      const friction = k > 0.001 ? FRICTION_BASE / k : 1000;
+      const decay = Math.exp(-dt * friction);
+      vTheta *= decay;
+      vPhi *= decay;
+      if (Math.abs(vTheta) < 0.002) vTheta = 0;
+      if (Math.abs(vPhi) < 0.002) vPhi = 0;
+      if (Math.abs(camT.theta) > 2000) { camT.theta %= TAU; cam.theta %= TAU; }
+    }
+    const follow = 1 - Math.exp(-dt * FOLLOW);
+    const followDist = 1 - Math.exp(-dt * FOLLOW_DIST);
+    cam.theta += (camT.theta - cam.theta) * follow;
+    cam.phi += (camT.phi - cam.phi) * follow;
+    cam.dist += (camT.dist - cam.dist) * followDist;
+    if (Math.abs(camT.theta - cam.theta) < 1e-4) cam.theta = camT.theta;
+    if (Math.abs(camT.phi - cam.phi) < 1e-4) cam.phi = camT.phi;
+    if (Math.abs(camT.dist - cam.dist) < 1e-3) cam.dist = camT.dist;
   }
   function buildFrame(dt) {
     const s = sim.settings;
@@ -722,6 +790,7 @@
   // чтобы картинка сразу соответствовала настройкам, и снова останавливаем рендер.
   function renderPausedFrame() {
     if (state.fatal || !state.ready || !state.renderer) return;
+    vTheta = 0; vPhi = 0;
     cam.theta = camT.theta; cam.phi = camT.phi; cam.dist = camT.dist;
     renderFrame(buildFrame(0));
   }
@@ -758,7 +827,40 @@
     }
     pointers.clear();
     gesture = null;
+    vTheta = 0; vPhi = 0;
     syncCanvasCursor();
+  }
+  // Новая сессия вращения одним указателем: история движения для броска
+  // начинается с текущего положения цели, прежний разгон гасится.
+  function beginCameraGesture(id, x, y) {
+    const now = performance.now();
+    vTheta = 0; vPhi = 0;
+    gesture = {
+      type: 'camera', id: id, lastX: x, lastY: y,
+      samples: [{ t: now, theta: camT.theta, phi: camT.phi }], lastT: now
+    };
+  }
+  // Отпускание: средняя скорость цели за последние ~140 мс раскручивает
+  // камеру дальше. Пауза перед отпусканием или отмена жеста — без броска.
+  function finishCameraGesture(g, cancelled, now) {
+    vTheta = 0; vPhi = 0;
+    if (!g || cancelled) return;
+    if (sim.phase === 'running' && sim.paused) return;
+    if (inertiaK() <= 0.001) return;
+    const samples = g.samples || [];
+    if (samples.length < 2) return;
+    const last = samples[samples.length - 1];
+    if (now - g.lastT >= 110) return;
+    let first = samples[0];
+    for (let i = 0; i < samples.length - 1; i++) {
+      if (last.t - samples[i].t >= 24) { first = samples[i]; break; }
+    }
+    const span = (last.t - first.t) / 1000;
+    if (span < 0.008) return;
+    vTheta = clamp((last.theta - first.theta) / span, -MAX_VTHETA, MAX_VTHETA);
+    vPhi = clamp((last.phi - first.phi) / span, -MAX_VPHI, MAX_VPHI);
+    if (camT.phi <= CAM_PHI_MIN && vPhi < 0) vPhi = 0;
+    if (camT.phi >= CAM_PHI_MAX && vPhi > 0) vPhi = 0;
   }
   function onPointerDown(e) {
     if (state.fatal || shouldIgnorePointer(e)) return;
@@ -767,9 +869,10 @@
     try { el.viewport.setPointerCapture(e.pointerId); } catch (err) {}
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
-      gesture = { type: 'camera', id: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+      beginCameraGesture(e.pointerId, e.clientX, e.clientY);
       syncCanvasCursor();
     } else if (pointers.size === 2) {
+      vTheta = 0; vPhi = 0;
       const ids = Array.from(pointers.keys());
       const a = pointers.get(ids[0]), b = pointers.get(ids[1]);
       gesture = { type: 'pinch', id: ids[0], d0: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), dist0: camT.dist };
@@ -793,19 +896,15 @@
       const dx = e.clientX - gesture.lastX, dy = e.clientY - gesture.lastY;
       gesture.lastX = e.clientX; gesture.lastY = e.clientY;
       camT.theta -= dx * 0.006;
-      {
-        const delta = dy * 0.0045;
-        const next = clamp(camT.phi + delta, CAM_PHI_MIN, CAM_PHI_MAX);
-        if (next > -CAM_PHI_DEAD && next < CAM_PHI_DEAD) {
-          // Перескок через плоскость диска: ровно с ребра диск выглядит линией.
-          if (delta > 0) camT.phi = CAM_PHI_DEAD;
-          else if (delta < 0) camT.phi = -CAM_PHI_DEAD;
-          else camT.phi = camT.phi >= 0 ? CAM_PHI_DEAD : -CAM_PHI_DEAD;
-        } else {
-          camT.phi = next;
-        }
+      camT.phi = stepPhi(camT.phi, dy * 0.0045);
+      const now = performance.now();
+      if (Math.abs(camT.theta) > 2000) {
+        camT.theta %= TAU; cam.theta %= TAU;
+        gesture.samples.length = 0;
       }
-      if (Math.abs(camT.theta) > 2000) { camT.theta %= TAU; cam.theta %= TAU; }
+      gesture.samples.push({ t: now, theta: camT.theta, phi: camT.phi });
+      while (gesture.samples.length > 2 && now - gesture.samples[0].t > 140) gesture.samples.shift();
+      gesture.lastT = now;
       markDirty();
     }
   }
@@ -818,9 +917,10 @@
       if (pointers.size === 1) {
         const ids = Array.from(pointers.keys());
         const p = pointers.get(ids[0]);
-        gesture = { type: 'camera', id: ids[0], lastX: p.x, lastY: p.y };
+        beginCameraGesture(ids[0], p.x, p.y);
       } else if (pointers.size === 0) {
         gesture = null;
+        vTheta = 0; vPhi = 0;
       }
       syncCanvasCursor();
       return;
@@ -829,9 +929,11 @@
       if (pointers.size === 1) {
         const ids = Array.from(pointers.keys());
         const p = pointers.get(ids[0]);
-        gesture = { type: 'camera', id: ids[0], lastX: p.x, lastY: p.y };
+        beginCameraGesture(ids[0], p.x, p.y);
       } else {
+        const g = gesture;
         gesture = null;
+        finishCameraGesture(g, cancelled, performance.now());
       }
     }
     syncCanvasCursor();
@@ -955,6 +1057,9 @@
       applyPreset(b.dataset.preset);
     });
   }
+  if (el.inertia) {
+    el.inertia.addEventListener('input', function () { setInertia(Number(el.inertia.value)); });
+  }
   if (el.settingsReset) el.settingsReset.addEventListener('click', function () { resetSettings(); });
   el.sliders.root.forEach(function (input) {
     input.addEventListener('input', function () {
@@ -1019,6 +1124,7 @@
         phase: sim.phase, paused: sim.paused, simTime: sim.simTime,
         renderCount: state.renderCount, islandOn: state.islandOn,
         qualityMode: state.qualityMode, resolvedQuality: state.resolvedQuality,
+        inertia: state.inertia,
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
         fps: state.fps, fatal: state.fatal, warnVisible: state.warnVisible,
         rendererKind: state.rendererKind, ready: state.ready, desktop: state.desktop
@@ -1027,7 +1133,8 @@
     get camera() {
       return {
         theta: cam.theta, phi: cam.phi, dist: cam.dist,
-        target: { theta: camT.theta, phi: camT.phi, dist: camT.dist }
+        target: { theta: camT.theta, phi: camT.phi, dist: camT.dist },
+        vel: { theta: vTheta, phi: vPhi }
       };
     },
     get frame() { return state.lastFrame; },
@@ -1050,6 +1157,7 @@
     applyPreset: applyPreset,
     resetSettings: resetSettings,
     resetCamera: resetCamera,
+    setInertia: function (v) { return setInertia(v); },
     setMuted: setMuted,
     setMusicVolume: setMusicVolume,
     setEffectsVolume: setEffectsVolume,
@@ -1109,6 +1217,7 @@
   syncSettingsUI();
   syncControls();
   syncQualityUI();
+  syncInertiaUI();
   resizeAll();
   state.last = 0;
   requestAnimationFrame(loop);

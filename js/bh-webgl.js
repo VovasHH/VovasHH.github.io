@@ -1,6 +1,6 @@
 // WebGL2-рендерер (запасной путь, если WebGPU недоступен): один проход рейтрейсинга
-// с тонким диском, фотонным кольцом, линзированным небом и вспышкой квазара
-// + ACES/виньетка/зерно в шейдере.
+// с тонким диском, фотонным кольцом, линзированным процедурным звёздным небом
+// (Млечный Путь, пыль, звёзды) и вспышкой квазара + ACES/виньетка/зерно в шейдере.
 (function () {
   'use strict';
 
@@ -133,7 +133,10 @@
 
     function dispose() {
       disposed = true;
-      try { gl.deleteProgram(sceneProg); gl.deleteVertexArray(emptyVao); } catch (e) {}
+      try {
+        gl.deleteProgram(sceneProg);
+        gl.deleteVertexArray(emptyVao);
+      } catch (e) {}
     }
 
     resize(2, 2, 1, 'heavy');

@@ -1,5 +1,6 @@
 // WebGPU-рендерер симуляции: полноэкранный рейтрейсинг чёрной дыры,
-// bloom-цепочка (bright → blur → blur) и композит с ACES, хромой и зерном.
+// процедурное небо в шейдере сцены и bloom-цепочка (bright → blur → blur)
+// с композитом ACES, хромой и зерном.
 (function () {
   'use strict';
 
@@ -55,6 +56,7 @@
     const bglGlobals = device.createBindGroupLayout({
       label: 'bh-globals', entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }]
     });
+    // Текстура + фильтрующий сэмплер: используется пост-обработкой (group 1).
     const bglTexture = device.createBindGroupLayout({
       label: 'bh-tex', entries: [
         { binding: 0, visibility: F, texture: { sampleType: 'float', viewDimension: '2d' } },
@@ -102,6 +104,7 @@
       primitive: { topology: 'triangle-list' }
     });
 
+    // Globals: 10 vec4f = 160 байт (p0..p5: камера, параметры диска, шаг/окт).
     const globalsBuf = device.createBuffer({ label: 'bh-globals', size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const globalsData = new Float32Array(40);
     const blurH = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });

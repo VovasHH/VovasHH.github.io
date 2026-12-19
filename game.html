@@ -163,6 +163,10 @@
                     <span class="bh-slider-top"><span>Температура диска</span><output id="bh-val-temperature" for="bh-set-temperature">1.00×</output></span>
                     <input type="range" id="bh-set-temperature" data-setting="temperature" min="0.5" max="1.8" step="0.01" value="1">
                   </label>
+                  <label class="bh-slider" for="bh-set-inertia">
+                    <span class="bh-slider-top"><span>Инерция камеры</span><output id="bh-val-inertia" for="bh-set-inertia">1.00</output></span>
+                    <input type="range" id="bh-set-inertia" data-camera="inertia" min="0" max="2" step="0.05" value="1" aria-label="Инерция камеры">
+                  </label>
                   <label class="bh-slider" for="bh-set-music">
                     <span class="bh-slider-top"><span>Громкость музыки</span><output id="bh-val-music" for="bh-set-music">80%</output></span>
                     <input type="range" id="bh-set-music" data-audio="music" min="0" max="100" step="1" value="80" aria-label="Громкость музыки">
@@ -175,7 +179,7 @@
                 <div class="bh-settings-foot">
                   <button class="bh-btn" id="bh-settings-reset" type="button">Сбросить настройки</button>
                 </div>
-                <p class="bh-setting-note">Настройки применяются сразу и на лету. Симуляция идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска к исходным значениям — качество рендера, звук и громкость, скорость и камеру это не затрагивает. Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
+                <p class="bh-setting-note">Настройки применяются сразу и на лету. Симуляция идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска к исходным значениям — качество рендера, инерция камеры, звук и громкость, скорость и камеру это не затрагивает. «Инерция камеры» задаёт, как долго камера докатывается после отпускания (0 — без докатывания). Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
               </div>
             </div>
           </div>
