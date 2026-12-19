@@ -1,8 +1,10 @@
 // Варп-переход между симуляцией ЧД и картой Галактики (этап 3, только тестовая ветка).
 // Полноэкранный 2D-canvas поверх #bh-viewport: звёздный туннель из полос ~0.7-0.8 с.
 // Контекст создаётся лениво при первом play(); до этого модуль ничего не рисует.
-// Направления: 'in' — из симуляции к карте (разгон, вспышка, проявление карты под
-// варпом), 'out' — обратно (вспышка гаснет, полосы замедляются, проявляется симуляция).
+// Направления: 'in' — уходим от ЧД к карте (разгон, звёзды уносятся назад, к центру
+// туннеля, вспышка, проявление карты под варпом), 'out' — возвращаемся к ЧД
+// (вспышка гаснет, звёзды летят навстречу, из центра, полосы замедляются,
+// проявляется симуляция).
 (function () {
   'use strict';
 
@@ -125,13 +127,16 @@
       const list = stars;
       if (list) {
         const lag = sp * STREAK_DT;
+        // 'in' (от ЧД): фаза убывает — звёзды от края сжимаются к центру, хвост
+        // полосы снаружи; 'out' (к ЧД): фаза растёт — звёзды летят из центра наружу.
+        const sgn = dir === 'in' ? -1 : 1;
         for (let i = 0; i < list.length; i++) {
           const s = list[i];
-          const p1 = frac(s.r + travel * s.sp);
-          const p0raw = frac(s.r + (travel - lag * 1.25) * s.sp);
-          const wrapped = p1 < p0raw;
+          const p1 = frac(s.r + sgn * travel * s.sp);
+          const p0raw = frac(s.r + sgn * (travel - lag * 1.25) * s.sp);
+          const wrapped = sgn > 0 ? p1 < p0raw : p0raw < p1;
           const r1 = Math.pow(p1, 1.65) * maxR;
-          const r0 = wrapped ? 0 : Math.pow(p0raw, 1.65) * maxR;
+          const r0 = wrapped ? (sgn > 0 ? 0 : r1) : Math.pow(p0raw, 1.65) * maxR;
           const a1 = s.a + travel * 0.16;
           const a0 = s.a + (travel - lag * 1.25) * 0.16;
           const x1 = cx + Math.cos(a1) * r1;
