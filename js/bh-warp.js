@@ -27,15 +27,12 @@
   const F_ZOOM = T_ZOOM / DURATION_IN;
   const REVEAL_IN = F_DEPART + F_WARP; // карта открывается под зум-аутом
   const MAP_ZOOM = 3.0;                // крупный план ≈ 3× карты
-  const Z_NEAR = 0.14;
-  const Z_FAR = 1.0;
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function smooth(a, b, x) {
     const t = clamp((x - a) / (b - a), 0, 1);
     return t * t * (3 - 2 * t);
   }
-  function frac(x) { return x - Math.floor(x); }
   function mulberry32(a) {
     return function () {
       a |= 0; a = (a + 0x6D2B79F5) | 0;
@@ -124,7 +121,6 @@
     let dir = 'in';
     let dur = DURATION_IN;
     let elapsed = 0;
-    let travel = 0;
     let revealed = false;
     let liveEnded = false;
     let simStarted = false;
@@ -136,7 +132,7 @@
     let cbSimStart = null;
     let cbDone = null;
     let stars = null;
-    let dust = null;
+    let starRng = null;
     let arm = null;
     let featherDst = null;
 
@@ -167,127 +163,125 @@
       };
     }
 
-    // ---- Звёздный варп: объём, перспектива, короткие отдельные штрихи ----
+    // ---- Звёздный варп: поле по всему экрану, радиальный полёт ----
+    // У каждой звезды свой фиксированный угол и свой радиус на экране. На
+    // открытии карты она летит к центру, на закрытии — от центра. Так нет
+    // общего завихрения и слёта всех звёзд в одну точку.
+    function starMaxR() { return Math.hypot(W, H) * 0.55; }
+    function starRadial(r) { return 0.18 + 0.82 * clamp(r, 0, 1.2); }
     function buildStars() {
-      const rng = mulberry32((opts.seed || 20261220) ^ 0x9E3779B9);
-      const n = 150;
+      const seed = (opts.seed || 20261220) ^ 0x9E3779B9;
+      const rng = mulberry32(seed);
+      starRng = mulberry32(seed ^ 0xA5A5A5A5);
+      const n = 190;
       stars = new Array(n);
       for (let i = 0; i < n; i++) {
         const u = rng();
         stars[i] = {
           a: rng() * TAU,
-          r: (0.045 + 0.80 * Math.pow(rng(), 1.35)) * Z_FAR,
-          z0: Z_NEAR + (Z_FAR - Z_NEAR) * rng(),
-          sp: 0.55 + rng() * 0.85,
-          swirl: (rng() < 0.5 ? -1 : 1) * (0.14 + rng() * 0.92),
+          r: Math.sqrt(rng()) * 0.94,
+          stop: 0.015 + Math.pow(rng(), 1.45) * 0.21,
+          sp: 0.60 + rng() * 0.95,
           sz: 0.60 + rng() * 1.45,
           bright: 0.42 + rng() * 0.62,
-          col: starColor(u)
+          col: starColor(u),
+          fade: 1
         };
       }
-      dust = [];
-      const nd = 54;
-      for (let i = 0; i < nd; i++) {
-        dust.push({
-          x: rng(), y: rng(),
-          size: 0.45 + rng() * 1.05,
-          alpha: 0.10 + rng() * 0.26,
-          tw: rng() * TAU,
-          col: starColor(rng())
-        });
+    }
+    // Эффект включается не по таймеру фазы, а по скорости: пока разгон
+    // маленький — звёзд нет; на разгоне они проявляются, на торможении гаснут.
+    function speedGate(speed) {
+      return smooth(0.20, 0.46, speed);
+    }
+    function respawnStar(s, inward) {
+      const rng = starRng || Math.random;
+      s.a = rng() * TAU;
+      if (inward) {
+        // Летим к ЧД: звезда входит из-за края экрана и гаснет на своём
+        // случайном «промахе», не доходя до самого центра.
+        s.r = 1.02 + rng() * 0.22;
+        s.stop = 0.015 + Math.pow(rng(), 1.45) * 0.21;
+      } else {
+        // Летим от ЧД: новое место — случайная точка по всему экрану.
+        s.r = Math.sqrt(rng()) * 0.94;
+        s.stop = 0;
       }
+      s.fade = 0;
     }
-    function wrapZ(z) {
-      const span = Z_FAR - Z_NEAR;
-      return Z_NEAR + ((((z - Z_NEAR) % span) + span) % span);
-    }
-    function warpCam() {
-      return {
-        roll: Math.sin(travel * 0.33 + 0.9) * 0.10 + Math.sin(travel * 0.12) * 0.035,
-        x: Math.sin(travel * 0.41 + 1.2) * W * 0.034 + Math.sin(travel * 0.17 + 0.2) * W * 0.012,
-        y: Math.cos(travel * 0.35 + 0.6) * H * 0.030 + Math.sin(travel * 0.21 + 1.7) * H * 0.012
-      };
-    }
-    function projectStar(s, atTravel, cam, F, cx, cy) {
-      const z = wrapZ(s.z0 - atTravel * s.sp);
-      const near = 1 - (z - Z_NEAR) / (Z_FAR - Z_NEAR);
-      const a = s.a + s.swirl * near * 0.92;
-      const u = s.r * Math.cos(a) / z * F;
-      const v = s.r * Math.sin(a) / z * F;
-      const ca = Math.cos(cam.roll), sa = Math.sin(cam.roll);
-      return {
-        x: cx + cam.x + u * ca - v * sa,
-        y: cy + cam.y + u * sa + v * ca,
-        z: z,
-        near: near
-      };
-    }
-    function drawWarpDust(c, vis, time) {
-      if (!dust) return;
-      const cam = warpCam();
-      for (let i = 0; i < dust.length; i++) {
-        const d = dust[i];
-        const tw = 0.80 + 0.20 * Math.sin(d.tw + time * 1.35);
-        const x = frac(d.x + cam.x * 0.0006 + time * 0.002) * W;
-        const y = frac(d.y + cam.y * 0.0008 + time * 0.0013) * H;
-        c.globalAlpha = vis * d.alpha * tw;
-        c.fillStyle = rgba(d.col, 1);
-        c.fillRect(x, y, d.size, d.size);
-      }
-      c.globalAlpha = 1;
-    }
-    function drawWarpStars(c, vis, speed, time) {
-      if (!stars || vis <= 0.003) return;
-      const cx = W / 2, cy = H / 2;
-      const F = Math.min(W, H) * 0.80;
-      const maxR = Math.hypot(W, H) * 0.58;
-      const cam = warpCam();
-      const lag = Math.max(0.002, (speed || 0.6) * 0.018);
-      c.globalCompositeOperation = 'lighter';
-      c.lineCap = 'round';
-      drawWarpDust(c, vis * 0.65, time);
+    function stepStars(dt, speed) {
+      if (!stars || !(dt > 0) || !(speed > 0)) return;
+      const d = Math.min(dt, 0.1);
+      const inward = dir === 'in';
       for (let i = 0; i < stars.length; i++) {
         const s = stars[i];
-        const p1 = projectStar(s, travel, cam, F, cx, cy);
-        const p0 = projectStar(s, travel - lag, cam, F, cx, cy);
-        const depth = clamp(p1.near, 0, 1);
-        const dist = Math.hypot(p1.x - cx, p1.y - cy);
-        const edge = 1 - smooth(0.82, 1.06, dist / Math.max(1, maxR));
-        const alpha = s.bright * vis * smooth(0.0, 0.08, depth) * edge *
-          (0.40 + 0.72 * Math.pow(depth, 0.66));
+        s.fade = Math.min(1, s.fade + d * 6);
+        // Внешние звёзды движутся быстрее — так поток читается как
+        // перспективный, а не как равномерно ползущие точки.
+        const v = speed * s.sp * starRadial(s.r) * 0.95;
+        s.r += (inward ? -v : v) * d;
+        if (inward) {
+          if (s.r <= s.stop) respawnStar(s, true);
+        } else if (s.r > 1.06) {
+          respawnStar(s, false);
+        }
+      }
+    }
+    function drawWarpStars(c, vis, speed) {
+      if (!stars || vis <= 0.003) return;
+      const gate = speedGate(speed);
+      if (gate <= 0.003) return;
+      const cx = W / 2, cy = H / 2;
+      const RMAX = starMaxR();
+      const inward = dir === 'in';
+      const power = clamp((speed - 0.18) / 1.45, 0, 1);
+      const cap = Math.min(W, H) * (0.013 + 0.030 * power);
+      c.globalCompositeOperation = 'lighter';
+      c.lineCap = 'round';
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
+        const ca = Math.cos(s.a), sa = Math.sin(s.a);
+        const x1 = cx + ca * s.r * RMAX;
+        const y1 = cy + sa * s.r * RMAX;
+        // Хвост считается по скорости, а не по одному кадру: длина штриха
+        // не зависит от частоты обновления экрана и растёт вместе со скоростью.
+        const drift = speed * s.sp * starRadial(s.r) * 0.95 * 0.048;
+        const tailR = inward ? s.r + drift : Math.max(0, s.r - drift);
+        let x0 = cx + ca * tailR * RMAX;
+        let y0 = cy + sa * tailR * RMAX;
+        const ex = Math.abs(x1 - cx) / (W * 0.5);
+        const ey = Math.abs(y1 - cy) / (H * 0.5);
+        const edge = 1 - smooth(0.84, 1.02, Math.max(ex, ey));
+        const stopFade = inward ? smooth(s.stop, s.stop + 0.075, s.r) : 1;
+        const alpha = s.bright * vis * gate * s.fade * edge * stopFade *
+          (0.40 + 0.72 * power);
         if (alpha < 0.015) continue;
-        const col = s.col;
-        let x0 = p0.x, y0 = p0.y, x1 = p1.x, y1 = p1.y;
-        const crossed = p0.z < p1.z;
-        let len = crossed ? 0 : Math.hypot(x1 - x0, y1 - y0);
-        // Длина штриха ограничена: даже близкая звезда остаётся короткой
-        // «полосочкой», а не превращается в сплошную линию.
-        const cap = Math.min(W, H) * (0.013 + 0.022 * depth);
+        let len = Math.hypot(x1 - x0, y1 - y0);
         if (len > cap) {
           const k = cap / len;
           x0 = x1 + (x0 - x1) * k;
           y0 = y1 + (y0 - y1) * k;
           len = cap;
         }
-        const lw = s.sz * (0.62 + 0.88 * depth);
+        const lw = s.sz * (0.62 + 0.86 * power);
         if (len < 0.9) {
-          const rad = Math.max(0.5, s.sz * (0.46 + 0.34 * depth));
-          c.fillStyle = rgba(col, alpha);
+          const rad = Math.max(0.45, s.sz * (0.42 + 0.26 * power));
+          c.fillStyle = rgba(s.col, alpha);
           c.beginPath();
           c.arc(x1, y1, rad, 0, TAU);
           c.fill();
         } else {
-          c.strokeStyle = rgba(col, alpha);
+          c.strokeStyle = rgba(s.col, alpha);
           c.lineWidth = lw;
           c.beginPath();
           c.moveTo(x0, y0);
           c.lineTo(x1, y1);
           c.stroke();
-          // Мягкая искра на «голове» близкого штриха — глубина и блеск.
-          if (depth > 0.42 && alpha > 0.30) {
+          // Мягкая искра на голове летящей звезды — как в прежнем варпе.
+          if (power > 0.28 && alpha > 0.24) {
             const spr = glowSprite('white', true);
             if (spr) {
-              const gs = lw * (7 + 9 * depth);
+              const gs = lw * (7 + 9 * power);
               c.globalAlpha = clamp(alpha * 0.40, 0, 0.52);
               c.drawImage(spr, x1 - gs / 2, y1 - gs / 2, gs, gs);
               c.globalAlpha = 1;
@@ -298,22 +292,17 @@
       c.globalAlpha = 1;
       c.globalCompositeOperation = 'source-over';
     }
+    // Фон чистого варпа — почти чёрный: только едва заметный холодный
+    // виньеточный оттенок, без розово-фиолетового тумана.
     function drawWarpBackdrop(c, vis, time) {
       if (vis <= 0.003) return;
       const cx = W / 2, cy = H / 2;
-      const maxR = Math.hypot(W, H) * 0.66;
-      const dx = Math.sin(time * 0.21 + 0.7) * W * 0.025;
-      const dy = Math.cos(time * 0.17 + 1.1) * H * 0.022;
-      let g = c.createRadialGradient(cx + dx, cy + dy, 0, cx + dx, cy + dy, maxR);
-      g.addColorStop(0, 'rgba(56,40,122,' + (0.34 * vis).toFixed(3) + ')');
-      g.addColorStop(0.42, 'rgba(25,18,62,' + (0.24 * vis).toFixed(3) + ')');
-      g.addColorStop(0.78, 'rgba(10,8,28,' + (0.11 * vis).toFixed(3) + ')');
-      g.addColorStop(1, 'rgba(2,2,8,0)');
-      c.fillStyle = g;
-      c.fillRect(0, 0, W, H);
-      g = c.createRadialGradient(cx - W * 0.22, cy + H * 0.20, 0, cx - W * 0.22, cy + H * 0.20, maxR * 0.68);
-      g.addColorStop(0, 'rgba(112,58,94,' + (0.10 * vis).toFixed(3) + ')');
-      g.addColorStop(0.55, 'rgba(52,28,64,' + (0.05 * vis).toFixed(3) + ')');
+      const maxR = Math.hypot(W, H) * 0.70;
+      const dx = Math.sin(time * 0.13 + 0.4) * W * 0.012;
+      const dy = Math.cos(time * 0.11 + 0.8) * H * 0.010;
+      const g = c.createRadialGradient(cx + dx, cy + dy, 0, cx + dx, cy + dy, maxR);
+      g.addColorStop(0, 'rgba(8,13,30,' + (0.16 * vis).toFixed(3) + ')');
+      g.addColorStop(0.55, 'rgba(2,4,12,' + (0.07 * vis).toFixed(3) + ')');
       g.addColorStop(1, 'rgba(0,0,0,0)');
       c.fillStyle = g;
       c.fillRect(0, 0, W, H);
@@ -703,7 +692,7 @@
       c.setTransform(DPR, 0, 0, DPR, 0, 0);
       c.globalCompositeOperation = 'source-over';
       c.globalAlpha = 1;
-      c.fillStyle = '#03030a';
+      c.fillStyle = '#02030a';
       c.fillRect(0, 0, W, H);
       const cx = W / 2, cy = H / 2;
       let op = 1;
@@ -711,15 +700,17 @@
       if (dir === 'in') {
         const st = stageIn(tau);
         if (st.key === 'depart') {
-          const vis = 0.55 * smooth(0.14, 1, st.p);
-          drawWarpBackdrop(c, vis, elapsed);
-          drawWarpStars(c, vis, speedFor(st), elapsed);
+          // Звёзды летят уже во время отъезда от ЧД: рисуем их поверх
+          // уходящего кадра, а не под ним. Пока скорость мала, speedGate
+          // прячет эффект; по мере разгона звёзды проявляются.
+          drawWarpBackdrop(c, 0.55, elapsed);
           drawLive(c, live, st.p, 'depart', !!staticLive);
+          drawWarpStars(c, 0.95, speedFor(st));
         } else if (st.key === 'warp') {
-          const base = 0.55 + 0.45 * smooth(0, 0.16, st.p);
+          const base = 0.72 + 0.28 * smooth(0, 0.16, st.p);
           const vis = base * (1 - smooth(0.75, 0.995, st.p));
-          drawWarpBackdrop(c, vis, elapsed);
-          drawWarpStars(c, vis, speedFor(st), elapsed);
+          drawWarpBackdrop(c, 0.55 * vis, elapsed);
+          drawWarpStars(c, vis, speedFor(st));
           const armA = smooth(0.70, 0.985, st.p);
           if (armA > 0.003) {
             drawArm(c, {
@@ -770,9 +761,9 @@
           // без скачка на стыке «наезд → варп».
           const mapA = 1 - smooth(0.02, 0.26, st.p);
           if (mapA > 0.003) drawMapShot(c, fromShot, anchor, MAP_ZOOM, { x: cx, y: cy }, mapA);
-          const vis = smooth(0, 0.22, st.p) * (1 - 0.45 * smooth(0.72, 1, st.p));
-          drawWarpBackdrop(c, vis, elapsed);
-          drawWarpStars(c, vis, speedFor(st), elapsed);
+          const vis = 0.95 * smooth(0, 0.22, st.p) * (1 - 0.35 * smooth(0.72, 1, st.p));
+          drawWarpBackdrop(c, 0.55 * vis, elapsed);
+          drawWarpStars(c, vis, speedFor(st));
           const armA = 1 - smooth(0.03, 0.28, st.p);
           if (armA > 0.003) {
             drawArm(c, {
@@ -784,10 +775,11 @@
             });
           }
         } else {
-          const vis = 0.55 * (1 - smooth(0, 0.68, st.p));
-          drawWarpBackdrop(c, vis, elapsed);
-          drawWarpStars(c, vis, speedFor(st), elapsed);
+          // Обратное приближение: звёзды поверх проявляющейся ЧД, полёт от
+          // центра к краям; на замедлении speedGate гасит их.
+          drawWarpBackdrop(c, 0.55, elapsed);
           drawLive(c, live, st.p, 'appear', !!staticLive);
+          drawWarpStars(c, 0.95, speedFor(st));
         }
       }
 
@@ -804,7 +796,7 @@
       const tau = dur > 0 ? clamp(elapsed / dur, 0, 1) : 1;
       const stage = dir === 'in' ? stageIn(tau) : stageOut(tau);
       const step = Math.max(0, Math.min(dt || 0, dur));
-      travel += speedFor(stage) * step;
+      stepStars(step, speedFor(stage));
       if (dir === 'in') {
         if (!liveEnded && prevTau < F_DEPART && tau >= F_DEPART) {
           liveEnded = true;
@@ -865,7 +857,6 @@
       liveEnded = false;
       simStarted = false;
       elapsed = 0;
-      travel = 0;
       resize();
       canvas.hidden = false;
       canvas.style.opacity = '';
@@ -887,7 +878,7 @@
       cancel();
       window.removeEventListener('resize', onWinResize);
       ctx = null;
-      stars = null; dust = null; arm = null; featherDst = null;
+      stars = null; starRng = null; arm = null; featherDst = null;
       fromShot = null; toShot = null;
     }
     function onWinResize() { if (playing) resize(); }
