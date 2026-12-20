@@ -60,8 +60,8 @@
   const CAM_DEFAULT = { theta: 0.42, phi: 0.24, dist: 17 };
   const CAM_PHI_MIN = -0.55, CAM_PHI_MAX = 1.22, CAM_DIST_MIN = 8, CAM_DIST_MAX = 110;
   // Анимация отъезда уводит камеру дальше ручного максимума: пользователь
-  // может приблизиться/отдалиться только до CAM_DIST_MAX, а варп — до 5×.
-  const WARP_DEPART_DIST = CAM_DIST_MAX * 5;
+  // может приблизиться/отдалиться только до CAM_DIST_MAX, а варп — до 10×.
+  const WARP_DEPART_DIST = CAM_DIST_MAX * 10;
   const CAM_PHI_DEAD = 0.07; // не даём камере останавливаться ровно в плоскости диска
   const TAN_BASE = Math.tan(25 * Math.PI / 180); // вертикальный FOV 50° в альбомной ориентации
   // Инерция камеры: после отпускания цель продолжает вращаться с трением, а
@@ -1465,19 +1465,24 @@
     // свежий кадр сразу уходит в композитор — до очистки WebGL-буфера.
     if (warpCtrl && warpCtrl.isActive && warpCtrl.isActive()) {
       const info = warpCtrl.tick(dt);
-      // Отъезд от ЧД: камера симуляции уходит дальше ручного максимума, как
-      // при скролле. Логический cam.dist не меняется — после варпа и при
-      // закрытии карты всё возвращается само.
-      if (state.mapWarp === 'in' && info.stage === 'depart') {
+      // Отъезд от ЧД и обратное приближение: камера симуляции уходит дальше
+      // ручного максимума, как при скролле, и возвращается по зеркальной
+      // кривой. Логический cam.dist не меняется — после варпа и при закрытии
+      // карты всё возвращается само.
+      const warpDist = state.mapWarp === 'in' ? info.stage === 'depart'
+        : (state.mapWarp === 'out' && info.stage === 'appear');
+      if (warpDist) {
         const p = clamp(info.p || 0, 0, 1);
         const e = p * p * (3 - 2 * p);
         const base = Math.max(0.001, cam.dist);
         const target = Math.max(WARP_DEPART_DIST, base);
-        state.warpCamOffset = base * (Math.pow(target / base, e) - 1);
+        const k = state.mapWarp === 'in' ? e : 1 - e;
+        state.warpCamOffset = base * (Math.pow(target / base, k) - 1);
       } else {
         state.warpCamOffset = 0;
       }
       let live = null;
+      let staticLive = true;
       if (info.needLive) {
         if (sim.phase === 'running' && !sim.paused) {
           updateFps(raw);
@@ -1492,11 +1497,12 @@
           updateWarn(dt);
           updateAudio(dt, false);
           live = renderCanvas;
+          staticLive = false;
         } else {
           live = state.mapSimShot || null;
         }
       }
-      warpCtrl.render(live);
+      warpCtrl.render(live, staticLive);
       if (info.done) warpCtrl.complete();
       return;
     }

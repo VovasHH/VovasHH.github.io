@@ -621,20 +621,34 @@
       c.globalCompositeOperation = 'source-over';
       return featherDst;
     }
-    function drawLive(c, img, p, mode) {
+    function drawLive(c, img, p, mode, staticLive) {
       if (!img) return;
       let scale, alpha, feather, rot, dx, dy;
       if (mode === 'depart') {
-        // Камеру симуляции уводит game.js (warpCamOffset), поэтому кадр не
-        // сжимаем и не смещаем: он остаётся full-screen, а в конце плавно
-        // растворяется в варп-звёздах — без «уменьшающейся картинки».
-        scale = 1;
-        alpha = 1 - smooth(0.78, 0.995, p);
-        feather = 0;
-        rot = 0;
-        dx = 0;
-        dy = 0;
-      } else {
+        if (staticLive) {
+          // Ручная пауза: живых кадров симуляции нет, поэтому остаётся
+          // прежний 2D-фолбэк — кадр отъезжает и растворяется.
+          const e = smooth(0, 1, p);
+          scale = 1 - 0.73 * e;
+          alpha = 1 - smooth(0.58, 0.985, p);
+          feather = smooth(0.03, 0.72, p);
+          rot = -0.035 * e;
+          dx = -W * 0.018 * e;
+          dy = -H * 0.012 * e;
+        } else {
+          // Камеру симуляции уводит game.js (warpCamOffset), поэтому кадр не
+          // сжимаем и не смещаем: он остаётся full-screen, а в конце плавно
+          // растворяется в варп-звёздах — без «уменьшающейся картинки».
+          scale = 1;
+          alpha = 1 - smooth(0.78, 0.995, p);
+          feather = 0;
+          rot = 0;
+          dx = 0;
+          dy = 0;
+        }
+      } else if (staticLive) {
+        // Ручная пауза при закрытии карты: камера не рендерит живые кадры,
+        // поэтому ЧД проявляется прежним 2D-ростом из центра.
         const e = 1 - Math.pow(1 - p, 2.15);
         scale = 0.27 + 0.73 * e;
         alpha = smooth(0.02, 0.32, p);
@@ -642,6 +656,16 @@
         rot = -0.035 * (1 - e);
         dx = -W * 0.018 * (1 - e);
         dy = -H * 0.012 * (1 - e);
+      } else {
+        // Обратное приближение: game.js ведёт камеру от дальней точки к
+        // дистанции пользователя, поэтому кадр остаётся full-screen и лишь
+        // проявляется на варп-звёздах.
+        scale = 1;
+        alpha = smooth(0.02, 0.30, p);
+        feather = 0;
+        rot = 0;
+        dx = 0;
+        dy = 0;
       }
       if (alpha <= 0.003) return;
       let shot = img;
@@ -673,7 +697,7 @@
       return 0;
     }
 
-    function drawFrame(tau, live) {
+    function drawFrame(tau, live, staticLive) {
       const c = ctx;
       if (!c) return;
       c.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -690,7 +714,7 @@
           const vis = 0.55 * smooth(0.14, 1, st.p);
           drawWarpBackdrop(c, vis, elapsed);
           drawWarpStars(c, vis, speedFor(st), elapsed);
-          drawLive(c, live, st.p, 'depart');
+          drawLive(c, live, st.p, 'depart', !!staticLive);
         } else if (st.key === 'warp') {
           const base = 0.55 + 0.45 * smooth(0, 0.16, st.p);
           const vis = base * (1 - smooth(0.75, 0.995, st.p));
@@ -763,7 +787,7 @@
           const vis = 0.55 * (1 - smooth(0, 0.68, st.p));
           drawWarpBackdrop(c, vis, elapsed);
           drawWarpStars(c, vis, speedFor(st), elapsed);
-          drawLive(c, live, st.p, 'appear');
+          drawLive(c, live, st.p, 'appear', !!staticLive);
         }
       }
 
@@ -806,10 +830,10 @@
       };
     }
 
-    function render(live) {
+    function render(live, staticLive) {
       if (!playing) return;
       const tau = dur > 0 ? clamp(elapsed / dur, 0, 1) : 1;
-      drawFrame(tau, live || null);
+      drawFrame(tau, live || null, !!staticLive);
     }
 
     function complete() {
