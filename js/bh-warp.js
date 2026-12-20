@@ -625,13 +625,15 @@
       if (!img) return;
       let scale, alpha, feather, rot, dx, dy;
       if (mode === 'depart') {
-        const e = smooth(0, 1, p);
-        scale = 1 - 0.73 * e;
-        alpha = 1 - smooth(0.58, 0.985, p);
-        feather = smooth(0.03, 0.72, p);
-        rot = -0.035 * e;
-        dx = -W * 0.018 * e;
-        dy = -H * 0.012 * e;
+        // Камеру симуляции уводит game.js (warpCamOffset), поэтому кадр не
+        // сжимаем и не смещаем: он остаётся full-screen, а в конце плавно
+        // растворяется в варп-звёздах — без «уменьшающейся картинки».
+        scale = 1;
+        alpha = 1 - smooth(0.78, 0.995, p);
+        feather = 0;
+        rot = 0;
+        dx = 0;
+        dy = 0;
       } else {
         const e = 1 - Math.pow(1 - p, 2.15);
         scale = 0.27 + 0.73 * e;
@@ -771,7 +773,7 @@
     }
 
     function tick(dt) {
-      if (!playing) return { tau: 1, stage: '', needLive: false, done: true };
+      if (!playing) return { tau: 1, stage: '', p: 1, needLive: false, done: true };
       const prevTau = dur > 0 ? clamp(elapsed / dur, 0, 1) : 1;
       elapsed += Math.max(0, dt || 0);
       if (elapsed > dur) elapsed = dur;
@@ -798,6 +800,7 @@
       return {
         tau: tau,
         stage: stage.key,
+        p: stage.p,
         needLive: dir === 'in' ? (tau < F_DEPART) : (tau >= 1 - F_DEPART),
         done: tau >= 1
       };

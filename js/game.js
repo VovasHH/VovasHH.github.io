@@ -59,6 +59,9 @@
   }
   const CAM_DEFAULT = { theta: 0.42, phi: 0.24, dist: 17 };
   const CAM_PHI_MIN = -0.55, CAM_PHI_MAX = 1.22, CAM_DIST_MIN = 8, CAM_DIST_MAX = 110;
+  // Анимация отъезда уводит камеру дальше ручного максимума: пользователь
+  // может приблизиться/отдалиться только до CAM_DIST_MAX, а варп — до 5×.
+  const WARP_DEPART_DIST = CAM_DIST_MAX * 5;
   const CAM_PHI_DEAD = 0.07; // не даём камере останавливаться ровно в плоскости диска
   const TAN_BASE = Math.tan(25 * Math.PI / 180); // вертикальный FOV 50° в альбомной ориентации
   // Инерция камеры: после отпускания цель продолжает вращаться с трением, а
@@ -88,6 +91,7 @@
     clock: 0, last: 0, frames: 0,
     renderCount: 0, frameDirty: false, islandOn: false,
     mapOpen: false, mapWarp: '', mapHint: false, mapAutoPaused: false, mapReturnFocus: null, mapSimShot: null,
+    warpCamOffset: 0,
     lastFrame: null,
     toastTimer: 0,
     hudAccum: 0, audioAccum: 0,
@@ -604,6 +608,7 @@
   // звук (если симуляция шла до открытия карты и ещё стоит на автопаузе) и
   // фокус на кнопку-подсказку.
   function finishMapClose() {
+    state.warpCamOffset = 0;
     if (warpCtrl && warpCtrl.isActive && warpCtrl.isActive()) {
       try { warpCtrl.cancel(); } catch (e) {}
     }
@@ -665,6 +670,7 @@
       : (el.camReset || null);
     state.mapOpen = true;
     state.mapWarp = '';
+    state.warpCamOffset = 0;
     document.body.classList.add('bh-map-open');
     if (el.app) el.app.classList.add('is-map-open');
     state.mapAutoPaused = sim.phase === 'running' && !sim.paused;
@@ -710,6 +716,7 @@
       // варпе, когда кадр ЧД уже растворился.
       onLiveEnd: function () {
         if (state.mapWarp !== 'in') return;
+        state.warpCamOffset = 0;
         if (state.mapAutoPaused && sim.phase === 'running' && !sim.paused) pauseGame();
         syncMapHint();
         syncControls();
@@ -728,6 +735,7 @@
     });
     if (!started) {
       state.mapWarp = '';
+      state.warpCamOffset = 0;
       if (state.mapAutoPaused && sim.phase === 'running' && !sim.paused) pauseGame();
       reveal(false);
     }
@@ -990,7 +998,11 @@
   function buildFrame(dt) {
     const s = sim.settings;
     const cp = Math.cos(cam.phi), sp = Math.sin(cam.phi), ct = Math.cos(cam.theta), st = Math.sin(cam.theta);
-    const pos = [cam.dist * cp * st, cam.dist * sp, cam.dist * cp * ct];
+    // Анимация отъезда добавляет к дистанции камеры отдельный offset: сам
+    // cam/camT не трогаем, поэтому после варпа и при закрытии карты камера
+    // остаётся там, где была у пользователя.
+    const dist = Math.max(0.001, cam.dist + (state.warpCamOffset || 0));
+    const pos = [dist * cp * st, dist * sp, dist * cp * ct];
     const fwd = norm([-pos[0], -pos[1], -pos[2]]);
     const right = norm(cross(fwd, [0, 1, 0]));
     const up = cross(right, fwd);
@@ -1009,7 +1021,7 @@
     dtSim = clamp(dtSim, 0, 0.4);
     // Ближний зум: камера подходит вплотную к диску, гасим экспозицию,
     // чтобы яркая внутренняя часть не выжигала полкадра в белое.
-    const exposure = clamp(cam.dist / CAM_DEFAULT.dist, 0.5, 1);
+    const exposure = clamp(dist / CAM_DEFAULT.dist, 0.5, 1);
     const frame = {
       time: sim.visualTime, dtSim: dtSim, burst: 0,
       mass: s.mass, spin: s.spin, diskOuter: 9.0 + 2.6 * s.mass,
@@ -1453,6 +1465,18 @@
     // свежий кадр сразу уходит в композитор — до очистки WebGL-буфера.
     if (warpCtrl && warpCtrl.isActive && warpCtrl.isActive()) {
       const info = warpCtrl.tick(dt);
+      // Отъезд от ЧД: камера симуляции уходит дальше ручного максимума, как
+      // при скролле. Логический cam.dist не меняется — после варпа и при
+      // закрытии карты всё возвращается само.
+      if (state.mapWarp === 'in' && info.stage === 'depart') {
+        const p = clamp(info.p || 0, 0, 1);
+        const e = p * p * (3 - 2 * p);
+        const base = Math.max(0.001, cam.dist);
+        const target = Math.max(WARP_DEPART_DIST, base);
+        state.warpCamOffset = base * (Math.pow(target / base, e) - 1);
+      } else {
+        state.warpCamOffset = 0;
+      }
       let live = null;
       if (info.needLive) {
         if (sim.phase === 'running' && !sim.paused) {
@@ -1477,6 +1501,7 @@
       return;
     }
 
+    state.warpCamOffset = 0;
     // Карта Галактики открыта (варп завершён или reduced-motion): симуляция,
     // камера, инерция, звук и рендер стоят, карта крутит свой цикл.
     if (state.mapOpen) return;
