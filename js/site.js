@@ -62,7 +62,7 @@
     return node;
   }
 
-  const PLAY_ICON = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" fill="currentColor"/></svg>';
+  const PLAY_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M9 6.2v11.6L18 12z"/></svg>';
 
   // Создаёт карточку работы. options: { tag: 'button'|'a', href, index }
   function createCard(post, options) {
