@@ -1,20 +1,6 @@
 {
   "posts": [
     {
-      "id": "papaaa-mxvspweh",
-      "title": "Папааа",
-      "description": "",
-      "category": "memes",
-      "type": "video",
-      "src": "content/media/papaaa-mxvspweh.mp4",
-      "poster": "content/media/papaaa-mxvspweh-poster.webp",
-      "originalSrc": "content/media/papaaa-mxvspweh-original.mp4",
-      "tags": [],
-      "date": "2026-12-20",
-      "featured": true,
-      "external": "https://vt.tiktok.com/ZSGHas2UV/"
-    },
-    {
       "id": "net-mxrkrlaw",
       "title": "нет",
       "description": "",
