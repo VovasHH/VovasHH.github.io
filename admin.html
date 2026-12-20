@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="css/style.css">
   <script src="js/config.js" defer></script>
   <script src="js/site.js" defer></script>
+  <script src="js/vendor/mediabunny.min.js" defer></script>
   <script src="js/admin.js" defer></script>
 </head>
 <body data-page="admin">
@@ -131,7 +132,7 @@
               <span>Файл с компьютера (картинка сожмётся в WebP, видео — до 45 МБ и сжимается как в TikTok)</span>
               <input id="f-file" type="file" accept="image/*,video/*">
             </label>
-            <p class="muted small form-hint">Видео браузер сжимает сам — до 720p, 30 fps, ~2.5 Мбит/с (MP4 H.264/AAC). Сжатие идёт в реальном времени, поэтому не переключай вкладку до конца. В плеере сначала играет сжатая версия, кнопка «Оригинал» включает полное качество. Если сжать не удалось или файл не стал легче, загрузится только оригинал.</p>
+            <p class="muted small form-hint">Видео браузер сжимает сам — длинная сторона до 1280 px, 30 fps, ~2.5–3.2 Мбит/с (MP4 H.264/AAC, звук AAC 128 кбит/с). Картинка и звук перекодируются синхронно, без записи в реальном времени, поэтому рассинхрона нет. В плеере сначала играет сжатая версия, кнопка «Оригинал» включает полное качество. Если сжать не удалось или файл не стал легче, загрузится только оригинал.</p>
 
             <label class="field">
               <span>…или прямая ссылка на картинку / видео (.mp4, .webm)</span>

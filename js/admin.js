@@ -313,347 +313,129 @@
     });
   }
 
-  // Возвращает подходящие форматы записи по порядку: MP4 (H.264/AAC),
-  // затем MP4 с кодеками браузера по умолчанию и WebM (VP9/VP8 + Opus).
-  // isTypeSupported не гарантирует, что энкодер реально запустится, поэтому
-  // compressVideo перебирает список до первого успешно записанного файла.
-  function videoRecorderCandidates(withAudio) {
-    if (!window.MediaRecorder || typeof window.MediaRecorder.isTypeSupported !== 'function') return [];
-    const list = withAudio
-      ? [
-          'video/mp4;codecs=avc1.640028,mp4a.40.2',
-          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-          'video/mp4',
-          'video/webm;codecs=vp9,opus',
-          'video/webm;codecs=vp8,opus',
-          'video/webm'
-        ]
-      : [
-          'video/mp4;codecs=avc1.640028',
-          'video/mp4;codecs=avc1.42E01E',
-          'video/mp4',
-          'video/webm;codecs=vp9',
-          'video/webm;codecs=vp8',
-          'video/webm'
-        ];
-    const out = [];
-    for (let i = 0; i < list.length; i++) {
-      try {
-        if (window.MediaRecorder.isTypeSupported(list[i])) {
-          out.push({ type: list[i], ext: list[i].indexOf('video/mp4') === 0 ? '.mp4' : '.webm' });
-        }
-      } catch (e) { /* пробуем следующий */ }
-    }
-    return out;
+  // Готовит настройки аудио для перекодирования в AAC 128 кбит/с.
+  // WebCodecs-энкодер AAC поддерживает только 44.1/48 кГц, поэтому нестандартную
+  // частоту приводим к 48 кГц, а многоканальный звук — к стерео.
+  async function videoAudioOptions(MB, input) {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track) return undefined;
+    const opts = { codec: 'aac', quality: new MB.Quality({ bitrate: 128000 }) };
+    try {
+      const channels = await track.getNumberOfChannels();
+      if (channels > 2) opts.numberOfChannels = 2;
+      const rate = await track.getSampleRate();
+      if (rate !== 44100 && rate !== 48000) opts.sampleRate = 48000;
+    } catch (e) { /* оставляем параметры исходной дорожки */ }
+    return opts;
   }
 
-  // Перекодирует видео в реальном времени через canvas + MediaRecorder.
-  // Перебирает поддерживаемые форматы: если первый (MP4 H.264/AAC) не запускается
-  // в конкретной сборке браузера, пробует следующий (MP4/WebM). Каждая попытка
-  // идёт на свежем <video>, чтобы звук и позиция с начала были корректными.
-  // job.cancel() прерывает сжатие; при отмене промис резолвится в null.
-  function compressVideo(file, job, onProgress) {
-    return new Promise((resolve, reject) => {
-      const url = URL.createObjectURL(file);
-      let finished = false;
-      let cleanupActive = null;
+  // Перекодирует видео в MP4 H.264/AAC через WebCodecs и Mediabunny.
+  // Длинная сторона — до 1280 px, 30 fps, адаптивный битрейт 0.9–3.2 Мбит/с,
+  // звук AAC 128 кбит/с. Транскодирование покадровое (не запись в реальном
+  // времени), поэтому картинка и звук не разъезжаются; faststart помогает
+  // плееру начинать воспроизведение сразу. job.cancel() прерывает сжатие,
+  // при отмене промис резолвится в null. Если браузер не умеет WebCodecs,
+  // промис отклоняется — админка загрузит оригинальный файл.
+  async function compressVideo(file, job, onProgress) {
+    const MB = window.Mediabunny;
+    if (!MB || typeof window.VideoEncoder !== 'function' || typeof window.AudioEncoder !== 'function') {
+      throw new Error('Браузер не умеет сжимать видео (нет WebCodecs)');
+    }
 
-      const done = (err, result) => {
-        if (finished) return;
-        finished = true;
-        if (cleanupActive) {
-          try { cleanupActive(); } catch (e) { /* ignore */ }
-          cleanupActive = null;
-        }
-        if (job && job.timeout) {
-          clearTimeout(job.timeout);
-          job.timeout = null;
-        }
-        URL.revokeObjectURL(url);
-        if (job && job.cancelled) resolve(null);
-        else if (err) reject(err);
-        else resolve(result);
-      };
+    const input = new MB.Input({ source: new MB.BlobSource(file), formats: MB.ALL_FORMATS });
+    let conversion = null;
+    let timer = 0;
+    let timedOut = false;
+    let cancelRequested = false;
 
-      if (job) job.cancel = () => done(null, null);
+    try {
+      const vt = await input.getPrimaryVideoTrack();
+      if (!vt) throw new Error('В файле нет видеодорожки');
+      const dw = await vt.getDisplayWidth();
+      const dh = await vt.getDisplayHeight();
+      if (!(dw > 0 && dh > 0)) throw new Error('Не удалось определить размеры видео');
 
-      const runAttempt = (index) => new Promise((attemptResolve) => {
-        let attemptDone = false;
-        const video = document.createElement('video');
-        video.muted = true;
-        video.playsInline = true;
-        video.preload = 'auto';
-        video.setAttribute('playsinline', '');
-        video.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none;';
-        document.body.appendChild(video);
+      const scale = Math.min(1, 1280 / Math.max(dw, dh));
+      const W = Math.max(2, Math.round((dw * scale) / 2) * 2);
+      const H = Math.max(2, Math.round((dh * scale) / 2) * 2);
+      const bits = Math.round(Math.max(900000, Math.min(3200000, W * H * 2.8)));
 
-        let canvas = null;
-        let ctx = null;
-        let frameStream = null;
-        let rec = null;
-        let raf = 0;
-        let progressTimer = 0;
-        let endTimer = 0;
-        let guardTimer = 0;
-        const sourceStreams = [];
+      const at = await input.getPrimaryAudioTrack();
+      const audio = at ? await videoAudioOptions(MB, input) : undefined;
+      if (job.cancelled) return null;
 
-        const cleanupAttempt = () => {
-          if (raf) cancelAnimationFrame(raf);
-          raf = 0;
-          if (progressTimer) clearInterval(progressTimer);
-          progressTimer = 0;
-          if (endTimer) clearTimeout(endTimer);
-          endTimer = 0;
-          if (guardTimer) clearTimeout(guardTimer);
-          guardTimer = 0;
-          if (job && job.timeout) {
-            clearTimeout(job.timeout);
-            job.timeout = null;
-          }
-          try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ }
-          rec = null;
-          for (let i = 0; i < sourceStreams.length; i++) {
-            try { sourceStreams[i].getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
-          }
-          if (frameStream) {
-            try { frameStream.getTracks().forEach((t) => t.stop()); } catch (e) { /* ignore */ }
-            frameStream = null;
-          }
-          try { video.pause(); } catch (e) { /* ignore */ }
-          video.removeAttribute('src');
-          try { video.load(); } catch (e) { /* ignore */ }
-          if (video.parentNode) video.parentNode.removeChild(video);
-          if (cleanupActive === cleanupAttempt) cleanupActive = null;
-        };
-        cleanupActive = cleanupAttempt;
-
-        const settle = (res) => {
-          if (attemptDone) return;
-          attemptDone = true;
-          cleanupAttempt();
-          attemptResolve(res);
-        };
-
-        video.addEventListener('error', () => {
-          settle({ ok: false, fatal: true, err: new Error('Браузер не смог открыть видео для сжатия') });
-        }, { once: true });
-
-        video.addEventListener('loadedmetadata', async () => {
-          if (attemptDone || finished) return;
-          try {
-            const vw = video.videoWidth;
-            const vh = video.videoHeight;
-            if (!vw || !vh) throw new Error('Не удалось определить размеры видео');
-            const scale = Math.min(1, 1280 / Math.max(vw, vh));
-            const W = Math.max(2, Math.round((vw * scale) / 2) * 2);
-            const H = Math.max(2, Math.round((vh * scale) / 2) * 2);
-            canvas = document.createElement('canvas');
-            canvas.width = W;
-            canvas.height = H;
-            ctx = canvas.getContext('2d');
-            if (!ctx) throw new Error('Canvas 2D недоступен');
-
-            // Звук берём из исходного файла: captureStream отдаёт аудиодорожку
-            // даже у muted-видео (а muted нужен, чтобы play() не ждал жеста).
-            const audioTracks = [];
-            try {
-              const capture = typeof video.captureStream === 'function' ? video.captureStream()
-                : (typeof video.mozCaptureStream === 'function' ? video.mozCaptureStream() : null);
-              if (capture) {
-                sourceStreams.push(capture);
-                capture.getAudioTracks().forEach((t) => audioTracks.push(t));
-                capture.getVideoTracks().forEach((t) => t.stop());
-              }
-            } catch (e) { /* без звука */ }
-
-            const candidates = videoRecorderCandidates(audioTracks.length > 0);
-            if (!candidates.length) throw new Error('Браузер не поддерживает сжатие видео');
-            if (index >= candidates.length) {
-              settle({ ok: false, exhausted: true, err: new Error('Не удалось сжать видео') });
-              return;
-            }
-            const cand = candidates[index];
-            const bits = Math.round(Math.max(900000, Math.min(3200000, W * H * 2.8)));
-
-            // Ждём первый кадр, чтобы не записать чёрное начало.
-            if (video.readyState < 2) {
-              await new Promise((res) => {
-                let waitDone = false;
-                const fin = () => {
-                  if (waitDone) return;
-                  waitDone = true;
-                  clearTimeout(to);
-                  video.removeEventListener('loadeddata', fin);
-                  video.removeEventListener('error', fin);
-                  res();
-                };
-                const to = setTimeout(fin, 1500);
-                video.addEventListener('loadeddata', fin, { once: true });
-                video.addEventListener('error', fin, { once: true });
-              });
-            }
-            if (attemptDone || finished) return;
-
-            const draw = () => {
-              if (attemptDone || finished || !ctx || video.readyState < 2) return;
-              try { ctx.drawImage(video, 0, 0, W, H); } catch (e) { /* кадр ещё не готов */ }
-            };
-            draw();
-
-            frameStream = canvas.captureStream(30);
-            const videoTrack = frameStream.getVideoTracks()[0];
-            if (!videoTrack) throw new Error('Не удалось захватить кадры видео');
-            const mixed = new MediaStream([videoTrack].concat(audioTracks));
-
-            const chunks = [];
-            let recErr = null;
-            let drawingStopped = false;
-            let settledAttempt = false;
-
-            let r;
-            try {
-              r = new MediaRecorder(mixed, {
-                mimeType: cand.type,
-                videoBitsPerSecond: bits,
-                audioBitsPerSecond: 128000
-              });
-            } catch (e) {
-              // Формат не подошёл в этой сборке браузера — пробуем следующий.
-              settle({ ok: false, err: e || new Error('Ошибка записи видео'), candidatesCount: candidates.length });
-              return;
-            }
-            rec = r;
-
-            const drawLoop = () => {
-              if (attemptDone || finished || drawingStopped) return;
-              draw();
-              raf = requestAnimationFrame(drawLoop);
-            };
-
-            const finalize = (err, blob) => {
-              if (finished || settledAttempt || attemptDone) return;
-              settledAttempt = true;
-              if (raf) cancelAnimationFrame(raf);
-              raf = 0;
-              if (progressTimer) clearInterval(progressTimer);
-              progressTimer = 0;
-              if (endTimer) clearTimeout(endTimer);
-              endTimer = 0;
-              if (guardTimer) clearTimeout(guardTimer);
-              guardTimer = 0;
-              if (job && job.timeout) {
-                clearTimeout(job.timeout);
-                job.timeout = null;
-              }
-              if (!err && blob && blob.size) {
-                settle({ ok: true, blob: blob, ext: cand.ext, width: W, height: H });
-              } else {
-                settle({ ok: false, err: err || new Error('Получился пустой файл'), candidatesCount: candidates.length });
-              }
-            };
-
-            // Завершение попытки — строго по событию stop: перед ним MediaRecorder
-            // отдаёт последний dataavailable, иначе файл обрежется и потеряет звук.
-            const flushAndStop = () => {
-              try { if (r.state !== 'inactive') r.stop(); } catch (e) { recErr = recErr || e; }
-              if (!guardTimer) {
-                guardTimer = setTimeout(() => {
-                  guardTimer = 0;
-                  if (finished || settledAttempt || attemptDone) return;
-                  if (recErr) {
-                    finalize(recErr, null);
-                  } else {
-                    const blob = new Blob(chunks, { type: cand.type.split(';')[0] });
-                    finalize(blob.size ? null : new Error('Получился пустой файл'), blob);
-                  }
-                }, 2000);
-              }
-            };
-
-            r.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-            r.onerror = (e) => {
-              if (finished || settledAttempt || attemptDone) return;
-              recErr = (e && e.error) ? e.error : new Error('Ошибка записи видео');
-              flushAndStop();
-            };
-            r.addEventListener('stop', () => {
-              if (finished || settledAttempt || attemptDone) return;
-              if (recErr) { finalize(recErr, null); return; }
-              const blob = new Blob(chunks, { type: cand.type.split(';')[0] });
-              finalize(blob.size ? null : new Error('Получился пустой файл'), blob);
-            }, { once: true });
-
-            // Запускаем запись и сразу воспроизведение: MediaRecorder начинает
-            // отдавать данные, как только в canvas пойдут кадры (кадры рисует drawLoop).
-            draw();
-            try {
-              r.start(1000);
-            } catch (e) {
-              recErr = e;
-            }
-            if (recErr) { finalize(recErr, null); return; }
-            drawLoop();
-
-            try {
-              await video.play();
-            } catch (e) {
-              finalize(new Error('Не удалось запустить видео для сжатия'), null);
-              return;
-            }
-            if (attemptDone || finished || recErr || settledAttempt) return;
-
-            if (onProgress) onProgress(0);
-            const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
-            progressTimer = setInterval(() => {
-              if (finished || settledAttempt || attemptDone || !onProgress) return;
-              const p = duration > 0 ? Math.min(0.99, (video.currentTime || 0) / duration) : 0;
-              onProgress(p);
-            }, 250);
-            if (job) {
-              job.timeout = setTimeout(() => {
-                recErr = new Error('Сжатие видео заняло слишком много времени');
-                finalize(recErr, null);
-              }, (duration > 0 ? duration + 20 : 600) * 1000);
-            }
-
-            video.addEventListener('ended', () => {
-              if (finished || settledAttempt || attemptDone) return;
-              drawingStopped = true;
-              draw();
-              // Даём MediaRecorder дописать последние кадры и звук.
-              endTimer = setTimeout(() => {
-                endTimer = 0;
-                if (finished || settledAttempt || attemptDone) return;
-                flushAndStop();
-              }, 220);
-            }, { once: true });
-          } catch (err) {
-            settle({ ok: false, fatal: true, err: err });
-          }
-        }, { once: true });
-
-        video.src = url;
+      const target = new MB.BufferTarget();
+      const output = new MB.Output({
+        format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }),
+        target,
       });
 
-      (async () => {
-        let lastErr = null;
-        let candidatesCount = 0;
-        for (let index = 0; index < 12; index++) {
-          if (finished) return;
-          const res = await runAttempt(index);
-          if (finished) return;
-          if (res.ok) {
-            done(null, { blob: res.blob, ext: res.ext, width: res.width, height: res.height });
-            return;
-          }
-          if (res.err) lastErr = res.err;
-          if (res.candidatesCount) candidatesCount = res.candidatesCount;
-          if (res.fatal || res.exhausted) break;
-          if (candidatesCount && index + 1 >= candidatesCount) break;
-        }
-        done(lastErr || new Error('Не удалось сжать видео'));
-      })();
-    });
+      conversion = await MB.Conversion.init({
+        input,
+        output,
+        tracks: 'primary',
+        video: {
+          codec: 'avc',
+          width: W,
+          height: H,
+          fit: 'fill',
+          frameRate: 30,
+          quality: new MB.Quality({ bitrate: bits, bitrateMode: 'variable' }),
+          keyFrameInterval: 3,
+        },
+        audio,
+        showWarnings: false,
+      });
+
+      if (job.cancelled) return null;
+      const used = conversion.utilizedTracks;
+      const hasVideo = used.some((t) => t.type === 'video');
+      const hasAudio = used.some((t) => t.type === 'audio');
+      if (!conversion.isValid || !hasVideo || (at && !hasAudio)) {
+        throw new Error('Не удалось перекодировать видео в H.264/AAC');
+      }
+
+      job.cancel = () => {
+        if (cancelRequested) return;
+        cancelRequested = true;
+        conversion.cancel().catch(() => {});
+      };
+
+      const duration = await input.computeDuration().catch(() => 0);
+      if (job.cancelled) return null;
+      timer = setTimeout(() => {
+        timedOut = true;
+        if (job.cancel) job.cancel();
+      }, Math.max(120000, duration * 15000));
+
+      conversion.onProgress = (p) => {
+        if (job.cancelled || timedOut || !onProgress) return;
+        onProgress(Math.max(0, Math.min(1, p)));
+      };
+
+      try {
+        await conversion.execute();
+      } catch (err) {
+        if (timedOut) throw new Error('Сжатие заняло слишком много времени');
+        if (job.cancelled || (err && err.name === 'ConversionCanceledError')) return null;
+        throw err;
+      }
+      if (timedOut) throw new Error('Сжатие заняло слишком много времени');
+      if (job.cancelled) return null;
+
+      const buf = target.buffer;
+      if (!buf || !buf.byteLength) throw new Error('Получился пустой файл');
+      return {
+        blob: new Blob([buf], { type: 'video/mp4' }),
+        ext: '.mp4',
+        width: W,
+        height: H,
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      job.cancel = null;
+      try { input.dispose(); } catch (e) { /* ignore */ }
+    }
   }
 
   let mediaJobId = 0;
@@ -723,13 +505,15 @@
         setMsg(postMsg, 'Готовлю видео и обложку…');
         const posterPromise = makeVideoPoster(file).catch(() => null);
         let compressed = null;
+        let compressErr = null;
         try {
           compressed = await compressVideo(file, job, (p) => {
             if (job.cancelled || jobId !== mediaJobId) return;
-            setMsg(postMsg, 'Сжимаю видео как в TikTok… ' + Math.round(p * 100) + '% (не переключай вкладку)');
+            setMsg(postMsg, 'Сжимаю видео как в TikTok… ' + Math.round(p * 100) + '%');
           });
         } catch (err) {
           compressed = null;
+          compressErr = err || new Error('Не удалось сжать видео');
         }
         if (job.cancelled || jobId !== mediaJobId) return;
         const poster = await posterPromise;
@@ -752,7 +536,12 @@
           state.mediaExt = originalExt;
           state.originalBlob = null;
           state.originalExt = '';
-          note = 'Видео ' + fmtSize(file.size) + ' · сжатие не дало выигрыша — загрузится оригинал';
+          if (compressErr) {
+            const reason = String(compressErr.message || 'ошибка перекодирования').slice(0, 160);
+            note = 'Видео ' + fmtSize(file.size) + ' · загрузится оригинал (сжать не удалось: ' + reason + ')';
+          } else {
+            note = 'Видео ' + fmtSize(file.size) + ' · сжатие не дало выигрыша — загрузится оригинал';
+          }
         }
         note += poster
           ? ' · обложка ' + fmtSize(poster.size) + ' сгенерирована автоматически'
