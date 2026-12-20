@@ -1052,7 +1052,7 @@
     seed: Number(footerCanvas.dataset.seed) || 1,
     w: 0, h: 0, dpr: 1,
     q: 0, time: 0, ready: false, lastKey: null, drawTs: 0, drawn2d: false,
-    seamTop: 1e5, seamNote: 1e5, live: false,
+    seamTop: 1e5, seamNote: 1e5, live: false, settled: false,
     noteVal: 0, noteReady: false, noteOp: ''
   } : null;
 
@@ -1731,6 +1731,12 @@
       if (footer.live !== live) {
         footer.live = live;
         if (footer.el) footer.el.classList.toggle('is-live', live);
+      }
+      // Фоновые свечения подвала включаются только после полного завершения
+      // нижнего прохода — до этого их несёт .sheet::after под листом.
+      if (footer.settled !== doneF) {
+        footer.settled = doneF;
+        if (footer.el) footer.el.classList.toggle('is-settled', doneF);
       }
       if (doneF) {
         setFootDone(true);

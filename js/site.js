@@ -367,13 +367,18 @@
     }
   }
 
-  // Ставит CSS-переменные --av-1..3 (RGB-триплеты) на элемент аватарки.
-  function applyAvatarPalette(el, colors) {
-    if (!el) return;
+  function resolvePalette(colors) {
     const list = (Array.isArray(colors) ? colors : []).map(hexToRgb).filter(Boolean);
     while (list.length < 3) {
       list.push(hexToRgb(AVATAR_FALLBACK[list.length]) || [139, 92, 246]);
     }
+    return list.slice(0, 3);
+  }
+
+  // Ставит CSS-переменные --av-1..3 (RGB-триплеты) на элемент аватарки.
+  function applyAvatarPalette(el, colors) {
+    if (!el) return;
+    const list = resolvePalette(colors);
     for (let i = 0; i < 3; i++) {
       el.style.setProperty('--av-' + (i + 1), list[i].join(' '));
     }
@@ -381,8 +386,16 @@
 
   // Глобальная палитра сайта: --grad и свечения фирменных кнопок на всех
   // страницах строятся из тех же --av-1..3, что кольцо и подсветка аватарки.
+  // Для кнопок цвета сортируются от тёмного к светлому, чтобы на широкой
+  // кнопке не было провала яркости к правому краю.
   function applySitePalette(colors) {
     applyAvatarPalette(document.documentElement, colors);
+    const stops = resolvePalette(colors)
+      .sort((a, b) => (0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2]) -
+        (0.299 * b[0] + 0.587 * b[1] + 0.114 * b[2]))
+      .map((c, i) => 'rgb(' + c.join(' ') + ') ' + (i * 50) + '%')
+      .join(', ');
+    document.documentElement.style.setProperty('--grad-btn', 'linear-gradient(105deg, ' + stops + ')');
   }
 
   // Загружает палитру для всех страниц: из profile.json, а если её там ещё нет —
