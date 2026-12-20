@@ -58,9 +58,9 @@
   --av-2: 34 211 238;
   --av-3: 244 114 182;
   --grad: linear-gradient(120deg, rgb(var(--av-1)) 0%, rgb(var(--av-2)) 50%, rgb(var(--av-3)) 100%);
-  /* Градиент кнопок: цвета идут от тёмного к светлому (порядок уточняет
-     applySitePalette в js/site.js), чтобы справа не было провала яркости. */
-  --grad-btn: linear-gradient(105deg, rgb(var(--av-1)) 0%, rgb(var(--av-3)) 50%, rgb(var(--av-2)) 100%);
+  /* Градиент кнопок: цвета идут от тёмного к светлому слева направо, ровно
+     по ширине кнопки (порядок цветов уточняет applySitePalette в js/site.js). */
+  --grad-btn: linear-gradient(90deg, rgb(var(--av-1)) 0%, rgb(var(--av-3)) 50%, rgb(var(--av-2)) 100%);
   /* Мягкие фоновые свечения листа и подвала (видны между порталами). */
   --ambient-glow:
     radial-gradient(900px 620px at 10% -8%, rgba(139, 92, 246, 0.26), transparent 62%),
@@ -250,6 +250,9 @@ button { font-family: inherit; }
 
 .btn-primary {
   background: var(--grad-btn);
+  /* Градиент тянется по всей коробке кнопки, не повторяясь в 1px рамке. */
+  background-origin: border-box;
+  background-repeat: no-repeat;
   color: #fff;
   box-shadow: 0 12px 32px -12px rgb(var(--av-1) / 0.82);
 }
@@ -1095,12 +1098,16 @@ button { font-family: inherit; }
 .bh-chip[disabled] { opacity: 0.5; cursor: not-allowed; }
 .bh-chip-hot {
   background: var(--grad-btn);
+  background-origin: border-box;
+  background-repeat: no-repeat;
   border-color: transparent;
   color: #fff;
   box-shadow: 0 6px 18px -8px rgba(139, 92, 246, 0.9);
 }
 .bh-chip-hot:hover {
   background: var(--grad-btn);
+  background-origin: border-box;
+  background-repeat: no-repeat;
   border-color: transparent;
   filter: brightness(1.08);
   transform: translateY(-1px);
@@ -1442,6 +1449,8 @@ button { font-family: inherit; }
 .bh-seg button:hover { color: var(--text); }
 .bh-seg button.is-active {
   background: var(--grad-btn);
+  background-origin: border-box;
+  background-repeat: no-repeat;
   color: #fff;
   box-shadow: 0 6px 16px -8px rgb(var(--av-1) / 0.9);
 }
@@ -2077,9 +2086,6 @@ main { position: relative; z-index: 1; }
   visibility: hidden;
 }
 .site-footer.is-live { visibility: visible; z-index: 3; }
-/* Свечения подхватывают эстафету у .sheet::after только когда подвал
-   полностью накрыл экран, иначе они резко всплывали бы поверх листа. */
-.site-footer.is-settled { background: var(--ambient-glow); }
 
 /* Разрыв пространства между листом и подвалом: перевёрнутый разлом (лист
    сверху, тёмный космос снизу). Рисует тот же WebGL-движок js/cloth-tear.js

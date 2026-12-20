@@ -395,7 +395,7 @@
         (0.299 * b[0] + 0.587 * b[1] + 0.114 * b[2]))
       .map((c, i) => 'rgb(' + c.join(' ') + ') ' + (i * 50) + '%')
       .join(', ');
-    document.documentElement.style.setProperty('--grad-btn', 'linear-gradient(105deg, ' + stops + ')');
+    document.documentElement.style.setProperty('--grad-btn', 'linear-gradient(90deg, ' + stops + ')');
   }
 
   // Загружает палитру для всех страниц: из profile.json, а если её там ещё нет —

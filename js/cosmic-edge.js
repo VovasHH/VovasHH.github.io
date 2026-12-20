@@ -1052,7 +1052,7 @@
     seed: Number(footerCanvas.dataset.seed) || 1,
     w: 0, h: 0, dpr: 1,
     q: 0, time: 0, ready: false, lastKey: null, drawTs: 0, drawn2d: false,
-    seamTop: 1e5, seamNote: 1e5, live: false, settled: false,
+    seamTop: 1e5, seamNote: 1e5, live: false,
     noteVal: 0, noteReady: false, noteOp: ''
   } : null;
 
@@ -1348,8 +1348,41 @@
     const w = f.w, h = f.h, dpr = f.dpr;
     const done = q >= doneQ();
     const p = portalP(q);
+    if (done) {
+      // Портал ушёл за верх, но подвал сохраняет его финальный космический
+      // фон — ту же тьму, звёзды и свечения, что видны при кусочке портала.
+      // Шов отодвинут за верх экрана, но свет прорехи не гасим (fade: 1):
+      // иначе вместе с кромкой пропадает и звёздное поле тёмной стороны.
+      const place = footerBgPlace();
+      const bg = place ? place.bg : getBg(f.seed, f.w, f.h, f.dpr);
+      const bgTop = place ? place.top : 0;
+      const bgH = place ? place.h : f.h;
+      const engine = getFooterEngine();
+      if (engine) {
+        engine.drawFooter({
+          w: w, h: h, dpr: dpr, seed: f.seed,
+          bg: bg, bgTop: bgTop, bgH: bgH,
+          q: 1, p: 1, E: -view.reach,
+          amp: view.amp, fade: 1, fadeIn: 1,
+          T: 0, reduce: true, dt: 16.7,
+          noteX0: 0, noteX1: 0
+        });
+        f.drawn2d = false;
+      } else {
+        const ctx = f.canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+          paintCosmic2D(ctx, w, h);
+          f.drawn2d = true;
+        }
+      }
+      f.seamTop = -1e5;
+      f.seamNote = -1e5;
+      return;
+    }
     // Вне кадра нижний движок тоже не создаём — только гасим прошлый кадр.
-    if (done || p <= 0) {
+    if (p <= 0) {
       if (footerEngine) {
         footerEngine.clear();
       } else if (f.drawn2d) {
@@ -1360,8 +1393,8 @@
         }
       }
       f.drawn2d = false;
-      f.seamTop = done ? -1e5 : h + 400;
-      f.seamNote = done ? -1e5 : h + 400;
+      f.seamTop = h + 400;
+      f.seamNote = h + 400;
       return;
     }
 
@@ -1377,7 +1410,10 @@
     const engine = getFooterEngine();
     if (engine) {
       const E = (h + view.lead) - p * (h + view.lead + view.reach);
-      const fade = 1 - smoothstep(p, 0.94, 0.995);
+      // Свет прорехи у нижнего разлома не гаснет при уходе шва за верх:
+      // подвал должен сохранить звёзды и подсветку, как пока виден кусочек
+      // портала, а не оставаться с пустым фоном после раскрытия.
+      const fade = 1;
       const res = engine.drawFooter({
         w: w, h: h, dpr: dpr, seed: f.seed,
         bg: bg, bgTop: bgTop, bgH: bgH,
@@ -1731,12 +1767,6 @@
       if (footer.live !== live) {
         footer.live = live;
         if (footer.el) footer.el.classList.toggle('is-live', live);
-      }
-      // Фоновые свечения подвала включаются только после полного завершения
-      // нижнего прохода — до этого их несёт .sheet::after под листом.
-      if (footer.settled !== doneF) {
-        footer.settled = doneF;
-        if (footer.el) footer.el.classList.toggle('is-settled', doneF);
       }
       if (doneF) {
         setFootDone(true);
