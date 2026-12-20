@@ -50,6 +50,17 @@
     let pullMix = null, pullFilter = null, pullGain = null;
     const pullOscs = [];
     const spaceStoppers = [];
+    // Отдельный лёгкий SFX-слой (варп и карта Галактики) на своём AudioContext:
+    // основной ctx засыпает на автопаузе карты, а эти звуки должны идти.
+    let sfxCtx = null, sfxMaster = null, sfxNoise = null, sfxNoiseWide = null;
+    let sfxWarpNodes = null, sfxMapNodes = null;
+    let sfxRetryBound = false;
+    // Звук варпа временно выключен (звук карты и остальной SFX работают);
+    // чтобы вернуть варп, достаточно поставить true.
+    const WARP_SFX_ENABLED = false;
+    let warpSfxOn = false, warpSfxLast = -1, warpSfxStage = '';
+    let mapSfxOn = false, mapSfxLast = -1;
+    const sfxStoppers = [];
 
     let started = false, muted = false, disposed = false, wantPlay = false;
     let retryBound = false, retryHandler = null;
@@ -285,6 +296,446 @@
       pullFilter.connect(pullGain); pullGain.connect(sum);
     }
 
+    // ---- SFX-слой: варп-переход и осмотр карты Галактики ----
+    // Живёт на отдельном AudioContext и не зависит от suspend() основного
+    // движка (карта и чистый варп ставят симуляцию на автопаузу). Громкость
+    // подчиняется общей кнопке «Звук» и ползунку громкости эффектов.
+    function sfxBuild() {
+      if (!sfxCtx) return false;
+      const c = sfxCtx;
+      sfxMaster = c.createGain();
+      sfxMaster.gain.value = 0.0001;
+      try {
+        const comp = c.createDynamicsCompressor();
+        comp.threshold.value = -16; comp.knee.value = 18; comp.ratio.value = 3;
+        comp.attack.value = 0.015; comp.release.value = 0.35;
+        sfxMaster.connect(comp); comp.connect(c.destination);
+      } catch (e) {
+        try { sfxMaster.connect(c.destination); } catch (e2) { return false; }
+      }
+      const rate = c.sampleRate || 44100;
+      const noiseLen = Math.max(2, Math.floor(rate * 2.4));
+      sfxNoise = c.createBuffer(1, noiseLen, rate);
+      const nd = sfxNoise.getChannelData(0);
+      for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+      // Стерео-шум (независимые каналы) — для широкого «ветра» варпа.
+      sfxNoiseWide = c.createBuffer(2, noiseLen, rate);
+      for (let ch = 0; ch < 2; ch++) {
+        const wd = sfxNoiseWide.getChannelData(ch);
+        for (let i = 0; i < wd.length; i++) wd[i] = Math.random() * 2 - 1;
+      }
+      sfxStoppers.length = 0;
+      function osc(type, freq) {
+        const o = c.createOscillator();
+        o.type = type; o.frequency.value = freq; o.start();
+        sfxStoppers.push(o);
+        return o;
+      }
+      function loopNoise(offset) {
+        const s = c.createBufferSource();
+        s.buffer = sfxNoise; s.loop = true;
+        if (offset) s.start(0, offset); else s.start();
+        sfxStoppers.push(s);
+        return s;
+      }
+      function loopWide() {
+        const s = c.createBufferSource();
+        s.buffer = sfxNoiseWide; s.loop = true; s.start();
+        sfxStoppers.push(s);
+        return s;
+      }
+      function gain(v) {
+        const g = c.createGain(); g.gain.value = v; return g;
+      }
+      // 1. Варп: «разрыв пространства» — давление (саб + рокот), рвущаяся ткань
+      // (два шумовых слоя с турбулентной модуляцией и гребенчатым эхом),
+      // скоростной ветер и тихий тональный столб, уходящий вниз. Никаких
+      // восходящих «моторных» свистов: на пике всё опускается, а не разгоняется.
+      {
+        const mix = gain(0.0001);
+        mix.connect(sfxMaster);
+        // Шина коротких акцентов на стыках фаз: гаснет вместе с варпом.
+        const accent = gain(1.0);
+        accent.connect(sfxMaster);
+
+        // 1a. Давление: глубокий саб 62→30 Гц + низкочастотный рокот.
+        const sub = osc('sine', 62);
+        const subGain = gain(0.08);
+        sub.connect(subGain); subGain.connect(mix);
+        const rumbleSrc = loopNoise(0.31);
+        const rumbleFilter = c.createBiquadFilter();
+        rumbleFilter.type = 'lowpass'; rumbleFilter.frequency.value = 78; rumbleFilter.Q.value = 0.7;
+        const rumbleGain = gain(0.22);
+        rumbleSrc.connect(rumbleFilter); rumbleFilter.connect(rumbleGain); rumbleGain.connect(mix);
+
+        // 1b. Ткань/разрыв: полосы 0.8–2 кГц и 2.8–5 кГц с неровной модуляцией
+        // 8–13 Гц и коротким гребенчатым эхом (flanger), чтобы звук «рвался».
+        const fabSrc1 = loopNoise(0.13);
+        const fabFilter1 = c.createBiquadFilter();
+        fabFilter1.type = 'bandpass'; fabFilter1.frequency.value = 820; fabFilter1.Q.value = 1.35;
+        const fabGain1 = gain(0.12);
+        fabSrc1.connect(fabFilter1); fabFilter1.connect(fabGain1);
+        const fabSrc2 = loopNoise(0.57);
+        const fabFilter2 = c.createBiquadFilter();
+        fabFilter2.type = 'bandpass'; fabFilter2.frequency.value = 2800; fabFilter2.Q.value = 0.95;
+        const fabGain2 = gain(0.04);
+        fabSrc2.connect(fabFilter2); fabFilter2.connect(fabGain2);
+        const fabAm = gain(0.55);
+        fabGain1.connect(fabAm); fabGain2.connect(fabAm);
+        const fabLfo1 = osc('sine', 8.1);
+        const fabLfoG1 = gain(0.26);
+        fabLfo1.connect(fabLfoG1); fabLfoG1.connect(fabAm.gain);
+        const fabLfo2 = osc('sine', 12.7);
+        const fabLfoG2 = gain(0.21);
+        fabLfo2.connect(fabLfoG2); fabLfoG2.connect(fabAm.gain);
+        const fabDry = gain(0.85);
+        fabAm.connect(fabDry); fabDry.connect(mix);
+        const fabDelay = c.createDelay(0.05);
+        fabDelay.delayTime.value = 0.0062;
+        const fabFb = gain(0.28);
+        const fabWet = gain(0.5);
+        fabAm.connect(fabDelay);
+        fabDelay.connect(fabFb); fabFb.connect(fabDelay);
+        fabDelay.connect(fabWet); fabWet.connect(mix);
+        const fabSweep = osc('sine', 1.7);
+        const fabSweepG = gain(0.0032);
+        fabSweep.connect(fabSweepG); fabSweepG.connect(fabDelay.delayTime);
+
+        // 1c. Скоростной ветер: широкий стерео-шум; на пике центр и резонанс
+        // опускаются (не «набирает обороты»), сверху — воздушное шипение.
+        const windSrc = loopWide();
+        const windFilter = c.createBiquadFilter();
+        windFilter.type = 'bandpass'; windFilter.frequency.value = 960; windFilter.Q.value = 0.8;
+        const windGain = gain(0.09);
+        windSrc.connect(windFilter); windFilter.connect(windGain); windGain.connect(mix);
+        const hissSrc = loopNoise(0.83);
+        const hissFilter = c.createBiquadFilter();
+        hissFilter.type = 'bandpass'; hissFilter.frequency.value = 5400; hissFilter.Q.value = 0.7;
+        const hissGain = gain(0.006);
+        hissSrc.connect(hissFilter); hissFilter.connect(hissGain); hissGain.connect(mix);
+
+        // 1d. Тональный столб: расстроенные синусы/треугольник, уходящие вниз.
+        const colGain = gain(0.04);
+        colGain.connect(mix);
+        const colA = osc('sine', 164);
+        const colB = osc('sine', 166.4);
+        const colC = osc('triangle', 82);
+        const colAG = gain(0.34), colBG = gain(0.27), colCG = gain(0.2);
+        colA.connect(colAG); colAG.connect(colGain);
+        colB.connect(colBG); colBG.connect(colGain);
+        colC.connect(colCG); colCG.connect(colGain);
+
+        sfxWarpNodes = {
+          mix: mix, accent: accent, sub: sub, subGain: subGain,
+          rumbleFilter: rumbleFilter, rumbleGain: rumbleGain,
+          fabFilter1: fabFilter1, fabGain1: fabGain1,
+          fabFilter2: fabFilter2, fabGain2: fabGain2,
+          fabDelay: fabDelay, fabFb: fabFb, fabWet: fabWet,
+          windFilter: windFilter, windGain: windGain, hissGain: hissGain,
+          colA: colA, colB: colB, colC: colC, colGain: colGain
+        };
+      }
+      // 2. Карта: спокойный эмбиент + отклик на вращение и наклон.
+      {
+        const mix = gain(0.0001);
+        mix.connect(sfxMaster);
+        // Эмбиент-пэд с медленным дыханием и лёгким космическим воздухом.
+        const ambFilter = c.createBiquadFilter();
+        ambFilter.type = 'lowpass'; ambFilter.frequency.value = 420; ambFilter.Q.value = 0.6;
+        const ambGain = gain(0.55);
+        ambFilter.connect(ambGain); ambGain.connect(mix);
+        const pad = [
+          [65.41, 'sine', 0.085], [98.0, 'triangle', 0.055],
+          [130.81, 'sine', 0.04], [196.0, 'sine', 0.022]
+        ];
+        for (let i = 0; i < pad.length; i++) {
+          const o = osc(pad[i][1], pad[i][0]);
+          const g = gain(pad[i][2]);
+          o.connect(g); g.connect(ambFilter);
+        }
+        const ambLfo = osc('sine', 0.07);
+        const ambLfoGain = gain(0.014);
+        ambLfo.connect(ambLfoGain); ambLfoGain.connect(ambGain.gain);
+        const airSrc = loopNoise();
+        const airFilter = c.createBiquadFilter();
+        airFilter.type = 'bandpass'; airFilter.frequency.value = 720; airFilter.Q.value = 0.45;
+        const airGain = gain(0.016);
+        airSrc.connect(airFilter); airFilter.connect(airGain); airGain.connect(mix);
+
+        // Вращение: шумовой + тональный резонанс, панорама по направлению.
+        const pan = typeof c.createStereoPanner === 'function' ? c.createStereoPanner() : null;
+        let rotDst = mix;
+        if (pan) { pan.pan.value = 0; pan.connect(mix); rotDst = pan; }
+        const rotSrc = loopNoise();
+        const rotFilter = c.createBiquadFilter();
+        rotFilter.type = 'bandpass'; rotFilter.frequency.value = 240; rotFilter.Q.value = 1.5;
+        const rotNoiseGain = gain(0.0001);
+        rotSrc.connect(rotFilter); rotFilter.connect(rotNoiseGain); rotNoiseGain.connect(rotDst);
+        const rotMix = gain(1.0);
+        const rotVoices = [[55.0, 'sawtooth', 0.26], [82.41, 'triangle', 0.18], [110.0, 'sawtooth', 0.08]];
+        for (let i = 0; i < rotVoices.length; i++) {
+          const o = osc(rotVoices[i][1], rotVoices[i][0]);
+          const g = gain(rotVoices[i][2]);
+          o.connect(g); g.connect(rotMix);
+        }
+        const rotToneFilter = c.createBiquadFilter();
+        rotToneFilter.type = 'bandpass'; rotToneFilter.frequency.value = 210; rotToneFilter.Q.value = 2.4;
+        const rotToneGain = gain(0.0001);
+        rotMix.connect(rotToneFilter); rotToneFilter.connect(rotToneGain); rotToneGain.connect(rotDst);
+
+        // Наклон/осмотр: мягкий воздушный шум, следующий за скоростью наклона.
+        const tiltSrc = loopNoise();
+        const tiltFilter = c.createBiquadFilter();
+        tiltFilter.type = 'bandpass'; tiltFilter.frequency.value = 480; tiltFilter.Q.value = 0.75;
+        const tiltGain = gain(0.0001);
+        tiltSrc.connect(tiltFilter); tiltFilter.connect(tiltGain); tiltGain.connect(mix);
+
+        sfxMapNodes = {
+          mix: mix, ambGain: ambGain, airGain: airGain,
+          rotFilter: rotFilter, rotNoiseGain: rotNoiseGain,
+          rotToneFilter: rotToneFilter, rotToneGain: rotToneGain,
+          pan: pan, tiltFilter: tiltFilter, tiltGain: tiltGain
+        };
+      }
+      sfxApplyLevel(0.05);
+      return true;
+    }
+    function sfxApplyLevel(tc) {
+      if (!sfxCtx || !sfxMaster) return;
+      const target = Math.max(0.0001, (muted ? 0 : 1) * effectsVolume * 0.9);
+      ramp(sfxMaster.gain, target, sfxCtx.currentTime, tc > 0 ? tc : 0.05);
+    }
+    function sfxRetry() {
+      if (!sfxCtx) return;
+      if (sfxCtx.state === 'suspended' || sfxCtx.state === 'interrupted') {
+        try {
+          const p = sfxCtx.resume();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } catch (e) {}
+      }
+    }
+    function sfxBindRetry() {
+      if (sfxRetryBound || disposed) return;
+      sfxRetryBound = true;
+      document.addEventListener('pointerdown', sfxRetry, true);
+      document.addEventListener('keydown', sfxRetry, true);
+      document.addEventListener('touchstart', sfxRetry, true);
+    }
+    function sfxUnbindRetry() {
+      if (!sfxRetryBound) return;
+      sfxRetryBound = false;
+      document.removeEventListener('pointerdown', sfxRetry, true);
+      document.removeEventListener('keydown', sfxRetry, true);
+      document.removeEventListener('touchstart', sfxRetry, true);
+    }
+    function sfxEnsure() {
+      if (disposed) return false;
+      if (!sfxCtx) {
+        const AC = AudioCtor();
+        if (!AC) return false;
+        try { sfxCtx = new AC({ latencyHint: 'interactive' }); }
+        catch (e) { try { sfxCtx = new AC(); } catch (e2) { sfxCtx = null; return false; } }
+        if (!sfxBuild()) {
+          try { sfxCtx.close(); } catch (e) {}
+          sfxCtx = null; sfxMaster = null; sfxNoise = null; sfxNoiseWide = null;
+          sfxWarpNodes = null; sfxMapNodes = null; warpSfxStage = '';
+          return false;
+        }
+      }
+      if (sfxCtx.state === 'suspended' || sfxCtx.state === 'interrupted') {
+        sfxRetry();
+        sfxBindRetry();
+      } else if (sfxRetryBound) {
+        sfxUnbindRetry();
+      }
+      return true;
+    }
+    function sfxUnlock() {
+      if (disposed) return false;
+      const ok = sfxEnsure();
+      if (ok) sfxApplyLevel(0.06);
+      return ok;
+    }
+    // Короткий акцент на стыке фаз: «разрыв» при входе в чистый варп (шумовой
+    // всплеск с резким спадом фильтра) и зеркальный обратный вдох на выходе.
+    // Акценты идут через шину accent, которая гаснет вместе с варпом.
+    function warpAccent(inhale) {
+      if (!WARP_SFX_ENABLED) return;
+      const c = sfxCtx, w = sfxWarpNodes;
+      if (!c || !w || !sfxNoise) return;
+      const t = c.currentTime + 0.004;
+      const src = c.createBufferSource();
+      src.buffer = sfxNoise; src.loop = true;
+      const f = c.createBiquadFilter();
+      f.type = 'bandpass';
+      const g = c.createGain();
+      src.connect(f); f.connect(g); g.connect(w.accent);
+      let dur;
+      try {
+        // Шина могла остаться погашенной после отмены прошлого перехода.
+        if (typeof w.accent.gain.cancelAndHoldAtTime === 'function') {
+          w.accent.gain.cancelAndHoldAtTime(t);
+        } else {
+          w.accent.gain.cancelScheduledValues(t);
+        }
+        w.accent.gain.setValueAtTime(1.0, t);
+        if (!inhale) {
+          dur = 0.46;
+          f.Q.value = 0.85;
+          f.frequency.setValueAtTime(5400, t);
+          f.frequency.exponentialRampToValueAtTime(480, t + 0.4);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.linearRampToValueAtTime(0.62, t + 0.014);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        } else {
+          dur = 0.56;
+          f.Q.value = 1.1;
+          f.frequency.setValueAtTime(420, t);
+          f.frequency.exponentialRampToValueAtTime(5000, t + 0.46);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(0.5, t + 0.34);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        }
+        src.start(t); src.stop(t + dur + 0.03);
+      } catch (e) {
+        try { src.disconnect(); f.disconnect(); g.disconnect(); } catch (e2) {}
+        return;
+      }
+      src.onended = function () {
+        try { src.disconnect(); } catch (e) {}
+        try { f.disconnect(); } catch (e) {}
+        try { g.disconnect(); } catch (e) {}
+      };
+    }
+    function sfxWarpSet(st) {
+      if (!WARP_SFX_ENABLED) {
+        // Варп-звук временно выключен: держим его шины в тишине, не трогая
+        // остальной SFX-слой (карта, mute, громкость эффектов, sfxUnlock).
+        if (sfxCtx && sfxWarpNodes) {
+          const t = sfxCtx.currentTime;
+          warpSfxOn = false; warpSfxLast = -1; warpSfxStage = '';
+          ramp(sfxWarpNodes.mix.gain, 0.0001, t, 0.02);
+          ramp(sfxWarpNodes.accent.gain, 0.0001, t, 0.02);
+        }
+        return;
+      }
+      const active = !!(st && st.active);
+      if (!active && !sfxCtx) {
+        warpSfxOn = false; warpSfxLast = -1; warpSfxStage = '';
+        return;
+      }
+      if (!sfxCtx && !sfxEnsure()) return;
+      const t = sfxCtx.currentTime;
+      if (active === warpSfxOn && warpSfxLast >= 0 && t - warpSfxLast < 0.035) return;
+      const wasOn = warpSfxOn;
+      warpSfxOn = active; warpSfxLast = t;
+      const w = sfxWarpNodes;
+      if (!w) return;
+      if (!active) {
+        warpSfxStage = '';
+        ramp(w.mix.gain, 0.0001, t, 0.12);
+        ramp(w.accent.gain, 0.0001, t, 0.06);
+        return;
+      }
+      if (!wasOn) warpSfxStage = '';
+      const dirOut = st.dir === 'out';
+      const stage = st.stage || '';
+      const prevStage = warpSfxStage;
+      warpSfxStage = stage;
+      const p = clamp(num(st.p, 0, 0, 1), 0, 1);
+      let drive = 0;
+      if (!dirOut) {
+        if (stage === 'depart') drive = 0.18 + 0.82 * p * p;
+        else if (stage === 'warp') drive = 1;
+        else drive = Math.pow(1 - p, 0.7);
+      } else {
+        if (stage === 'zoomIn') drive = 0.18 + 0.82 * p * p;
+        else if (stage === 'warp') {
+          const k = clamp((p - 0.55) / 0.45, 0, 1);
+          drive = 1 - 0.38 * (k * k * (3 - 2 * k));
+        } else drive = 0.62 * Math.pow(1 - p, 1.25);
+      }
+      drive = clamp(drive, 0, 1);
+      ramp(w.accent.gain, 1.0, t, 0.03);
+      // Стыки фаз: вход в чистый варп — «разрыв», выход — обратный вдох.
+      if (stage !== prevStage && stage === 'warp') warpAccent(false);
+      else if (stage !== prevStage && prevStage === 'warp') warpAccent(true);
+      ramp(w.mix.gain, 0.0001 + 0.9 * drive, t, 0.07);
+      // Давление: саб уходит вниз 62→30 Гц, рокот густеет.
+      ramp(w.sub.frequency, 62 - 32 * drive, t, 0.09);
+      ramp(w.subGain.gain, 0.08 + 0.065 * drive, t, 0.09);
+      ramp(w.rumbleFilter.frequency, 78 + 92 * drive, t, 0.09);
+      ramp(w.rumbleGain.gain, 0.22 + 0.24 * drive, t, 0.09);
+      // Ткань: полосы раскрываются и рвутся сильнее, гребёнка короче и злее.
+      ramp(w.fabFilter1.frequency, 820 + 1120 * drive, t, 0.09);
+      ramp(w.fabGain1.gain, 0.12 + 0.08 * drive, t, 0.09);
+      ramp(w.fabFilter2.frequency, 2800 + 2200 * drive, t, 0.09);
+      ramp(w.fabGain2.gain, 0.04 + 0.04 * drive, t, 0.09);
+      ramp(w.fabDelay.delayTime, 0.0062 + 0.0046 * drive, t, 0.09);
+      ramp(w.fabFb.gain, 0.28 + 0.12 * drive, t, 0.09);
+      ramp(w.fabWet.gain, 0.5 + 0.22 * drive, t, 0.09);
+      // Ветер: на пике центр и резонанс ниже (не «набирает обороты»), шипение сверху.
+      ramp(w.windFilter.frequency, 960 - 340 * drive, t, 0.09);
+      ramp(w.windFilter.Q, 0.8 - 0.38 * drive, t, 0.09);
+      ramp(w.windGain.gain, 0.09 + 0.13 * drive, t, 0.09);
+      ramp(w.hissGain.gain, 0.006 + 0.024 * drive, t, 0.09);
+      // Тональный столб: расстроенные голоса уходят на октаву вниз.
+      const fall = Math.pow(0.5, drive);
+      ramp(w.colA.frequency, 164 * fall, t, 0.1);
+      ramp(w.colB.frequency, 166.4 * fall, t, 0.1);
+      ramp(w.colC.frequency, 82 * fall, t, 0.1);
+      ramp(w.colGain.gain, 0.04 + 0.032 * drive, t, 0.1);
+    }
+    function sfxMapSet(st) {
+      const active = !!(st && st.active);
+      if (!active && !sfxCtx) { mapSfxOn = false; mapSfxLast = -1; return; }
+      if (!sfxCtx && !sfxEnsure()) return;
+      if (active !== mapSfxOn) { mapSfxOn = active; mapSfxLast = -1; }
+      const t = sfxCtx.currentTime;
+      if (mapSfxLast >= 0 && t - mapSfxLast < 0.05) return;
+      mapSfxLast = t;
+      const m = sfxMapNodes;
+      if (!m) return;
+      if (!active) {
+        ramp(m.mix.gain, 0.0001, t, 0.4);
+        ramp(m.rotNoiseGain.gain, 0.0001, t, 0.15);
+        ramp(m.rotToneGain.gain, 0.0001, t, 0.15);
+        ramp(m.tiltGain.gain, 0.0001, t, 0.15);
+        return;
+      }
+      ramp(m.mix.gain, 1.0, t, 0.45);
+      const rv = num(st.rotVel, 0, -20, 20);
+      const tv = num(st.tiltVel, 0, -20, 20);
+      const rotI = clamp((Math.abs(rv) - 0.012) / 1.5, 0, 1);
+      const tiltI = clamp((Math.abs(tv) - 0.008) / 0.9, 0, 1);
+      ramp(m.rotNoiseGain.gain, 0.0001 + 0.145 * rotI, t, 0.12);
+      ramp(m.rotFilter.frequency, 230 + 780 * rotI, t, 0.12);
+      ramp(m.rotToneGain.gain, 0.0001 + 0.05 * rotI, t, 0.12);
+      ramp(m.rotToneFilter.frequency, 190 + 430 * rotI, t, 0.12);
+      ramp(m.tiltGain.gain, 0.0001 + 0.11 * tiltI, t, 0.12);
+      ramp(m.tiltFilter.frequency, 430 + 360 * tiltI, t, 0.12);
+      if (m.pan) ramp(m.pan.pan, clamp(rv * 0.32, -0.65, 0.65), t, 0.15);
+    }
+    function sfxDispose() {
+      sfxUnbindRetry();
+      for (let i = 0; i < sfxStoppers.length; i++) {
+        try { sfxStoppers[i].stop(); } catch (e) {}
+        try { sfxStoppers[i].disconnect(); } catch (e) {}
+      }
+      sfxStoppers.length = 0;
+      if (sfxCtx) {
+        const c = sfxCtx; sfxCtx = null;
+        try {
+          const p = c.close();
+          if (p && typeof p.catch === 'function') p.catch(function () {});
+        } catch (e) {}
+      }
+      sfxMaster = null; sfxNoise = null; sfxNoiseWide = null;
+      sfxWarpNodes = null; sfxMapNodes = null;
+      warpSfxOn = false; warpSfxLast = -1; warpSfxStage = '';
+      mapSfxOn = false; mapSfxLast = -1;
+    }
+
     function build() {
       const AC = AudioCtor();
       if (!AC || typeof window.Audio !== 'function') return false;
@@ -448,6 +899,7 @@
       started = true;
       wantPlay = true;
       resumeCtx();
+      if (sfxEnsure()) sfxApplyLevel(0.05);
       const t = now();
       applyMaster(FADE_IN, true);
       tryPlay();
@@ -458,6 +910,8 @@
     function setMuted(m) {
       muted = !!m;
       applyMaster(0.2, false);
+      if (!muted) sfxEnsure();
+      sfxApplyLevel(0.12);
     }
 
     function setMusicVolume(v) {
@@ -472,6 +926,7 @@
       if (!isFinite(n)) return;
       effectsVolume = clamp(n, 0, 1);
       applyEffectsLevel(0.08);
+      sfxApplyLevel(0.08);
     }
 
     function update(info) {
@@ -555,6 +1010,7 @@
       if (!ctx || !started || disposed) return;
       wantPlay = true;
       resumeCtx();
+      if (sfxEnsure()) sfxApplyLevel(0.08);
       if (media && media.paused) tryPlay();
       applyMusicLevel(0.05);
       lastUpdate = now();
@@ -562,6 +1018,7 @@
 
     function dispose() {
       unbindRetry();
+      sfxDispose();
       disposed = true; started = false; wantPlay = false;
       clearSwitchTimers();
       switching = false;
@@ -593,6 +1050,9 @@
 
     return {
       start, update, setMuted, setMusicVolume, setEffectsVolume, suspend, resume, dispose,
+      sfxUnlock: sfxUnlock,
+      sfxWarp: sfxWarpSet,
+      sfxMap: sfxMapSet,
       next: function () { return switchTo(trackIndex + 1); },
       prev: function () { return switchTo(trackIndex - 1); },
       select: switchTo,
@@ -613,7 +1073,8 @@
         return !!(AudioCtor() && typeof window.Audio === 'function' &&
           typeof document !== 'undefined' && document.createElement);
       },
-      get state() { return ctx ? ctx.state : 'none'; }
+      get state() { return ctx ? ctx.state : 'none'; },
+      get sfxState() { return sfxCtx ? sfxCtx.state : 'none'; }
     };
   }
 

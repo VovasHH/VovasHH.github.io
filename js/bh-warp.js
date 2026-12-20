@@ -3,10 +3,13 @@
 //
 // Новая хореография:
 //   'in'  (ЧД → карта): живой отъезд от ЧД (симуляция продолжает идти) →
-//        чистый варп без симуляции → крупный план рукава Ориона у маркера
-//        «вы здесь» → зум-аут от рукава до всей карты.
-//   'out' (карта → ЧД): наезд из текущего вида карты на тот же рукав →
-//        обратный варп → живое появление ЧД из маленького кадра.
+//        чистый варп без симуляции → крупный план настоящей карты у точки
+//        назначения (маркер ЧД) → плавный зум-аут до всей карты.
+//   'out' (карта → ЧД): наезд из текущего вида карты к той же точке
+//        назначения (кадры карты с зум-камерой) → обратный варп → живое
+//        появление ЧД.
+// Крупный план рисует сама карта (renderView в bh-map.js / bh-galaxy3d.js):
+// без процедурного «второго слоя» рукава.
 //
 // Варп больше не запускает собственный requestAnimationFrame: кадры ведёт
 // главный цикл game.js через tick()/render()/complete(). Это важно для WebGL2
@@ -27,6 +30,14 @@
   const F_ZOOM = T_ZOOM / DURATION_IN;
   const REVEAL_IN = F_DEPART + F_WARP; // карта открывается под зум-аутом
   const MAP_ZOOM = 3.0;                // крупный план ≈ 3× карты
+  // Единое окно движения камеры по карте: зум-аут ('in') начинается ещё в
+  // конце варпа, пока карта проявляется, а наезд ('out') продолжается первыми
+  // 26% варпа, пока крупный план растворяется. Скорость на стыках фаз
+  // непрерывна — без остановки и повторного разгона.
+  const MOVE_OVERLAP = 0.26 * T_WARP;
+  const T_MOVE = T_ZOOM + MOVE_OVERLAP;
+  const SPEED_MIN = 0.18;
+  const SPEED_MAX = 1.65;
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function smooth(a, b, x) {
@@ -41,12 +52,6 @@
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  function gauss(rng) {
-    let u = 0, v = 0;
-    while (u === 0) u = rng();
-    while (v === 0) v = rng();
-    return Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * v);
-  }
   function rgba(c, a) {
     return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + clamp(a, 0, 1).toFixed(3) + ')';
   }
@@ -58,14 +63,6 @@
     if (u < 0.95) return [226, 208, 255];
     return [255, 198, 226];
   }
-  function armStarColor(u) {
-    if (u < 0.50) return [196, 218, 255];
-    if (u < 0.72) return [228, 236, 255];
-    if (u < 0.86) return [255, 218, 174];
-    if (u < 0.94) return [255, 190, 204];
-    return [255, 168, 196];
-  }
-
   const GLOW_COLORS = {
     blue: [112, 160, 255],
     violet: [150, 112, 255],
@@ -124,8 +121,10 @@
     let revealed = false;
     let liveEnded = false;
     let simStarted = false;
-    let fromShot = null;
-    let toShot = null;
+    // Куда смотрит зум-камера: { render(zoom, px, py) → canvas карты }.
+    // game.js передаёт рендер самой карты (renderView), поэтому крупный план —
+    // это настоящая Галактика, а не отдельный процедурный слой.
+    let view = null;
     let anchor = { x: 1, y: 1, angle: -0.12 };
     let cbReveal = null;
     let cbLiveEnd = null;
@@ -133,7 +132,6 @@
     let cbDone = null;
     let stars = null;
     let starRng = null;
-    let arm = null;
     let featherDst = null;
 
     function ensureCtx() {
@@ -153,7 +151,6 @@
       canvas.style.width = w + 'px';
       canvas.style.height = h + 'px';
       if (!stars) buildStars();
-      if (!arm) buildArm();
     }
     function normalizeAnchor(a) {
       return {
@@ -227,8 +224,10 @@
         }
       }
     }
-    function drawWarpStars(c, vis, speed) {
-      if (!stars || vis <= 0.003) return;
+    function drawWarpStars(c, speed) {
+      if (!stars) return;
+      // Единственный «выключатель» звёзд — скорость: пока летим быстро, они
+      // видны поверх карты; на торможении speedGate плавно гасит их.
       const gate = speedGate(speed);
       if (gate <= 0.003) return;
       const cx = W / 2, cy = H / 2;
@@ -253,7 +252,7 @@
         const ey = Math.abs(y1 - cy) / (H * 0.5);
         const edge = 1 - smooth(0.84, 1.02, Math.max(ex, ey));
         const stopFade = inward ? smooth(s.stop, s.stop + 0.075, s.r) : 1;
-        const alpha = s.bright * vis * gate * s.fade * edge * stopFade *
+        const alpha = s.bright * gate * s.fade * edge * stopFade *
           (0.40 + 0.72 * power);
         if (alpha < 0.015) continue;
         let len = Math.hypot(x1 - x0, y1 - y0);
@@ -294,7 +293,8 @@
     }
     // Фон чистого варпа — почти чёрный: только едва заметный холодный
     // виньеточный оттенок, без розово-фиолетового тумана.
-    function drawWarpBackdrop(c, vis, time) {
+    function drawWarpBackdrop(c, speed, time) {
+      const vis = 0.55 * speedGate(speed);
       if (vis <= 0.003) return;
       const cx = W / 2, cy = H / 2;
       const maxR = Math.hypot(W, H) * 0.70;
@@ -306,254 +306,6 @@
       g.addColorStop(1, 'rgba(0,0,0,0)');
       c.fillStyle = g;
       c.fillRect(0, 0, W, H);
-    }
-
-    // ---- Крупный план рукава Ориона: звёзды, газ, пыль, HII ----
-    function buildArm() {
-      const rng = mulberry32((opts.seed || 20261220) ^ 0x51ED270B);
-      const out = { bg: [], gas: [], dust: [], stars: [], bright: [], hii: [] };
-      for (let i = 0; i < 190; i++) {
-        out.bg.push({
-          u: (rng() * 2 - 1) * 0.96,
-          v: (rng() * 2 - 1) * 0.96,
-          size: 0.55 + rng() * 1.35,
-          alpha: 0.10 + rng() * 0.34,
-          tw: rng() * TAU,
-          col: starColor(rng())
-        });
-      }
-      const gasNames = ['violet', 'blue', 'teal', 'rose', 'warm'];
-      for (let i = 0; i < 26; i++) {
-        out.gas.push({
-          u: (rng() * 2 - 1) * 0.94,
-          v: gauss(rng) * (0.035 + rng() * 0.050) + (rng() < 0.28 ? 0.045 : 0),
-          size: 0.075 + rng() * 0.20,
-          alpha: 0.055 + rng() * 0.125,
-          glow: gasNames[Math.floor(rng() * gasNames.length)]
-        });
-      }
-      for (let i = 0; i < 12; i++) {
-        out.dust.push({
-          u: (rng() * 2 - 1) * 0.92,
-          v: gauss(rng) * 0.036 + 0.045,
-          size: 0.075 + rng() * 0.16,
-          alpha: 0.14 + rng() * 0.20
-        });
-      }
-      for (let i = 0; i < 360; i++) {
-        const u = (rng() * 2 - 1) * 0.94;
-        const wide = rng() < 0.17;
-        const v = gauss(rng) * (wide ? 0.105 : (0.026 + rng() * 0.058)) +
-          (wide ? 0.0 : (rng() - 0.5) * 0.016);
-        const t = rng();
-        out.stars.push({
-          u: u, v: v,
-          size: 0.45 + rng() * 1.45,
-          alpha: 0.30 + rng() * 0.66,
-          tw: rng() * TAU,
-          col: armStarColor(t)
-        });
-      }
-      for (let i = 0; i < 16; i++) {
-        out.bright.push({
-          u: (rng() * 2 - 1) * 0.86,
-          v: gauss(rng) * 0.055,
-          size: 0.9 + rng() * 1.7,
-          alpha: 0.58 + rng() * 0.36,
-          tw: rng() * TAU,
-          col: armStarColor(rng())
-        });
-      }
-      // Пара «туманных» сгустков Ориона: розовая HII-область и голубое
-      // отражённое свечение чуть в стороне от маркера.
-      for (let i = 0; i < 10; i++) {
-        const knot = i < 6;
-        out.hii.push({
-          u: knot ? 0.10 + (rng() - 0.5) * 0.22 : (rng() * 2 - 1) * 0.80,
-          v: knot ? (rng() - 0.5) * 0.034 : gauss(rng) * 0.07,
-          size: knot ? 0.060 + rng() * 0.080 : 0.038 + rng() * 0.058,
-          alpha: knot ? 0.17 + rng() * 0.18 : 0.08 + rng() * 0.12,
-          glow: knot ? (rng() < 0.62 ? 'rose' : 'violet') : 'teal'
-        });
-      }
-      arm = out;
-    }
-    function layerK(scale, depth) {
-      return Math.pow(Math.max(0.0001, scale), depth);
-    }
-    function armPoint(center, ca, sa, u, v, k, D) {
-      return {
-        x: center.x + (u * ca - v * sa) * D * k,
-        y: center.y + (u * sa + v * ca) * D * k
-      };
-    }
-    function drawArmMarker(c, center, scale, alpha, time) {
-      const D = Math.max(W, H);
-      const k = Math.pow(Math.max(0.0001, scale), 1.0);
-      const r = Math.max(5, D * 0.018 * k);
-      const pulse = 0.82 + 0.18 * Math.sin(time * 2.1);
-      const gs = r * 7.5;
-      const glow = glowSprite('gold', true);
-      c.globalCompositeOperation = 'lighter';
-      if (glow) {
-        c.globalAlpha = alpha * 0.55 * pulse;
-        c.drawImage(glow, center.x - gs / 2, center.y - gs / 2, gs, gs);
-      }
-      c.globalCompositeOperation = 'source-over';
-      c.globalAlpha = alpha * 0.90;
-      c.strokeStyle = 'rgba(255,214,122,0.95)';
-      c.lineWidth = Math.max(1, 1.15 * Math.min(1.6, k + 0.45));
-      c.beginPath();
-      c.arc(center.x, center.y, r, 0, TAU);
-      c.stroke();
-      c.globalAlpha = alpha;
-      c.fillStyle = '#ffd166';
-      c.beginPath();
-      c.arc(center.x, center.y, Math.max(1.5, r * 0.24), 0, TAU);
-      c.fill();
-      if (k > 0.48) {
-        c.globalAlpha = alpha * 0.86;
-        c.fillStyle = '#ffd166';
-        c.textAlign = 'center';
-        c.textBaseline = 'middle';
-        c.font = '600 ' + Math.max(8, Math.round(10 * Math.min(1.15, k))) + 'px "Manrope", "Segoe UI", sans-serif';
-        c.fillText('ВЫ ЗДЕСЬ', center.x, center.y + r + 13 * k);
-      }
-      c.globalAlpha = 1;
-      c.textAlign = 'start';
-      c.textBaseline = 'alphabetic';
-    }
-    function drawArm(c, o) {
-      if (!arm || !o) return;
-      const alpha = clamp(o.alpha, 0, 1);
-      if (alpha <= 0.003) return;
-      const scale = Math.max(0.0001, o.scale);
-      const D = Math.max(W, H);
-      const center = o.center || { x: W / 2, y: H / 2 };
-      const ca = Math.cos(o.angle || 0), sa = Math.sin(o.angle || 0);
-      const time = o.time || 0;
-      const bgR = Math.max(2, D * 0.92 * Math.pow(scale, 0.62));
-      let g = c.createRadialGradient(center.x, center.y, 0, center.x, center.y, bgR);
-      g.addColorStop(0, 'rgba(8,7,22,' + (0.97 * alpha).toFixed(3) + ')');
-      g.addColorStop(0.55, 'rgba(6,5,18,' + (0.91 * alpha).toFixed(3) + ')');
-      g.addColorStop(0.84, 'rgba(4,4,12,' + (0.48 * alpha).toFixed(3) + ')');
-      g.addColorStop(1, 'rgba(2,2,8,0)');
-      c.globalAlpha = 1;
-      c.globalCompositeOperation = 'source-over';
-      c.fillStyle = g;
-      c.fillRect(0, 0, W, H);
-
-      // Световая полоса рукава вдоль его оси: холодный внешний край и
-      // тёплый внутренний — крупный план читается как полоса Галактики.
-      const bandK = layerK(scale, 0.94);
-      if (bandK > 0.02) {
-        const bh = D * 0.135 * bandK;
-        const bl = D * 1.10 * bandK;
-        c.save();
-        c.translate(center.x, center.y);
-        c.rotate(o.angle || 0);
-        c.globalCompositeOperation = 'lighter';
-        const band = c.createLinearGradient(0, -bh, 0, bh);
-        band.addColorStop(0, 'rgba(40,52,110,0)');
-        band.addColorStop(0.28, 'rgba(72,86,172,' + (0.16 * alpha).toFixed(3) + ')');
-        band.addColorStop(0.52, 'rgba(118,96,194,' + (0.20 * alpha).toFixed(3) + ')');
-        band.addColorStop(0.74, 'rgba(172,106,158,' + (0.12 * alpha).toFixed(3) + ')');
-        band.addColorStop(1, 'rgba(90,40,80,0)');
-        c.fillStyle = band;
-        c.fillRect(-bl, -bh, bl * 2, bh * 2);
-        c.restore();
-        c.globalCompositeOperation = 'source-over';
-      }
-
-      const bgK = layerK(scale, 0.55);
-      c.globalCompositeOperation = 'lighter';
-      for (let i = 0; i < arm.bg.length; i++) {
-        const p = arm.bg[i];
-        const q = armPoint(center, ca, sa, p.u, p.v, bgK, D);
-        const tw = 0.78 + 0.22 * Math.sin(p.tw + time * 1.15);
-        c.globalAlpha = alpha * p.alpha * tw;
-        c.fillStyle = rgba(p.col, 1);
-        const s = Math.max(0.4, p.size * Math.min(1.25, 0.65 + 0.35 * scale));
-        c.fillRect(q.x, q.y, s, s);
-      }
-      c.globalAlpha = 1;
-
-      const gasK = layerK(scale, 0.82);
-      for (let i = 0; i < arm.gas.length; i++) {
-        const p = arm.gas[i];
-        const q = armPoint(center, ca, sa, p.u, p.v, gasK, D);
-        const size = Math.max(2, p.size * D * gasK);
-        const spr = glowSprite(p.glow, true);
-        if (!spr) continue;
-        c.globalAlpha = alpha * p.alpha;
-        c.drawImage(spr, q.x - size / 2, q.y - size / 2, size, size);
-      }
-      const hiiK = layerK(scale, 0.90);
-      for (let i = 0; i < arm.hii.length; i++) {
-        const p = arm.hii[i];
-        const q = armPoint(center, ca, sa, p.u, p.v, hiiK, D);
-        const size = Math.max(2, p.size * D * hiiK * 2.2);
-        const spr = glowSprite(p.glow, true);
-        if (!spr) continue;
-        c.globalAlpha = alpha * p.alpha;
-        c.drawImage(spr, q.x - size / 2, q.y - size / 2, size, size);
-      }
-      c.globalAlpha = 1;
-
-      // Пылевые полосы: мягкие тёмные сгустки поверх газа.
-      const dustK = layerK(scale, 0.96);
-      c.globalCompositeOperation = 'source-over';
-      const dustSpr = glowSprite('dark', true);
-      if (dustSpr) {
-        for (let i = 0; i < arm.dust.length; i++) {
-          const p = arm.dust[i];
-          const q = armPoint(center, ca, sa, p.u, p.v, dustK, D);
-          const size = Math.max(3, p.size * D * dustK * 2.0);
-          c.globalAlpha = alpha * p.alpha;
-          c.drawImage(dustSpr, q.x - size / 2, q.y - size / 2, size, size);
-        }
-      }
-      c.globalAlpha = 1;
-
-      const starK = layerK(scale, 1.0);
-      c.globalCompositeOperation = 'lighter';
-      for (let i = 0; i < arm.stars.length; i++) {
-        const p = arm.stars[i];
-        const q = armPoint(center, ca, sa, p.u, p.v, starK, D);
-        const tw = 0.84 + 0.16 * Math.sin(p.tw + time * 1.55);
-        c.globalAlpha = alpha * p.alpha * tw;
-        c.fillStyle = rgba(p.col, 1);
-        const s = Math.max(0.45, p.size * Math.min(1.45, 0.70 + 0.38 * scale));
-        c.fillRect(q.x, q.y, s, s);
-      }
-      const brightK = layerK(scale, 1.02);
-      for (let i = 0; i < arm.bright.length; i++) {
-        const p = arm.bright[i];
-        const q = armPoint(center, ca, sa, p.u, p.v, brightK, D);
-        const tw = 0.82 + 0.18 * Math.sin(p.tw + time * 1.9);
-        const size = Math.max(3, p.size * D * 0.006 * brightK * 4.2);
-        const spr = glowSprite('white', true);
-        if (spr) {
-          c.globalAlpha = alpha * p.alpha * 0.65 * tw;
-          c.drawImage(spr, q.x - size / 2, q.y - size / 2, size, size);
-        }
-        c.globalAlpha = alpha * p.alpha * tw;
-        c.fillStyle = rgba(p.col, 1);
-        const s = Math.max(1, p.size * 1.35);
-        c.fillRect(q.x - s / 2, q.y - s / 2, s, s);
-        c.globalAlpha = alpha * p.alpha * 0.42 * tw;
-        c.strokeStyle = rgba(p.col, 1);
-        c.lineWidth = 0.8;
-        c.beginPath();
-        c.moveTo(q.x - s * 2.2, q.y);
-        c.lineTo(q.x + s * 2.2, q.y);
-        c.moveTo(q.x, q.y - s * 2.2);
-        c.lineTo(q.x, q.y + s * 2.2);
-        c.stroke();
-      }
-      c.globalAlpha = 1;
-      c.globalCompositeOperation = 'source-over';
-      drawArmMarker(c, center, scale, alpha, time);
     }
 
     // ---- Кадры симуляции и карты ----
@@ -661,12 +413,21 @@
       if (feather > 0.01) shot = featheredShot(img, feather);
       drawShot(c, shot, W / 2, H / 2, scale, alpha, rot, dx, dy);
     }
-    function drawMapShot(c, img, a, Z, P, alpha) {
-      if (!img || !(alpha > 0.003)) return;
-      const w = W * Z, h = H * Z;
-      c.globalAlpha = alpha;
-      c.drawImage(img, P.x - a.x * Z, P.y - a.y * Z, w, h);
+    // Кадр самой карты от view.render(zoom, px, py): зум-камера рисует
+    // крупный план у точки назначения в canvas карты, сюда он кладётся 1:1
+    // (оба канваса — вьюпорт целиком, в родном разрешении DPR).
+    function drawMapView(c, Z, P, alpha) {
+      if (!view || typeof view.render !== 'function' || !(alpha > 0.003)) return false;
+      let img = null;
+      try { img = view.render(Z, P.x, P.y); } catch (e) { img = null; }
+      if (!img || !(img.width > 1) || !(img.height > 1)) return false;
+      const ia = img.width / img.height, ca = W / H;
+      let dw = W, dh = H;
+      if (ia > ca) dw = H * ia; else if (ia < ca) dh = W / ia;
+      c.globalAlpha = clamp(alpha, 0, 1);
+      c.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
       c.globalAlpha = 1;
+      return true;
     }
 
     function stageIn(tau) {
@@ -679,11 +440,50 @@
       if (tau < F_ZOOM + F_WARP) return { key: 'warp', p: clamp((tau - F_ZOOM) / F_WARP, 0, 1) };
       return { key: 'appear', p: clamp((tau - F_ZOOM - F_WARP) / F_DEPART, 0, 1) };
     }
-    function speedFor(stage) {
-      if (stage.key === 'depart') return 0.18 + 0.34 * smooth(0, 1, stage.p);
-      if (stage.key === 'appear') return 0.52 * (1 - smooth(0, 1, stage.p)) + 0.12;
-      if (stage.key === 'warp') return 0.50 + 1.15 * Math.sin(Math.PI * stage.p);
-      return 0;
+    // Доля единого окна движения камеры по карте (0 → 1).
+    function moveU(tau) {
+      const t = tau * DURATION_IN;
+      const start = dir === 'in' ? (T_DEPART + T_WARP - MOVE_OVERLAP) : 0;
+      return clamp((t - start) / T_MOVE, 0, 1);
+    }
+    // Поза зум-камеры: g = 1 — крупный план ×MAP_ZOOM в центре, g = 0 —
+    // полный вид карты с точкой назначения на якоре. Для 'in' g идёт от 1 к 0
+    // с максимальной скоростью на старте (ease-out), для 'out' — от 0 к 1 с
+    // разгоном к концу окна (ease-in): стык фаз проходит без остановки.
+    function mapPose(tau) {
+      const u = moveU(tau);
+      const q = dir === 'in' ? 1 - u : u;
+      const g = q * q;
+      return {
+        g: g,
+        Z: Math.pow(MAP_ZOOM, g),
+        P: {
+          x: anchor.x + (W / 2 - anchor.x) * g,
+          y: anchor.y + (H / 2 - anchor.y) * g
+        }
+      };
+    }
+    // Непрерывный профиль скорости через все фазы:
+    //   'in':  0.18 → 1.65 на отъезде, удержание в варпе до старта движения
+    //          карты, затем торможение 1.65 → 0 на зум-ауте;
+    //   'out': 0 → 1.65 на наезде и первых 26% варпа, спад до 0.5 к появлению
+    //          ЧД и далее 0.5 → 0.18 на самом появлении.
+    function speedFor(tau) {
+      const t = tau * DURATION_IN;
+      if (dir === 'in') {
+        if (t < T_DEPART) return SPEED_MIN + (SPEED_MAX - SPEED_MIN) * smooth(0, 1, t / T_DEPART);
+        const moveStart = T_DEPART + T_WARP - MOVE_OVERLAP;
+        if (t < moveStart) return SPEED_MAX;
+        return SPEED_MAX * (1 - clamp((t - moveStart) / T_MOVE, 0, 1));
+      }
+      if (t < T_MOVE) return SPEED_MAX * clamp(t / T_MOVE, 0, 1);
+      const warpEnd = T_ZOOM + T_WARP;
+      if (t < warpEnd) {
+        const k = clamp((t - T_MOVE) / (warpEnd - T_MOVE), 0, 1);
+        return SPEED_MAX + (0.5 - SPEED_MAX) * smooth(0, 1, k);
+      }
+      const k2 = clamp((t - warpEnd) / T_DEPART, 0, 1);
+      return 0.5 + (SPEED_MIN - 0.5) * smooth(0, 1, k2);
     }
 
     function drawFrame(tau, live, staticLive) {
@@ -694,8 +494,9 @@
       c.globalAlpha = 1;
       c.fillStyle = '#02030a';
       c.fillRect(0, 0, W, H);
-      const cx = W / 2, cy = H / 2;
       let op = 1;
+      const speed = speedFor(tau);
+      const pose = mapPose(tau);
 
       if (dir === 'in') {
         const st = stageIn(tau);
@@ -703,83 +504,41 @@
           // Звёзды летят уже во время отъезда от ЧД: рисуем их поверх
           // уходящего кадра, а не под ним. Пока скорость мала, speedGate
           // прячет эффект; по мере разгона звёзды проявляются.
-          drawWarpBackdrop(c, 0.55, elapsed);
+          drawWarpBackdrop(c, speed, elapsed);
           drawLive(c, live, st.p, 'depart', !!staticLive);
-          drawWarpStars(c, 0.95, speedFor(st));
+          drawWarpStars(c, speed);
         } else if (st.key === 'warp') {
-          const base = 0.72 + 0.28 * smooth(0, 0.16, st.p);
-          const vis = base * (1 - smooth(0.75, 0.995, st.p));
-          drawWarpBackdrop(c, 0.55 * vis, elapsed);
-          drawWarpStars(c, vis, speedFor(st));
-          const armA = smooth(0.70, 0.985, st.p);
-          if (armA > 0.003) {
-            drawArm(c, {
-              alpha: armA,
-              scale: 1.05 - 0.05 * smooth(0.70, 0.985, st.p),
-              center: { x: cx, y: cy },
-              angle: anchor.angle,
-              time: elapsed
-            });
-          }
+          drawWarpBackdrop(c, speed, elapsed);
+          // Карта проявляется на старте движения камеры (последние 26% варпа)
+          // и сразу идёт зум-аут: скорость уже максимальная на первом кадре.
+          drawMapView(c, pose.Z, pose.P, smooth(0.74, 0.98, st.p));
+          drawWarpStars(c, speed);
         } else {
-          const e = smooth(0.06, 1, st.p);
-          const Z = Math.pow(MAP_ZOOM, 1 - e);
-          const P = { x: cx + (anchor.x - cx) * e, y: cy + (anchor.y - cy) * e };
-          const armA = 1 - smooth(0.16, 0.62, st.p);
-          const mapA = smooth(0.02, 0.30, st.p);
-          drawMapShot(c, toShot, anchor, Z, P, mapA);
-          if (armA > 0.003) {
-            drawArm(c, {
-              alpha: armA,
-              scale: Z / MAP_ZOOM,
-              center: P,
-              angle: anchor.angle,
-              time: elapsed
-            });
-          }
+          // Крупный план → полный вид карты: камера продолжает движение без
+          // остановки, звёзды гаснут по мере торможения (speedGate).
+          drawMapView(c, pose.Z, pose.P, 1);
+          drawWarpStars(c, speed);
           op = 1 - smooth(0.955, 1, tau);
         }
       } else {
         const st = stageOut(tau);
         if (st.key === 'zoomIn') {
-          const e = smooth(0, 1, st.p);
-          const Z = Math.pow(MAP_ZOOM, e);
-          const P = { x: anchor.x + (cx - anchor.x) * e, y: anchor.y + (cy - anchor.y) * e };
-          const armA = smooth(0.32, 0.92, st.p);
-          drawMapShot(c, fromShot, anchor, Z, P, 1);
-          if (armA > 0.003) {
-            drawArm(c, {
-              alpha: armA,
-              scale: Z / MAP_ZOOM,
-              center: P,
-              angle: anchor.angle,
-              time: elapsed
-            });
-          }
+          // Наезд из текущего вида карты к точке назначения: камера плавно
+          // разгоняется, звёзды появляются поверх по мере роста скорости.
+          drawMapView(c, pose.Z, pose.P, 1);
+          drawWarpStars(c, speed);
         } else if (st.key === 'warp') {
-          // Кадр карты в 3×-зуме ещё растворяется под рукавом и звёздами —
-          // без скачка на стыке «наезд → варп».
-          const mapA = 1 - smooth(0.02, 0.26, st.p);
-          if (mapA > 0.003) drawMapShot(c, fromShot, anchor, MAP_ZOOM, { x: cx, y: cy }, mapA);
-          const vis = 0.95 * smooth(0, 0.22, st.p) * (1 - 0.35 * smooth(0.72, 1, st.p));
-          drawWarpBackdrop(c, 0.55 * vis, elapsed);
-          drawWarpStars(c, vis, speedFor(st));
-          const armA = 1 - smooth(0.03, 0.28, st.p);
-          if (armA > 0.003) {
-            drawArm(c, {
-              alpha: armA,
-              scale: 1 + 0.04 * smooth(0, 0.28, st.p),
-              center: { x: cx, y: cy },
-              angle: anchor.angle,
-              time: elapsed
-            });
-          }
+          // Движение камеры продолжается первыми 26% варпа, пока крупный план
+          // растворяется; звёзды летят наружу на пике скорости.
+          drawWarpBackdrop(c, speed, elapsed);
+          drawMapView(c, pose.Z, pose.P, 1 - smooth(0.02, 0.26, st.p));
+          drawWarpStars(c, speed);
         } else {
           // Обратное приближение: звёзды поверх проявляющейся ЧД, полёт от
           // центра к краям; на замедлении speedGate гасит их.
-          drawWarpBackdrop(c, 0.55, elapsed);
+          drawWarpBackdrop(c, speed, elapsed);
           drawLive(c, live, st.p, 'appear', !!staticLive);
-          drawWarpStars(c, 0.95, speedFor(st));
+          drawWarpStars(c, speed);
         }
       }
 
@@ -796,7 +555,7 @@
       const tau = dur > 0 ? clamp(elapsed / dur, 0, 1) : 1;
       const stage = dir === 'in' ? stageIn(tau) : stageOut(tau);
       const step = Math.max(0, Math.min(dt || 0, dur));
-      stepStars(step, speedFor(stage));
+      stepStars(step, speedFor(tau));
       if (dir === 'in') {
         if (!liveEnded && prevTau < F_DEPART && tau >= F_DEPART) {
           liveEnded = true;
@@ -835,7 +594,7 @@
       canvas.style.opacity = '';
       const done = cbDone;
       cbDone = null; cbReveal = null; cbLiveEnd = null; cbSimStart = null;
-      fromShot = null; toShot = null;
+      view = null;
       if (done) { try { done(); } catch (e) {} }
     }
 
@@ -846,8 +605,7 @@
       dir = direction === 'out' ? 'out' : 'in';
       const d = Number(o.duration);
       dur = isFinite(d) && d > 0 ? d : (dir === 'in' ? DURATION_IN : DURATION_OUT);
-      fromShot = o.from || null;
-      toShot = o.to || null;
+      view = o.view || null;
       anchor = normalizeAnchor(o.anchor);
       cbReveal = o.onReveal || null;
       cbLiveEnd = o.onLiveEnd || null;
@@ -869,7 +627,7 @@
       playing = false;
       cbDone = null; cbReveal = null; cbLiveEnd = null; cbSimStart = null;
       revealed = false; liveEnded = false; simStarted = false;
-      fromShot = null; toShot = null;
+      view = null;
       canvas.hidden = true;
       canvas.style.opacity = '';
     }
@@ -878,8 +636,7 @@
       cancel();
       window.removeEventListener('resize', onWinResize);
       ctx = null;
-      stars = null; starRng = null; arm = null; featherDst = null;
-      fromShot = null; toShot = null;
+      stars = null; starRng = null; view = null; featherDst = null;
     }
     function onWinResize() { if (playing) resize(); }
     window.addEventListener('resize', onWinResize);

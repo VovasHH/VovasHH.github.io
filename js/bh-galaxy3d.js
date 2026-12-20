@@ -59,7 +59,6 @@
     const n = Math.max(2000, budget | 0);
     const rng = mulberry32((seed >>> 0) ^ 0x5f3759df);
     const cnt = {};
-    cnt.near = Math.round(clamp(n * 0.0022, 14, 90));
     cnt.bg = Math.round(clamp(n * 0.006, 48, 280));
     cnt.halo = Math.round(n * 0.032);
     cnt.dust = Math.round(n * 0.07);
@@ -68,10 +67,10 @@
     cnt.clusters = Math.round(n * 0.045);
     cnt.bulge = Math.round(n * 0.21);
     cnt.disk = Math.round(n * 0.16);
-    cnt.arms = n - (cnt.near + cnt.bg + cnt.halo + cnt.dust + cnt.haze + cnt.hii +
+    cnt.arms = n - (cnt.bg + cnt.halo + cnt.dust + cnt.haze + cnt.hii +
       cnt.clusters + cnt.bulge + cnt.disk);
 
-    const back = [], front = [], dust = [], halo = [], near = [], bg = [];
+    const back = [], front = [], dust = [], halo = [], bg = [];
     function push(arr, x, y, z, col, inten, size, kind, alpha) {
       const a = alpha || 0;
       arr.push(x, y, z, col[0] * inten, col[1] * inten, col[2] * inten, a, size, kind);
@@ -210,19 +209,7 @@
       halo.push(x, y, z, col[0] * inten, col[1] * inten, col[2] * inten, 0, size, 1);
     }
 
-    // 9. Ближние яркие звёзды на переднем плане (сильный параллакс, не вращаются).
-    for (let i = 0; i < cnt.near; i++) {
-      const a = rng() * TAU;
-      const r = 0.2 + rng() * 1.05;
-      const x = r * Math.cos(a), y = r * Math.sin(a);
-      const t = rng();
-      const col = t < 0.55 ? COL.white : (t < 0.8 ? COL.blue : [1.0, 0.88, 0.70]);
-      const inten = 0.42 + rng() * 0.6;
-      const size = 6 + rng() * 15;
-      near.push(x, y, 0, col[0] * inten, col[1] * inten, col[2] * inten, 0, size, 1);
-    }
-
-    // 10. Звёзды дальнего фона (экранные координаты, малый обратный параллакс).
+    // 9. Звёзды дальнего фона (экранные координаты, малый обратный параллакс).
     for (let i = 0; i < cnt.bg; i++) {
       const fx = rng(), fy = rng();
       const col = rng() < 0.5 ? [0.88, 0.92, 1.0] : [1.0, 0.93, 0.82];
@@ -230,11 +217,11 @@
       bg.push(fx * 2 - 1, 1 - fy * 2, col[0] * inten, col[1] * inten, col[2] * inten, 0, 0.8 + rng() * 1.6, 1);
     }
 
-    const genCount = cnt.near + cnt.bg + cnt.halo + cnt.dust + cnt.haze + cnt.hii +
+    const genCount = cnt.bg + cnt.halo + cnt.dust + cnt.haze + cnt.hii +
       cnt.clusters + cnt.bulge + cnt.disk + cnt.arms;
     return {
       back: new Float32Array(back), front: new Float32Array(front), dust: new Float32Array(dust),
-      halo: new Float32Array(halo), near: new Float32Array(near), bg: new Float32Array(bg),
+      halo: new Float32Array(halo), bg: new Float32Array(bg),
       count: genCount
     };
   }
@@ -288,6 +275,7 @@ precision highp float;
 in vec2 vClip;
 out vec4 outColor;
 uniform vec2 uLensInv;
+uniform vec2 uOff;
 uniform vec2 uRot;
 uniform float uTilt;
 ${NOISE_GLSL}
@@ -297,7 +285,7 @@ const float ARM_R0 = ${num(ARM_R0)};
 const float MINOR_R0 = ${num(MINOR_R0)};
 const float BAR_ANGLE = ${num(BAR_ANGLE)};
 void main() {
-  vec2 scr = vClip * uLensInv;
+  vec2 scr = vClip * uLensInv - uOff;
   float rf = length(scr);
   vec2 s = vec2(scr.x, -scr.y / uTilt);
   vec2 g = vec2(s.x * uRot.x + s.y * uRot.y, -s.x * uRot.y + s.y * uRot.x);
@@ -363,6 +351,7 @@ uniform vec2 uRot;
 uniform float uTilt;
 uniform float uCosTilt;
 uniform vec2 uScale;
+uniform vec2 uCamPan;
 uniform vec2 uParallax;
 uniform vec2 uRes;
 uniform float uSizeScale;
@@ -376,6 +365,7 @@ void main() {
   float Y = aPos.x * uRot.y + aPos.y * uRot.x;
   vec2 ndc = vec2(X * uScale.x, (aPos.z * uCosTilt - Y * uTilt) * uScale.y);
   float flex = uFlexBase + uFlexY * Y;
+  ndc += uCamPan;
   ndc += vec2(uParallax.x / uRes.x, -uParallax.y / uRes.y) * 2.0 * flex;
   gl_Position = vec4(ndc, 0.0, 1.0);
   gl_PointSize = clamp(aSize * uSizeScale, 1.0, uMaxPoint);
@@ -620,7 +610,7 @@ void main() {
       layers = {
         back: uploadLayer(data.back, false), front: uploadLayer(data.front, false),
         dust: uploadLayer(data.dust, false), halo: uploadLayer(data.halo, false),
-        near: uploadLayer(data.near, false), bg: uploadLayer(data.bg, true)
+        bg: uploadLayer(data.bg, true)
       };
       curCount = data.count;
     }
@@ -707,8 +697,19 @@ void main() {
       const tilt = cam.tilt, cosTilt = cam.cosTilt;
       lastCam = cam;
       frames++;
-      const sizeScale = clamp(R / 240, 0.72, 1.35) * (ch / H);
-      const kx = 2 * R / W, ky = 2 * R / H;
+      // Зум-камера крупного плана (варп): точка диска (ax, ay) остаётся в
+      // экранной точке (tx, ty) при масштабе ×zoom. Без полей — обычный вид.
+      const zoom = (cam.zoom > 0 && isFinite(cam.zoom)) ? cam.zoom : 1;
+      const ax = isFinite(cam.ax) ? cam.ax : 0, ay = isFinite(cam.ay) ? cam.ay : 0;
+      const tx = isFinite(cam.tx) ? cam.tx : W / 2, ty = isFinite(cam.ty) ? cam.ty : H / 2;
+      const Xc = ax * cosR - ay * sinR, Yc = ax * sinR + ay * cosR;
+      const Rz = R * zoom;
+      const sizeScale = clamp(R / 240, 0.72, 1.35) * (ch / H) *
+        (1 + 0.10 * clamp(Math.log(Math.max(1, zoom)), 0, 1.2));
+      const kx = 2 * Rz / W, ky = 2 * Rz / H;
+      const screenX = 2 * tx / W - 1, screenY = 1 - 2 * ty / H;
+      const panX = screenX - Xc * kx;
+      const panY = screenY + Yc * tilt * ky;
 
       // 1. Сцена в offscreen-таргет: фон → аналитическое свечение → звёзды.
       gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fbo);
@@ -722,7 +723,8 @@ void main() {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.useProgram(progs.glow.p);
-      gl.uniform2f(U(progs.glow, 'uLensInv'), W / (2 * R), H / (2 * R));
+      gl.uniform2f(U(progs.glow, 'uLensInv'), 1 / kx, 1 / ky);
+      gl.uniform2f(U(progs.glow, 'uOff'), screenX / kx - Xc, screenY / ky + Yc * tilt);
       gl.uniform2f(U(progs.glow, 'uRot'), cosR, sinR);
       gl.uniform1f(U(progs.glow, 'uTilt'), tilt);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -742,6 +744,7 @@ void main() {
       gl.uniform1f(U(PP, 'uTilt'), tilt);
       gl.uniform1f(U(PP, 'uCosTilt'), cosTilt);
       gl.uniform2f(U(PP, 'uScale'), kx, ky);
+      gl.uniform2f(U(PP, 'uCamPan'), panX, panY);
       gl.uniform2f(U(PP, 'uParallax'), pxg, pyg);
       gl.uniform2f(U(PP, 'uRes'), W, H);
       gl.uniform1f(U(PP, 'uSizeScale'), sizeScale);
@@ -781,14 +784,6 @@ void main() {
         gl.uniform1f(U(PP, 'uFlexBase'), 0.72);
         gl.uniform1f(U(PP, 'uFlexY'), 0.3);
         gl.drawArrays(gl.POINTS, 0, layers.front.count);
-      }
-      // Ближние звёзды: не вращаются, сильный параллакс 1.35.
-      if (layers.near) {
-        useLayer(layers.near);
-        gl.uniform2f(U(PP, 'uRot'), 1, 0);
-        gl.uniform1f(U(PP, 'uFlexBase'), 1.35);
-        gl.uniform1f(U(PP, 'uFlexY'), 0);
-        gl.drawArrays(gl.POINTS, 0, layers.near.count);
       }
       gl.disable(gl.BLEND);
 

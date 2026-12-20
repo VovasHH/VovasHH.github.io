@@ -129,7 +129,7 @@
       const ang = armAngle(arm.base, rr, arm.r0) + gauss(rng) * (0.055 + 0.085 * rr);
       return { x: rr * Math.cos(ang), y: rr * Math.sin(ang), r: rr, ang: ang };
     }
-    const out = { haze: [], stars: [], dust: [], hii: [], core: [], bright: [], near: [], halo: [], bg: [] };
+    const out = { haze: [], stars: [], dust: [], hii: [], core: [], bright: [], halo: [], bg: [] };
 
     // 1. Мягкое свечение вдоль рукавов.
     for (let i = 0; i < 150; i++) {
@@ -218,18 +218,7 @@
         col: rgba(col, 0.12 + rng() * 0.25)
       });
     }
-    // 9. Ближние яркие звёзды на переднем плане.
-    for (let i = 0; i < 34; i++) {
-      const a = rng() * TAU;
-      const r = 0.15 + rng() * 1.05;
-      out.near.push({
-        x0: r * Math.cos(a), y0: r * Math.sin(a),
-        size: 0.03 + rng() * 0.06,
-        alpha: 0.35 + rng() * 0.4,
-        glow: rng() < 0.3 ? 'pink' : (rng() < 0.5 ? 'white' : 'gold')
-      });
-    }
-    // 10. Звёзды дальнего фона (в координатах сцены).
+    // 9. Звёзды дальнего фона (в координатах сцены).
     for (let i = 0; i < 130; i++) {
       out.bg.push({
         fx: rng(), fy: rng(),
@@ -242,6 +231,12 @@
 
   const SUN_ANGLE = armAngle(ARM_BASE, SUN_R, ARM_R0);
   const BH_ANGLE = armAngle(ARM_BASE + Math.PI, BH_R, ARM_R0);
+  // Точки назначения для крупного плана варпа (точка диска до поворота):
+  // сейчас цель — маркер ЧД; позже сюда же добавляется Солнечная система.
+  const TARGETS = {
+    bh: { angle: BH_ANGLE, r: BH_R },
+    sun: { angle: SUN_ANGLE, r: SUN_R }
+  };
   const INFO_DEFAULT = 'Тяни карту, чтобы вращать и наклонять Галактику. Наведи на маркер или нажми на него — вращение остановится.';
   const INFO_MARKER = {
     bh: 'Чёрная дыра — вы здесь. Симуляция идёт у этой чёрной дыры в одном из спиральных рукавов Галактики, в стороне от центра.',
@@ -321,6 +316,10 @@
     let reduceMotion = !!(reduceQuery && reduceQuery.matches);
 
     let isOpen = false;
+    // Служебная зум-камера для кадров варпа: { zoom, ax, ay, tx, ty } —
+    // точка диска (ax, ay) рисуется в (tx, ty) с масштабом ×zoom. В обычном
+    // режиме null; DOM-маркеры при таком рендере не двигаются.
+    let zoomView = null;
     let raf = 0;
     let last = 0;
     let W = 2, H = 2, DPR = 1, cx = 1, cy = 1, R = 100, S = 1;
@@ -383,36 +382,54 @@
       forceDraw = true;
     }
 
-    function project(list, cosA, sinA) {
+    // Эффективная камера диска: обычно (cx, cy, R); при зум-рендере варпа —
+    // масштаб ×zoom вокруг точки диска (ax, ay), которая попадает в (tx, ty).
+    function camVals() {
+      const zv = zoomView;
+      const Z = zv ? zv.zoom : 1;
+      const cosR = Math.cos(rot), sinR = Math.sin(rot);
+      const Xc = zv ? zv.ax * cosR - zv.ay * sinR : 0;
+      const Yc = zv ? zv.ax * sinR + zv.ay * cosR : 0;
+      const rad = R * Z;
+      return {
+        ox: zv ? zv.tx - Xc * rad : cx,
+        oy: zv ? zv.ty - Yc * rad * tilt : cy,
+        rad: rad,
+        zv: Z,
+        starS: S * (1 + 0.08 * Math.max(0, Z - 1))
+      };
+    }
+    function project(list, cosA, sinA, cam) {
       for (let i = 0; i < list.length; i++) {
         const p = list[i];
         const X = p.x0 * cosA - p.y0 * sinA;
         const Y = p.x0 * sinA + p.y0 * cosA;
         p.X = X; p.Y = Y;
-        p.sx = cx + X * R;
-        p.sy = cy + Y * R * tilt;
+        p.sx = cam.ox + X * cam.rad;
+        p.sy = cam.oy + Y * cam.rad * tilt;
       }
     }
-    function drawStars(pass) {
+    function drawStars(pass, cam) {
       const list = galaxy.stars;
+      const sv = cam.starS;
       for (let i = 0; i < list.length; i++) {
         const p = list[i];
         if (pass === 1 ? p.Y >= 0 : p.Y < 0) continue;
-        const s = p.size * S;
+        const s = p.size * sv;
         ctx.fillStyle = p.col;
         ctx.fillRect(p.sx - s / 2, p.sy - s / 2, s, s);
       }
     }
-    function drawSprites(list, pass, k, core) {
+    function drawSprites(list, pass, k, core, cam) {
       for (let i = 0; i < list.length; i++) {
         const p = list[i];
         if (pass === 1 && p.Y >= 0) continue;
         if (pass === 2 && p.Y < 0) continue;
-        const d = p.size * R * k;
+        const d = p.size * cam.rad * k;
         ctx.globalAlpha = p.alpha;
         ctx.drawImage(sprites[p.glow], p.sx - d / 2, p.sy - d / 2, d, d);
         if (core) {
-          const c = 1.7 * S;
+          const c = 1.7 * cam.starS;
           ctx.globalAlpha = Math.min(1, p.alpha * 2);
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(p.sx - c / 2, p.sy - c / 2, c, c);
@@ -457,6 +474,11 @@
         tilt: tilt, cosTilt: Math.sqrt(Math.max(0, 1 - tilt * tilt)),
         W: W, H: H, R: R, pxg: 0, pyg: 0
       };
+      if (zoomView) {
+        cam.zoom = zoomView.zoom;
+        cam.ax = zoomView.ax; cam.ay = zoomView.ay;
+        cam.tx = zoomView.tx; cam.ty = zoomView.ty;
+      }
       let ok = false;
       try { ok = backend.draw(cam); } catch (e) { ok = false; }
       if (!ok) {
@@ -466,7 +488,7 @@
         if (ctx) draw2d();
         return;
       }
-      placeMarkers();
+      if (!zoomView) placeMarkers();
     }
 
     function draw() {
@@ -480,6 +502,7 @@
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;
       const cosR = Math.cos(rot), sinR = Math.sin(rot);
+      const cam = camVals();
 
       // Дальний фон: звёзды экрана.
       const bg = galaxy.bg;
@@ -500,42 +523,37 @@
         const Y = p.x0 * sinH + p.y0 * cosH;
         const s = p.size * S;
         ctx.fillStyle = p.col;
-        ctx.fillRect(cx + X * R - s / 2, cy + Y * R * tilt - s / 2, s, s);
+        ctx.fillRect(cam.ox + X * cam.rad - s / 2, cam.oy + Y * cam.rad * tilt - s / 2, s, s);
       }
 
       // Проекция диска на плоскость экрана.
-      project(galaxy.haze, cosR, sinR);
-      project(galaxy.stars, cosR, sinR);
-      project(galaxy.core, cosR, sinR);
-      project(galaxy.dust, cosR, sinR);
-      project(galaxy.hii, cosR, sinR);
-      project(galaxy.bright, cosR, sinR);
-      for (let i = 0; i < galaxy.near.length; i++) {
-        const p = galaxy.near[i];
-        p.sx = cx + p.x0 * R;
-        p.sy = cy + p.y0 * R * tilt;
-      }
+      project(galaxy.haze, cosR, sinR, cam);
+      project(galaxy.stars, cosR, sinR, cam);
+      project(galaxy.core, cosR, sinR, cam);
+      project(galaxy.dust, cosR, sinR, cam);
+      project(galaxy.hii, cosR, sinR, cam);
+      project(galaxy.bright, cosR, sinR, cam);
 
       // Едва заметное внешнее свечение галактического гало.
-      const haloD = R * 2.55;
+      const haloD = cam.rad * 2.55;
       ctx.globalAlpha = 0.14;
-      ctx.drawImage(sprites.violet, cx - haloD / 2, cy - haloD / 2, haloD, haloD);
+      ctx.drawImage(sprites.violet, cam.ox - haloD / 2, cam.oy - haloD / 2, haloD, haloD);
       ctx.globalAlpha = 1;
 
       // Дальняя половина диска (Y < 0 — за балджем).
-      drawSprites(galaxy.haze, 1, 1, false);
-      drawStars(1);
+      drawSprites(galaxy.haze, 1, 1, false, cam);
+      drawStars(1, cam);
 
       // Балдж: слои свечения, перемычка и ядро.
-      const bx = cx, by = cy;
+      const bx = cam.ox, by = cam.oy;
       ctx.globalAlpha = 0.5;
-      let d = R * 1.9;
+      let d = cam.rad * 1.9;
       ctx.drawImage(sprites.warm, bx - d / 2, by - d / 2, d, d);
       ctx.globalAlpha = 0.62;
-      d = R * 0.92;
+      d = cam.rad * 0.92;
       ctx.drawImage(sprites.gold, bx - d / 2, by - d / 2, d, d);
       ctx.globalAlpha = 0.85;
-      d = R * 0.34;
+      d = cam.rad * 0.34;
       ctx.drawImage(sprites.core, bx - d / 2, by - d / 2, d, d);
       ctx.globalAlpha = 1;
 
@@ -545,38 +563,37 @@
       const cb = Math.cos(ba), sb = Math.sin(ba);
       ctx.transform(cb, sb * tilt, -sb, cb * tilt, 0, 0);
       ctx.globalAlpha = 0.4;
-      ctx.drawImage(sprites.warm, -R * 0.62, -R * 0.19, R * 1.24, R * 0.38);
+      ctx.drawImage(sprites.warm, -cam.rad * 0.62, -cam.rad * 0.19, cam.rad * 1.24, cam.rad * 0.38);
       ctx.restore();
 
       const core = galaxy.core;
       for (let i = 0; i < core.length; i++) {
         const p = core[i];
-        const s = p.size * S;
+        const s = p.size * cam.starS;
         ctx.fillStyle = p.col;
         ctx.fillRect(p.sx - s / 2, p.sy - s / 2, s, s);
       }
 
       // Ближняя половина диска.
-      drawSprites(galaxy.haze, 2, 1, false);
-      drawStars(2);
+      drawSprites(galaxy.haze, 2, 1, false, cam);
+      drawStars(2, cam);
 
       // Пылевые полосы мягко вырезают свет под собой.
       ctx.globalCompositeOperation = 'destination-out';
       const dust = galaxy.dust;
       for (let i = 0; i < dust.length; i++) {
         const p = dust[i];
-        const dd = p.size * R;
+        const dd = p.size * cam.rad;
         ctx.globalAlpha = p.alpha;
         ctx.drawImage(sprites.soft, p.sx - dd / 2, p.sy - dd / 2, dd, dd);
       }
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'lighter';
 
-      drawSprites(galaxy.hii, 0, 1.8, false);
-      drawSprites(galaxy.bright, 0, 1.4, true);
-      drawSprites(galaxy.near, 0, 1.5, true);
+      drawSprites(galaxy.hii, 0, 1.8, false, cam);
+      drawSprites(galaxy.bright, 0, 1.4, true, cam);
 
-      placeMarkers();
+      if (!zoomView) placeMarkers();
 
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
@@ -604,9 +621,11 @@
       btn.addEventListener('pointerenter', function () { setInfo(kind); });
       btn.addEventListener('pointerleave', function () { setInfo(active); });
       btn.addEventListener('focus', function () { focusMarker = true; setInfo(kind); });
-      btn.addEventListener('blur', function () {
-        focusMarker = !!(markers.bh && markers.bh === document.activeElement) ||
-          !!(markers.sun && markers.sun === document.activeElement);
+      btn.addEventListener('blur', function (e) {
+        // Новый фокус берём из relatedTarget: при программном focus()
+        // document.activeElement в момент blur ещё может указывать на старый маркер.
+        const next = e.relatedTarget;
+        focusMarker = !!(next && (next === markers.bh || next === markers.sun));
         setInfo(active);
       });
       btn.addEventListener('click', function () {
@@ -737,6 +756,17 @@
       else if (reduceQuery.addListener) reduceQuery.addListener(onReduce);
     }
 
+    // Сигнал для звука карты: фактические угловые скорости вращения/наклона.
+    // null — карта закрыта.
+    function emitMotion(rotVel, tiltVel) {
+      if (typeof opts.onMotion !== 'function') return;
+      try {
+        opts.onMotion(rotVel === null || rotVel === undefined
+          ? null
+          : { active: true, rotVel: rotVel, tiltVel: tiltVel || 0, dragging: dragging });
+      } catch (e) {}
+    }
+
     function frame(now) {
       if (!isOpen) return;
       raf = requestAnimationFrame(frame);
@@ -746,6 +776,7 @@
       last = now;
       if (!(dt > 0)) dt = 0;
       if (dt > 0.06) dt = 0.06;
+      const prevRot = rot, prevTilt = tilt;
       // Инерция после отпускания: цель катится с трением, вид догоняет её с
       // задержкой — галактика не встаёт колом в момент отпускания.
       if (!dragging && (vRot !== 0 || vTilt !== 0)) {
@@ -772,12 +803,24 @@
         forceDraw = false;
         draw();
       }
+      emitMotion(dt > 0 ? (rot - prevRot) / dt : 0, dt > 0 ? (tilt - prevTilt) / dt : 0);
     }
 
     // Ленивая подготовка: размер окна известен из #bh-viewport ещё до показа
-    // карты, поэтому контекст и данные можно создать на старте варпа.
-    function prepare() {
-      return ensureInit();
+    // карты, поэтому контекст и данные (а для WebGL — таргеты и частицы) можно
+    // создать на старте варпа. Размеры задаём явно: скрытая карта имеет
+    // stage.clientWidth = 0, а первым кадрам варпа renderView нужен готовый
+    // backend без пересоздания.
+    function prepare(w0, h0) {
+      if (!ensureInit()) return false;
+      const fw = Number(w0), fh = Number(h0);
+      if (fw > 0 && fh > 0 && isFinite(fw) && isFinite(fh)) {
+        const wasOpen = isOpen;
+        isOpen = true;
+        resize(Math.round(fw), Math.round(fh));
+        isOpen = wasOpen;
+      }
+      return true;
     }
     function open(hold) {
       if (!ensureInit()) return false;
@@ -796,6 +839,7 @@
       last = 0; forceDraw = true;
       draw();
       forceDraw = false;
+      emitMotion(0, 0);
       try { root.focus({ preventScroll: true }); } catch (e) { try { root.focus(); } catch (e2) {} }
       // hold — карта раскрывается статично под варпом (rot=0, базовый наклон);
       // анимацию запустит resume(), когда варп закончит растворяться.
@@ -817,6 +861,7 @@
       vRot = 0; vTilt = 0;
       setDraggingClass(false);
       root.hidden = true;
+      emitMotion(null);
     }
     // Копия текущего содержимого canvas карты в offscreen 2D-canvas. Вызывать
     // сразу после синхронного draw(): у WebGL2 без preserveDrawingBuffer буфер
@@ -867,35 +912,81 @@
       draw();
       return copyCanvas();
     }
-    // Якорь маркера «вы здесь» для крупного плана рукава Ориона. base=true —
-    // вид покоя (rot=0, базовый наклон), в котором снят snapshot(); иначе —
-    // текущий поворот/наклон открытой карты. Угол — направление рукава на
-    // экране в этой точке: по нему варп ориентирует полосу звёзд/газа.
-    function armAnchor(base, w0, h0) {
+    // Кадр самой карты для крупного плана варпа: камера смотрит на точку
+    // диска (ax, ay) с масштабом ×zoom, и эта точка попадает в (tx, ty)
+    // экрана. Рисует в canvas карты (закрытая карта тоже рисуется), обычное
+    // состояние вида и DOM-маркеры не меняет: вызывающий сразу забирает кадр.
+    function renderView(view) {
+      if (!ensureInit() || !view) return null;
+      const fw = Number(view.w), fh = Number(view.h);
+      const w = Math.max(2, (fw > 0 && isFinite(fw)) ? Math.round(fw) : (W > 2 ? W : (stage.clientWidth || 2)));
+      const h = Math.max(2, (fh > 0 && isFinite(fh)) ? Math.round(fh) : (H > 2 ? H : (stage.clientHeight || 2)));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const wasOpen = isOpen;
+      const resized = w !== W || h !== H || dpr !== DPR || !backend;
+      if (resized) {
+        // resize() работает только при открытой карте; на время подгонки
+        // размеров под вьюпорт флаг открываем и сразу возвращаем.
+        isOpen = true;
+        resize(w, h);
+        isOpen = wasOpen;
+      }
+      const z = Number(view.zoom);
+      const Z = clamp(isFinite(z) && z > 0 ? z : 1, 1, 8);
+      const prevRot = rot, prevTilt = tilt, prevZoom = zoomView;
+      if (isFinite(view.rot)) rot = Number(view.rot);
+      if (isFinite(view.tilt)) tilt = clamp(Number(view.tilt), MIN_TILT, MAX_TILT);
+      zoomView = {
+        zoom: Z,
+        ax: isFinite(view.ax) ? Number(view.ax) : 0,
+        ay: isFinite(view.ay) ? Number(view.ay) : 0,
+        tx: isFinite(view.tx) ? Number(view.tx) : cx,
+        ty: isFinite(view.ty) ? Number(view.ty) : cy
+      };
+      try { draw(); } catch (e) {}
+      zoomView = prevZoom;
+      rot = prevRot;
+      tilt = prevTilt;
+      return canvas;
+    }
+    // Якорь точки назначения для зума варпа: сейчас это маркер ЧД ('bh'),
+    // позже — Солнечная система ('sun'). base=true — вид покоя (rot=0,
+    // базовый наклон), иначе — текущий поворот/наклон открытой карты.
+    // ax/ay — координаты точки в диске (до поворота) для зум-камеры.
+    function targetAnchor(kind, base, w0, h0) {
+      const key = (kind && TARGETS[kind]) ? kind : 'bh';
+      const d = TARGETS[key];
       const fw = Number(w0), fh = Number(h0);
       const w = Math.max(2, (fw > 0 && isFinite(fw)) ? fw : W);
       const h = Math.max(2, (fh > 0 && isFinite(fh)) ? fh : H);
       const rr = Math.max(40, Math.min(w * 0.42, h * 0.46));
-      const th = SUN_ANGLE + (base ? 0 : rot);
+      const th = d.angle + (base ? 0 : rot);
       const tl = base ? BASE_TILT : tilt;
       // Вектор касательной к логарифмической спирали r(θ), сжатый по Y
-      // наклоном диска. Для полосы важна ориентация линии, а не знак.
+      // наклоном диска (для ориентации эффектов у точки назначения).
       const tx = Math.cos(th) - Math.sin(th) / ARM_WIND;
       const ty = Math.sin(th) + Math.cos(th) / ARM_WIND;
       let angle = Math.atan2(ty * tl, tx);
       while (angle > Math.PI / 2) angle -= Math.PI;
       while (angle < -Math.PI / 2) angle += Math.PI;
       return {
-        x: w / 2 + SUN_R * Math.cos(th) * rr,
-        y: h / 2 + SUN_R * Math.sin(th) * rr * tl,
+        kind: key,
+        x: w / 2 + d.r * Math.cos(th) * rr,
+        y: h / 2 + d.r * Math.sin(th) * rr * tl,
+        ax: d.r * Math.cos(d.angle),
+        ay: d.r * Math.sin(d.angle),
         angle: angle,
         r: rr,
+        discR: d.r,
         tilt: tl,
         rot: base ? 0 : rot
       };
     }
+    // Совместимая обёртка прежнего имени: теперь ведёт к маркеру ЧД.
+    function armAnchor(base, w0, h0) { return targetAnchor('bh', base, w0, h0); }
     function destroy() {
       close();
+      zoomView = null;
       window.removeEventListener('resize', onResize);
       if (ro) { try { ro.disconnect(); } catch (e) {} ro = null; }
       if (backend && backendKind === 'gl' && backend.destroy) { try { backend.destroy(); } catch (e) {} }
@@ -941,6 +1032,8 @@
       resume: resume,
       snapshot: snapshot,
       capture: capture,
+      renderView: renderView,
+      targetAnchor: targetAnchor,
       armAnchor: armAnchor,
       close: close,
       isOpen: function () { return isOpen; },

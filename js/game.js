@@ -604,6 +604,20 @@
       try { el.mapHint.focus({ preventScroll: true }); } catch (e) {}
     }
   }
+  // Звук варпа: активен только пока идёт переход; при завершении/отмене гасим.
+  let warpSfxOn = false;
+  function setWarpSfx(st) {
+    if (!st) {
+      if (!warpSfxOn) return;
+      warpSfxOn = false;
+      try { audio.sfxWarp(null); } catch (e) {}
+      return;
+    }
+    warpSfxOn = true;
+    try {
+      audio.sfxWarp({ active: true, dir: st.dir, stage: st.stage, p: st.p });
+    } catch (e) {}
+  }
   // Завершение возврата из карты: показываем интерфейс симуляции, возвращаем
   // звук (если симуляция шла до открытия карты и ещё стоит на автопаузе) и
   // фокус на кнопку-подсказку.
@@ -613,6 +627,7 @@
       try { warpCtrl.cancel(); } catch (e) {}
     }
     state.mapWarp = '';
+    setWarpSfx(null);
     state.mapOpen = false;
     state.mapSimShot = null;
     document.body.classList.remove('bh-map-open');
@@ -621,12 +636,16 @@
     state.mapAutoPaused = false;
     if (wasPaused && sim.phase === 'running' && sim.paused) resumeGame();
     state.last = 0;
-    state.frameDirty = true;
+    const stayPaused = sim.phase === 'running' && sim.paused;
+    state.frameDirty = !stayPaused;
     vTheta = 0; vPhi = 0;
     resetAudioMotion();
     syncMapHint();
     syncControls();
     restoreMapFocus();
+    // Ручная пауза сохраняется: актуальный кадр симуляции под закрытой картой
+    // рисуем сразу, без отложенного одиночного кадра из главного цикла.
+    if (stayPaused) renderPausedFrame();
   }
   // Снимок canvas (2D/WebGL) в offscreen 2D-canvas: варп рисует реальные кадры
   // симуляции и карты. drawImage читает canvas синхронно, пока контекст не
@@ -644,25 +663,50 @@
       return out;
     } catch (e) { return null; }
   }
-  // Снимок карты с запасом по разрешению (до ~3200 px по длинной стороне):
-  // при 3×-зуме в начале/конце перехода он остаётся чётким.
-  function mapSnapshot(ctrl, vw, vh) {
-    if (!ctrl || !ctrl.snapshot || !(vw > 1) || !(vh > 1)) return null;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const longestPx = Math.max(vw, vh) * dpr;
-    const mul = clamp(3200 / Math.max(1, longestPx), 1, 1.8);
-    try {
-      return ctrl.snapshot(Math.round(vw * mul), Math.round(vh * mul));
-    } catch (e) { return null; }
-  }
+  // Точка назначения для зума варпа: сейчас маркер ЧД ('bh'); позже для
+  // полёта к Солнечной системе здесь будет 'sun' (см. TARGETS в bh-map.js).
+  function mapTarget() { return 'bh'; }
+  // Якорь и координаты точки назначения в текущем виде карты (base=true —
+  // покой rot=0, базовый наклон; иначе — текущий поворот/наклон).
   function mapAnchor(ctrl, base, vw, vh) {
     let a = null;
-    try { if (ctrl && ctrl.armAnchor) a = ctrl.armAnchor(base, vw, vh); } catch (e) { a = null; }
+    try {
+      if (ctrl && typeof ctrl.targetAnchor === 'function') a = ctrl.targetAnchor(mapTarget(), base, vw, vh);
+      else if (ctrl && typeof ctrl.armAnchor === 'function') a = ctrl.armAnchor(base, vw, vh);
+    } catch (e) { a = null; }
     if (a && isFinite(a.x) && isFinite(a.y) && isFinite(a.angle)) return a;
-    return { x: vw / 2, y: vh / 2, angle: -0.12 };
+    return {
+      x: vw / 2, y: vh / 2, angle: -0.12, ax: 0, ay: 0, rot: 0,
+      tilt: (window.BHMap && window.BHMap.TILT) || 0.42
+    };
+  }
+  // Зум-камера варпа: рисует саму карту (renderView) вокруг точки назначения
+  // в экранной точке (px, py) при масштабе ×zoom. base=true — вид покоя для
+  // открытия карты, иначе — текущий вид карты на момент закрытия.
+  function mapView(ctrl, anchor, base, vw, vh) {
+    const tilt = isFinite(anchor.tilt) ? anchor.tilt : ((window.BHMap && window.BHMap.TILT) || 0.42);
+    const rot = base ? 0 : (isFinite(anchor.rot) ? anchor.rot : 0);
+    const ax = isFinite(anchor.ax) ? anchor.ax : 0;
+    const ay = isFinite(anchor.ay) ? anchor.ay : 0;
+    const w = (vw > 1) ? Math.round(vw) : 0;
+    const h = (vh > 1) ? Math.round(vh) : 0;
+    return {
+      rot: rot, tilt: tilt, ax: ax, ay: ay,
+      render: function (zoom, px, py) {
+        if (!ctrl || typeof ctrl.renderView !== 'function') return null;
+        try {
+          // Размер кадра — как у вьюпорта карты (stage), чтобы на Z→1 кадр
+          // совпал с обычным видом карты.
+          const v = { zoom: zoom, ax: ax, ay: ay, tx: px, ty: py, rot: rot, tilt: tilt };
+          if (w > 1 && h > 1) { v.w = w; v.h = h; }
+          return ctrl.renderView(v);
+        } catch (e) { return null; }
+      }
+    };
   }
   function openMap(trigger) {
     if (!mapAvailable() || state.mapOpen || !mapCtrl) return false;
+    try { audio.sfxUnlock(); } catch (e) {}
     const active = document.activeElement;
     state.mapReturnFocus = (trigger && trigger.focus) ? trigger
       : (active && active !== document.body && el.app && el.app.contains(active)) ? active
@@ -694,10 +738,11 @@
       return true;
     }
     // Реальные кадры для варпа: текущий кадр симуляции (ЧД) — он же стартует
-    // живую фазу отъезда — и «покой» карты (rot=0, базовый наклон) с запасом
-    // по разрешению. Кадр симуляции дорисовываем синхронно прямо перед
-    // снимком: у WebGL2 с preserveDrawingBuffer:false буфер очищается после
-    // композитинга, а для WebGPU это безвредно.
+    // живую фазу отъезда — и зум-камера самой карты (renderView), наведённая
+    // на точку назначения в виде покоя (rot=0, базовый наклон). Кадр
+    // симуляции дорисовываем синхронно прямо перед снимком: у WebGL2 с
+    // preserveDrawingBuffer:false буфер очищается после композитинга, а для
+    // WebGPU это безвредно.
     const vw = el.viewport ? el.viewport.clientWidth : 0;
     const vh = el.viewport ? el.viewport.clientHeight : 0;
     try {
@@ -705,12 +750,12 @@
     } catch (e) {}
     const liveShot = captureCanvas(renderCanvas);
     state.mapSimShot = liveShot;
-    const mapShot = mapSnapshot(mapCtrl, vw, vh);
     const anchor = mapAnchor(mapCtrl, true, vw, vh);
+    const view = mapView(mapCtrl, anchor, true, vw, vh);
     state.mapWarp = 'in';
     const started = warpCtrl.play('in', {
       live: liveShot,
-      to: mapShot,
+      view: view,
       anchor: anchor,
       // Симуляция ведёт живой отъезд и встаёт на автопаузу только на чистом
       // варпе, когда кадр ЧД уже растворился.
@@ -725,10 +770,13 @@
       onDone: function () {
         if (state.mapWarp !== 'in') return;
         state.mapWarp = '';
+        setWarpSfx(null);
         state.last = 0;
-        // Карта раскрылась статичной под варпом — запускаем её анимацию.
-        if (state.mapOpen && mapCtrl && mapCtrl.resume) {
-          try { mapCtrl.resume(); } catch (e) {}
+        // Карта раскрылась статичной под варпом: синхронно возвращаем её
+        // полный вид (после зум-кадров renderView) и запускаем анимацию.
+        if (state.mapOpen && mapCtrl) {
+          try { if (mapCtrl.redraw) mapCtrl.redraw(); } catch (e) {}
+          try { if (mapCtrl.resume) mapCtrl.resume(); } catch (e) {}
         }
         syncControls();
       }
@@ -744,6 +792,7 @@
   function closeMap(source) {
     if (!state.mapOpen || !mapCtrl) return false;
     if (state.mapWarp === 'out') return false;
+    try { audio.sfxUnlock(); } catch (e) {}
     if (state.mapWarp === 'in') {
       // Закрытие во время открытия: варп сворачиваем, карту (если она уже
       // успела проявиться) прячем, автопаузу снимаем.
@@ -758,25 +807,24 @@
       finishMapClose();
       return true;
     }
-    // Кадр карты — тот, что пользователь видит сейчас (снимок с синхронной
-    // перерисовкой: WebGL-буфер карты между кадрами не сохраняется); якорь
-    // рукава — в этом же текущем виде (с учётом поворота и наклона). Кадр
-    // симуляции — снятый при открытии: живой ЧД появится уже после варпа.
+    // Наезд идёт из текущего вида карты (с учётом её поворота и наклона) к
+    // точке назначения: зум-камеру ведёт renderView самой карты, поэтому
+    // крупный план остаётся детализированным. Кадр симуляции — снятый при
+    // открытии: живой ЧД появится уже после варпа.
     const vw = el.viewport ? el.viewport.clientWidth : 0;
     const vh = el.viewport ? el.viewport.clientHeight : 0;
     const anchor = mapAnchor(mapCtrl, false, vw, vh);
-    const mapShot = (mapCtrl.capture ? mapCtrl.capture() : null) || captureCanvas(el.mapCanvas);
+    const view = mapView(mapCtrl, anchor, false, vw, vh);
     const simShot = state.mapSimShot || null;
     mapCtrl.close();
     state.mapWarp = 'out';
     const started = warpCtrl.play('out', {
-      from: mapShot,
-      to: simShot,
+      view: view,
       live: simShot,
       anchor: anchor,
-      // Обратный путь: наезд на рукав → варп → появление ЧД. Симуляция и
-      // звук возобновляются в начале фазы появления, только если это была
-      // автопауза (ручная пауза сохраняется).
+      // Обратный путь: наезд на точку назначения → варп → появление ЧД.
+      // Симуляция и звук возобновляются в начале фазы появления, только если
+      // это была автопауза (ручная пауза сохраняется).
       onSimStart: function () {
         if (state.mapWarp !== 'out') return;
         if (state.mapAutoPaused && sim.phase === 'running' && sim.paused) resumeGame();
@@ -869,7 +917,7 @@
     state.cooldownUntil = 0;
     hideWarn(false);
     if (!state.muted && audio.supported) {
-      try { audio.start(); audio.setMuted(false); } catch (e) {}
+      try { audio.start(); audio.setMuted(false); audio.sfxUnlock(); } catch (e) {}
     }
     syncControls();
     syncSettingsUI();
@@ -1360,6 +1408,8 @@
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
       if (audio.started) { try { audio.suspend(); } catch (e) {} }
+      setWarpSfx(null);
+      try { audio.sfxMap(null); } catch (e) {}
       syncIsland();
     } else {
       state.last = 0;
@@ -1465,6 +1515,10 @@
     // свежий кадр сразу уходит в композитор — до очистки WebGL-буфера.
     if (warpCtrl && warpCtrl.isActive && warpCtrl.isActive()) {
       const info = warpCtrl.tick(dt);
+      setWarpSfx({
+        dir: warpCtrl.direction === 'out' ? 'out' : 'in',
+        stage: info.stage, p: info.p
+      });
       // Отъезд от ЧД и обратное приближение: камера симуляции уходит дальше
       // ручного максимума, как при скролле, и возвращается по зеркальной
       // кривой. Логический cam.dist не меняется — после варпа и при закрытии
@@ -1503,11 +1557,15 @@
         }
       }
       warpCtrl.render(live, staticLive);
-      if (info.done) warpCtrl.complete();
+      if (info.done) {
+        warpCtrl.complete();
+        setWarpSfx(null);
+      }
       return;
     }
 
     state.warpCamOffset = 0;
+    setWarpSfx(null);
     // Карта Галактики открыта (варп завершён или reduced-motion): симуляция,
     // камера, инерция, звук и рендер стоят, карта крутит свой цикл.
     if (state.mapOpen) return;
@@ -1549,6 +1607,7 @@
       coarse: isCoarseDevice(),
       inertia: function () { return state.inertia; },
       force2d: params.get('map') === '2d',
+      onMotion: function (m) { try { audio.sfxMap(m); } catch (e) {} },
       onClose: function () { closeMap(); }
     });
   }
