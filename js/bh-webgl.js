@@ -22,7 +22,7 @@
   }
   const UNIFORMS = [
     'uRes', 'uCamPos', 'uCamRight', 'uCamUp', 'uCamFwd', 'uTanH', 'uAspect',
-    'uTime', 'uMass', 'uSpin', 'uDiskOuter', 'uDBright', 'uDTemp', 'uFill', 'uQuasar',
+    'uTime', 'uMass', 'uSpin', 'uDiskOuter', 'uDBright', 'uFill', 'uQuasar', 'uAux',
     'uFlash', 'uExplosion', 'uDust', 'uExposure', 'uGrain', 'uSeed', 'uSteps', 'uOctaves', 'uDetail'
   ];
 
@@ -108,9 +108,14 @@
       if (U.uSpin) gl.uniform1f(U.uSpin, f.spin);
       if (U.uDiskOuter) gl.uniform1f(U.uDiskOuter, f.diskOuter);
       if (U.uDBright) gl.uniform1f(U.uDBright, f.diskBright);
-      if (U.uDTemp) gl.uniform1f(U.uDTemp, f.diskTemp);
       if (U.uFill) gl.uniform1f(U.uFill, f.fill);
       if (U.uQuasar) gl.uniform1f(U.uQuasar, f.quasar);
+      const tp = Math.pow(Math.min(Math.max(f.diskTemp, 0.4), 2.0), 0.60);
+      const rin = Math.max(2.8 - 1.1 * f.spin, 1.8);
+      const omRef = 0.35355339 * (1.0 + 0.35 * f.spin) * (Math.pow(rin, -1.5) + Math.pow(f.diskOuter, -1.5));
+      const gTurns = omRef * f.time;
+      const TAU = 6.283185307;
+      if (U.uAux) gl.uniform4f(U.uAux, tp, rin, omRef, gTurns - TAU * Math.floor(gTurns / TAU));
       if (U.uFlash) gl.uniform1f(U.uFlash, f.flash);
       if (U.uExplosion) gl.uniform1f(U.uExplosion, f.explosion);
       if (U.uDust) gl.uniform1f(U.uDust, f.dust);

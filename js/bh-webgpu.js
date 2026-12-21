@@ -104,9 +104,9 @@
       primitive: { topology: 'triangle-list' }
     });
 
-    // Globals: 10 vec4f = 160 байт (p0..p5: камера, параметры диска, шаг/окт).
-    const globalsBuf = device.createBuffer({ label: 'bh-globals', size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    const globalsData = new Float32Array(40);
+    // Globals: 11 vec4f = 176 байт (p0..p6: камера, параметры диска, шаг/окт, aux).
+    const globalsBuf = device.createBuffer({ label: 'bh-globals', size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const globalsData = new Float32Array(44);
     const blurH = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const blurV = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
@@ -120,6 +120,7 @@
     let q = QUALITY.heavy;
     let canvasW = 0, canvasH = 0, sceneW = 0, sceneH = 0, bloomW = 0, bloomH = 0;
     let sceneTex = null, bloomA = null, bloomB = null;
+    let sceneView = null, aView = null, bView = null;
     let bgBright = null, bgBlurH = null, bgBlurV = null, bgComposite = null;
 
     const onLost = typeof opts.onLost === 'function' ? opts.onLost : null;
@@ -132,6 +133,7 @@
       if (bloomA) bloomA.destroy();
       if (bloomB) bloomB.destroy();
       sceneTex = bloomA = bloomB = null;
+      sceneView = aView = bView = null;
     }
 
     function resize(w, h, dpr, qualityKey, desktop) {
@@ -152,18 +154,18 @@
       sceneTex = device.createTexture({ size: [sw, sh, 1], format: SCENE_FORMAT, usage });
       bloomA = device.createTexture({ size: [bw, bh, 1], format: SCENE_FORMAT, usage });
       bloomB = device.createTexture({ size: [bw, bh, 1], format: SCENE_FORMAT, usage });
-      const sv = sceneTex.createView(), av = bloomA.createView(), bv = bloomB.createView();
+      sceneView = sceneTex.createView(); aView = bloomA.createView(); bView = bloomB.createView();
       bgBright = device.createBindGroup({ layout: bglTexture, entries: [
-        { binding: 0, resource: sv }, { binding: 1, resource: sampler }
+        { binding: 0, resource: sceneView }, { binding: 1, resource: sampler }
       ] });
       bgBlurH = device.createBindGroup({ layout: bglTexture, entries: [
-        { binding: 0, resource: av }, { binding: 1, resource: sampler }
+        { binding: 0, resource: aView }, { binding: 1, resource: sampler }
       ] });
       bgBlurV = device.createBindGroup({ layout: bglTexture, entries: [
-        { binding: 0, resource: bv }, { binding: 1, resource: sampler }
+        { binding: 0, resource: bView }, { binding: 1, resource: sampler }
       ] });
       bgComposite = device.createBindGroup({ layout: bglComposite, entries: [
-        { binding: 0, resource: sv }, { binding: 1, resource: av }, { binding: 2, resource: sampler }
+        { binding: 0, resource: sceneView }, { binding: 1, resource: aView }, { binding: 2, resource: sampler }
       ] });
       const spread = 1.35;
       device.queue.writeBuffer(blurH, 0, new Float32Array([spread / bw, 0, 0, 0]));
@@ -171,7 +173,7 @@
     }
 
     function render(f) {
-      if (disposed || !f || !sceneTex) return;
+      if (disposed || !f || !sceneTex || !sceneView) return;
       const cam = f.camera;
       const g = globalsData;
       g[0] = cam.pos[0]; g[1] = cam.pos[1]; g[2] = cam.pos[2]; g[3] = cam.tanHalfFov;
@@ -184,13 +186,17 @@
       g[28] = q.steps; g[29] = q.octaves; g[30] = q.bloomStrength; g[31] = q.grain;
       g[32] = f.dtSim; g[33] = f.burst; g[34] = f.shadow.x; g[35] = f.shadow.y;
       g[36] = f.shadow.r; g[37] = canvasW; g[38] = canvasH; g[39] = q.detail || 0;
+      // aux: температура, внутренний край, опорная угловая скорость и её фаза.
+      const tp = Math.pow(Math.min(Math.max(f.diskTemp, 0.4), 2.0), 0.60);
+      const rin = Math.max(2.8 - 1.1 * f.spin, 1.8);
+      const omRef = 0.35355339 * (1.0 + 0.35 * f.spin) * (Math.pow(rin, -1.5) + Math.pow(f.diskOuter, -1.5));
+      const gTurns = omRef * f.time;
+      const TAU = 6.283185307;
+      g[40] = tp; g[41] = rin; g[42] = omRef; g[43] = gTurns - TAU * Math.floor(gTurns / TAU);
       device.queue.writeBuffer(globalsBuf, 0, g);
 
       let pass;
       const enc = device.createCommandEncoder();
-      const sceneView = sceneTex.createView();
-      const aView = bloomA.createView();
-      const bView = bloomB.createView();
 
       pass = enc.beginRenderPass({ colorAttachments: [{ view: sceneView, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }] });
       pass.setPipeline(pipelineScene);

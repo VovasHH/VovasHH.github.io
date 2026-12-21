@@ -293,9 +293,12 @@ void main() {
   float th = atan(g.y, g.x);
 
   float lr = log(max(r, 0.03) / ARM_R0) / ARM_WIND;
-  float mainArms = pow(0.5 + 0.5 * cos(2.0 * (th - ARM_BASE - lr)), 3.0);
+  float mArm = 0.5 + 0.5 * cos(2.0 * (th - ARM_BASE - lr));
+  float mainArms = mArm * mArm * mArm;
   float lr2 = log(max(r, MINOR_R0) / MINOR_R0) / ARM_WIND;
-  float minorArms = pow(0.5 + 0.5 * cos(2.0 * (th - (ARM_BASE + 1.5707963) - lr2)), 4.0);
+  float nArm = 0.5 + 0.5 * cos(2.0 * (th - (ARM_BASE + 1.5707963) - lr2));
+  float nArm2 = nArm * nArm;
+  float minorArms = nArm2 * nArm2;
   float env = smoothstep(0.055, 0.19, r) * (1.0 - smoothstep(0.78, 1.18, r)) * exp(-r * 1.05);
   float n1 = fbm(g * 6.5 + 2.3);
   float n2 = fbm(g * 13.0 - 4.1);
@@ -306,7 +309,9 @@ void main() {
   // Пылевые полосы идут по внутреннему краю рукавов и разрываются клочьями:
   // гасят свет и одновременно краснят его (межзвёздное покраснение).
   float dustPh = th - ARM_BASE - (lr - 0.40);
-  float dustArms = pow(0.5 + 0.5 * cos(2.0 * dustPh), 5.0) *
+  float dArm = 0.5 + 0.5 * cos(2.0 * dustPh);
+  float dArm2 = dArm * dArm;
+  float dustArms = dArm2 * dArm2 * dArm *
     smoothstep(0.10, 0.32, r) * (1.0 - smoothstep(0.74, 1.05, r));
   float dustAmt = clamp(dustArms * (0.35 + 0.85 * n2) * (0.55 + 0.45 * clump), 0.0, 1.0);
   float dustMask = 1.0 - 0.53 * dustAmt;

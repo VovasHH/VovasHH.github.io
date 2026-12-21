@@ -274,6 +274,12 @@
     function currentCoarse() {
       return typeof opts.coarse === 'function' ? !!opts.coarse() : !!opts.coarse;
     }
+    function currentFpsCap() {
+      let v = opts.fpsCap;
+      if (typeof v === 'function') { try { v = v(); } catch (e) { v = 0; } }
+      const n = Number(v);
+      return isFinite(n) && n > 0 ? n : 0;
+    }
     function replaceCanvas() {
       let fresh = null;
       try { fresh = canvas.cloneNode(false); } catch (e) { fresh = null; }
@@ -322,6 +328,8 @@
     let zoomView = null;
     let raf = 0;
     let last = 0;
+    let nextFrameAt = 0;
+    let lastFpsCap = currentFpsCap();
     let W = 2, H = 2, DPR = 1, cx = 1, cy = 1, R = 100, S = 1;
     let rot = 0, rotT = 0, tilt = BASE_TILT, tiltTarget = BASE_TILT;
     let vRot = 0, vTilt = 0;   // угловые скорости цели после отпускания
@@ -770,6 +778,18 @@
     function frame(now) {
       if (!isOpen) return;
       raf = requestAnimationFrame(frame);
+      // Предел FPS карты читаем каждый кадр (30/60 на телефоне, 120 на ПК).
+      const cap = currentFpsCap();
+      lastFpsCap = cap;
+      if (cap > 0) {
+        const interval = 1000 / cap;
+        if (!nextFrameAt) nextFrameAt = now;
+        if (now + 1.5 < nextFrameAt) return;
+        const nextDue = nextFrameAt + interval;
+        nextFrameAt = nextDue > now ? nextDue : now + interval;
+      } else {
+        nextFrameAt = 0;
+      }
       if (W <= 2 || H <= 2) resize();
       if (!last) last = now;
       let dt = (now - last) / 1000;
@@ -836,7 +856,7 @@
       setInfo('');
       setDraggingClass(false);
       markerLast.bh = ''; markerLast.sun = '';
-      last = 0; forceDraw = true;
+      last = 0; nextFrameAt = 0; lastFpsCap = currentFpsCap(); forceDraw = true;
       draw();
       forceDraw = false;
       emitMotion(0, 0);
@@ -849,6 +869,8 @@
     function resume() {
       if (!isOpen || raf) return false;
       last = 0;
+      nextFrameAt = 0;
+      lastFpsCap = currentFpsCap();
       forceDraw = true;
       raf = requestAnimationFrame(frame);
       return true;
@@ -1046,6 +1068,7 @@
       get particles() { return backendKind === 'gl' && backend ? backend.particles : 0; },
       get budget() { return backendKind === 'gl' && backend ? backend.budget : 0; },
       get quality() { return backend && backend.quality ? backend.quality : lastQuality; },
+      get fpsCap() { return lastFpsCap; },
       get angle() { return rot; },
       get tilt() { return tilt; }
     };

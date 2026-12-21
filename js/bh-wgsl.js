@@ -18,6 +18,7 @@ struct Globals {
   p3: vec4f,       // maxSteps, octaves, bloomStrength, grain
   p4: vec4f,       // dtSim, burstImpulse, shadowNdcX, shadowNdcY
   p5: vec4f,       // shadowRadiusNdc, resW, resH, detail
+  p6: vec4f,       // tp, rin, omRef, gPhase
 };
 @group(0) @binding(0) var<uniform> G: Globals;
 
@@ -106,7 +107,8 @@ fn diskInner(spin: f32) -> f32 {
 // на максимум (r = 49/36 rin): x = rho / rin >= 1.
 fn diskTempNorm(x: f32) -> f32 {
   let xi = max(x, 1.0);
-  let t = pow(1.0 / xi, 0.75) * pow(max(7.0 * (1.0 - sqrt(1.0 / xi)), 0.0), 0.25);
+  let s = inverseSqrt(xi);
+  let t = s * sqrt(s) * sqrt(sqrt(max(7.0 * (1.0 - s), 0.0)));
   return t * 1.26;
 }
 
@@ -126,13 +128,13 @@ fn diskShift(p: vec3f, rayDir: vec3f, rho: f32, spin: f32) -> f32 {
 // (прицельный параметр b = sqrt(h²)). Доплеровский сдвиг считается в точке
 // наибольшего сближения луча с дырой — кольцо белеет и ярчает на стороне,
 // где вещество диска движется к камере, и краснеет на противоположной.
-fn photonRing(p0: vec3f, v0: vec3f, h2: f32, spin: f32, bright: f32, temp: f32,
+fn photonRing(p0: vec3f, v0: vec3f, h2: f32, spin: f32, bright: f32,
               fill: f32, q: f32, dust: f32, detail: f32) -> vec3f {
   let b = sqrt(max(h2, 0.0));
   let bc = 2.602 + 0.018 * spin;
   if (abs(b - bc) > 0.36) { return vec3f(0.0); }
   let hi = detail > 0.5;
-  let tp = pow(clamp(temp, 0.4, 2.0), 0.60);
+  let tp = G.p6.x;
   let w0 = 0.026 + 0.008 * tp;
   let w = select(w0, w0 * 0.84, hi);
   let db = (b - bc) / w;
@@ -187,27 +189,27 @@ fn starField(uv: vec2f, density: f32, seed: f32, sizeK: f32) -> vec3f {
       let center = vec2f(f32(k) + 0.5, f32(j) + 0.5) + (vec2f(h.y, h.z) - 0.5) * 0.66;
       let d = length(fuv - center);
       let rad = (0.013 + 0.027 * h.y * h.y) * sizeK;
-      let core = exp(-d * d / (rad * rad));
+      let dd = d * d;
+      let rr = rad * rad;
+      let core = exp(-dd / rr);
       let hero = smoothstep(0.84, 0.995, h.z);
-      let bright = pow(h.z, 3.0) * 2.8 + 0.12;
-      let glow = 0.055 * exp(-d * d / (rad * rad * 5.0));
+      let hz2 = h.z * h.z;
+      let bright = hz2 * h.z * 2.8 + 0.12;
+      let glow = 0.055 * exp(-dd / (rr * 5.0));
       let t = fract(h.y * 5.17 + h.z * 3.71 + seed * 0.137);
       var tint = mix(vec3f(0.64, 0.77, 1.00), vec3f(0.93, 0.95, 1.00), smoothstep(0.00, 0.28, t));
       tint = mix(tint, vec3f(1.00, 0.92, 0.78), smoothstep(0.28, 0.58, t));
       tint = mix(tint, vec3f(1.00, 0.74, 0.52), smoothstep(0.58, 0.84, t));
       tint = mix(tint, vec3f(1.00, 0.58, 0.40), smoothstep(0.84, 1.00, t));
       acc += tint * (core * (0.76 + 0.24 * core) + glow * (1.0 + 1.6 * hero)) * bright;
-      acc += tint * hero * 0.30 * exp(-d * d / (rad * rad * 22.0));
+      acc += tint * hero * 0.30 * exp(-dd / (rr * 22.0));
     }
   }
   return acc;
 }
 
-fn starLayer(dir: vec3f, scale: f32, density: f32, seed: f32, sizeK: f32) -> vec3f {
-  let lon = atan2(dir.x, dir.z);
-  let lat = asin(clamp(dir.y, -1.0, 1.0));
-  let cl = max(cos(lat), 0.14);
-  return starField(vec2f(lon * cl * scale, lat * scale), density, seed, sizeK);
+fn starLayer(starUV: vec2f, scale: f32, density: f32, seed: f32, sizeK: f32) -> vec3f {
+  return starField(starUV * scale, density, seed, sizeK);
 }
 
 // Далёкая галактика: крошечный наклонный эллипс со слабым ядром в стороне от
@@ -234,22 +236,27 @@ fn galaxyGlow(dir: vec3f, c: vec3f, axis: vec3f, ratio: f32, size: f32, tilt: f3
 // числом октав шума и мелких слоёв (на слабых устройствах дешевле).
 fn skyProc(dir: vec3f, oct: i32, detail: f32) -> vec3f {
   var col = vec3f(0.00055, 0.00075, 0.0020);
+  // Координаты звёздных слоёв общие для всех слоёв: один atan2/asin/cos.
+  let starLon = atan2(dir.x, dir.z);
+  let starLat = asin(clamp(dir.y, -1.0, 1.0));
+  let starUV = vec2f(starLon * max(cos(starLat), 0.14), starLat);
   // Галактический базис: gc — направление на центр Галактики (в кадре по
   // умолчанию левее и выше ЧД), gn — полюс, gx — вдоль плоскости диска.
   let gc = normalize(vec3f(-0.674, -0.094, -0.733));
   let gn = normalize(vec3f(0.34, 0.84, -0.42));
   let gx = normalize(cross(gn, gc));
   let h = clamp(dot(dir, gn), -1.0, 1.0);
-  let lat = abs(h);
-  let lat2 = lat * lat;
-  let lon = atan2(dot(dir, gx), dot(dir, gc));
+  let lat2 = h * h;
+  let dc = dot(dir, gc);
+  let dx = dot(dir, gx);
+  let lon = atan2(dx, dc);
   let latb = asin(h);
-  let gp = vec3f(dot(dir, gc), h, dot(dir, gx));
+  let gp = vec3f(dc, h, dx);
   let disc = exp(-lat2 / 0.020);
   let halo = exp(-lat2 / 0.085);
   // Балдж в центре Галактики (l = 0, b = 0), вытянут вдоль плоскости:
   // компактное яркое ядро (~3°), тёплый балдж (~8°) и слабое широкое гало.
-  let bx = lon * cos(latb) * 0.82;
+  let bx = lon * sqrt(max(1.0 - lat2, 0.0)) * 0.82;
   let by = latb * 1.25;
   let bd2 = bx * bx + by * by;
   let bulge = exp(-bd2 / (2.0 * 0.125 * 0.125));
@@ -291,12 +298,12 @@ fn skyProc(dir: vec3f, oct: i32, detail: f32) -> vec3f {
   // Звёзды: россыпь по всему небу + сгущение к диску (и меньше в пылевых
   // разломах), разные масштабы, яркости и цвета.
   let starBand = disc * (1.0 - 0.60 * rift) * (1.0 - 0.35 * riftCore);
-  col += starLayer(dir, 9.0, 0.19, 1.0, 0.92) * 1.18;
-  col += starLayer(dir, 23.0, 0.13, 7.0, 1.10) * 0.86;
-  col += starLayer(dir, 51.0, 0.075, 13.0, 1.32) * 0.58;
-  col += starLayer(dir, 37.0, 0.15, 29.0, 1.12) * (0.10 + 3.1 * starBand) * 0.62;
+  col += starLayer(starUV, 9.0, 0.19, 1.0, 0.92) * 1.18;
+  col += starLayer(starUV, 23.0, 0.13, 7.0, 1.10) * 0.86;
+  col += starLayer(starUV, 51.0, 0.075, 13.0, 1.32) * 0.58;
+  col += starLayer(starUV, 37.0, 0.15, 29.0, 1.12) * (0.10 + 3.1 * starBand) * 0.62;
   if (detail > 0.5) {
-    col += starLayer(dir, 71.0, 0.10, 41.0, 1.12) * (0.12 + 2.2 * starBand) * 0.46;
+    col += starLayer(starUV, 71.0, 0.10, 41.0, 1.12) * (0.12 + 2.2 * starBand) * 0.46;
   }
   // Пара шаровых скоплений в гало Галактики.
   let d1 = acos(clamp(dot(dir, normalize(vec3f(0.054, 0.140, -0.988))), -1.0, 1.0));
@@ -387,10 +394,9 @@ fn diskFast(rx: f32, rz: f32, rho: f32, n1: f32, n2: f32, time: f32, detail: f32
 // Тонкий аккреционный диск: вызывается в точке пересечения луча с плоскостью
 // y = 0. Возвращает (излучение с учётом непрозрачности, альфа) для slab-модели:
 // col += rgb * trans; trans *= 1 - a.
-fn diskSample(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
-              bright: f32, temp: f32, fill: f32, q: f32, oct: i32, dust: f32, detail: f32) -> vec4f {
-  let rho = length(p.xz);
-  let rin = diskInner(spin);
+fn diskSample(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
+              bright: f32, fill: f32, q: f32, oct: i32, dust: f32, detail: f32) -> vec4f {
+  let rin = G.p6.y;
   if (rho < rin || rho > diskOuter) { return vec4f(0.0); }
   let x = rho / rin;
   let tn = diskTempNorm(x);
@@ -400,11 +406,11 @@ fn diskSample(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
   // Общее жёсткое вращение (omRef) непрерывно увлекает весь рисунок, а
   // ограниченный лаг остаётся только у дифференциальной части (om - omRef):
   // она не успевает намотать бесконечные параллельные полосы.
-  let om = 0.70710678 * pow(rho, -1.5) * (1.0 + 0.35 * spin);
-  let omRef = 0.35355339 * (1.0 + 0.35 * spin) * (pow(rin, -1.5) + pow(diskOuter, -1.5));
+  let isr = inverseSqrt(rho);
+  let om = 0.70710678 * isr * isr * isr * (1.0 + 0.35 * spin);
+  let omRef = G.p6.z;
   let dom = om - omRef;
-  let gTurns = omRef * time;
-  let gPhase = gTurns - TAU * floor(gTurns / TAU);
+  let gPhase = G.p6.w;
 
   // Крупный масштаб (цикл TURB_LIFE_SLOW).
   let phS = fract(time / TURB_LIFE_SLOW);
@@ -474,7 +480,7 @@ fn diskSample(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
   // Экспозиция откалибрована так, чтобы золото/оранжевый читались в середине
   // диска, а в белое уходили только ISCO и приближающаяся сторона.
   let freq = diskShift(p, rayDir, rho, spin);
-  let tp = pow(clamp(temp, 0.4, 2.0), 0.60);
+  let tp = G.p6.x;
   let tc0 = tn * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
   // Горячие сгустки у ISCO: плотные волокна у внутреннего края разогреты сильнее.
   let kk = (x - 1.16) / 0.40;
@@ -498,13 +504,13 @@ fn diskSample(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
   let hotK = tp * (1.0 + 0.15 * q);
   let ik = (x - 1.08) / 0.13;
   let isco = 1.0 + 0.46 * exp(-ik * ik);
-  let radE = pow(tn, 2.5) + 0.14 * tn;
+  let radE = tn * tn * sqrt(tn) + 0.14 * tn;
   let emis = 0.40 * bright * intenK * hotK * radE * pow(freq, 1.55) * (isco + 0.60 * knots) * emisMod;
   return vec4f(col * emis * alphaE, alpha);
 }
 
 // Плотность мягкой атмосферы над диском для одного поколения турбулентности.
-fn diskGlowDens(p: vec3f, rho: f32, om: f32, ang: f32, time: f32, hot: f32, detail: f32) -> f32 {
+fn diskGlowDens(p: vec3f, rho: f32, ang: f32, time: f32, hot: f32, detail: f32) -> f32 {
   let ca = cos(ang);
   let sa = sin(ang);
   let rx = p.x * ca - p.z * sa;
@@ -527,10 +533,9 @@ fn diskGlowDens(p: vec3f, rho: f32, om: f32, ang: f32, time: f32, hot: f32, deta
 
 // Мягкое утолщение диска: слабое свечение «атмосферы» над плоскостью.
 // Возвращает излучение на единицу длины луча (без поглощения).
-fn diskGlow(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
-            bright: f32, temp: f32, fill: f32, q: f32, oct: i32, dust: f32, detail: f32) -> vec3f {
-  let rho = length(p.xz);
-  let rin = diskInner(spin);
+fn diskGlow(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
+            bright: f32, fill: f32, q: f32, oct: i32, dust: f32, detail: f32) -> vec3f {
+  let rin = G.p6.y;
   if (rho < rin || rho > diskOuter) { return vec3f(0.0); }
   let hA = 0.032 + 0.013 * rho;
   let yk = p.y / hA;
@@ -540,27 +545,27 @@ fn diskGlow(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
   if (tn < 0.002) { return vec3f(0.0); }
   let rn = clamp((rho - rin) / max(diskOuter - rin, 0.1), 0.0, 1.0);
   let radial = smoothstep(0.0, 0.016, rn) * (1.0 - smoothstep(0.58, 1.0, rn));
-  let om = 0.70710678 * pow(rho, -1.5) * (1.0 + 0.35 * spin);
-  let omRef = 0.35355339 * (1.0 + 0.35 * spin) * (pow(rin, -1.5) + pow(diskOuter, -1.5));
+  let isr = inverseSqrt(rho);
+  let om = 0.70710678 * isr * isr * isr * (1.0 + 0.35 * spin);
+  let omRef = G.p6.z;
   let dom = om - omRef;
-  let gTurns = omRef * time;
-  let gPhase = gTurns - TAU * floor(gTurns / TAU);
+  let gPhase = G.p6.w;
   let ph = fract(time / TURB_LIFE_SLOW);
   let lagA = ph * TURB_LIFE_SLOW;
   let lagB = (ph - 1.0) * TURB_LIFE_SLOW;
   let wB = ph * ph * (3.0 - 2.0 * ph);
   let hx = (x - 1.12) / 0.30;
   let hot = exp(-hx * hx);
-  let dens = (1.0 - wB) * diskGlowDens(p, rho, om, -(gPhase + dom * lagA), time, hot, detail)
-           + wB * diskGlowDens(p, rho, om, -(gPhase + dom * lagB), time, hot, detail);
+  let dens = (1.0 - wB) * diskGlowDens(p, rho, -(gPhase + dom * lagA), time, hot, detail)
+           + wB * diskGlowDens(p, rho, -(gPhase + dom * lagB), time, hot, detail);
   let freq = diskShift(p, rayDir, rho, spin);
-  let tp = pow(clamp(temp, 0.4, 2.0), 0.60);
+  let tp = G.p6.x;
   let tc = tn * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
   let col0 = diskPalette(tc);
   let col = mix(col0, col0 * vec3f(0.84, 0.93, 1.16), q);
   let intenK = 0.66 + 0.28 * fill + 0.07 * q;
   let hotK = tp * (1.0 + 0.15 * q);
-  let radE = pow(tn, 2.5) + 0.14 * tn;
+  let radE = tn * tn * sqrt(tn) + 0.14 * tn;
   let emis = 0.38 * bright * intenK * hotK * radE * pow(freq, 1.55);
   let dk = clamp(dust, 0.2, 2.0);
   var glowK = 0.34 + 0.12 * dk;
@@ -573,11 +578,10 @@ fn diskGlow(p: vec3f, rayDir: vec3f, time: f32, spin: f32, diskOuter: f32,
 // Релятивистские джеты квазара вдоль оси вращения (ось Y): узкий яркий
 // позвоночник, мягкая оболочка с винтовыми волокнами, бегущие наружу сгустки-
 // узлы (knots) и холодный фиолетово-голубой край. Интенсивность ∝ q.
-fn jetSample(p: vec3f, time: f32, q: f32) -> vec3f {
+fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
   if (q <= 0.002) { return vec3f(0.0); }
   let ay = abs(p.y);
   if (ay < 0.75 || ay > 30.0) { return vec3f(0.0); }
-  let rho = length(p.xz);
   let w = 0.105 + 0.072 * (ay - 0.75);
   let rc = rho / w;
   if (rc > 3.6) { return vec3f(0.0); }
@@ -635,7 +639,6 @@ fn jetSample(p: vec3f, time: f32, q: f32) -> vec3f {
   let spin = G.p0.z;
   let diskOuter = G.p0.w;
   let dBright = G.p1.x;
-  let dTemp = G.p1.y;
   let fill = G.p1.z;
   let quasar = G.p1.w;
   let explosion = G.p2.y;
@@ -648,12 +651,12 @@ fn jetSample(p: vec3f, time: f32, q: f32) -> vec3f {
   var trans = 1.0;
   var captured = false;
   let shockR = 2.0 + explosion * 26.0;
-  let ringCol = photonRing(p, v, h2, spin, dBright, dTemp, fill, quasar, dust, detail);
 
   for (var i = 0; i < 320; i = i + 1) {
     if (i >= steps) { break; }
     let r2 = dot(p, p);
-    let r = sqrt(r2);
+    let invR = inverseSqrt(r2);
+    let r = r2 * invR;
     if (r < 1.02) { captured = true; break; }
     if (r > 84.0 && dot(p, v) > 0.0) { break; }
 
@@ -672,7 +675,7 @@ fn jetSample(p: vec3f, time: f32, q: f32) -> vec3f {
         let hA = 0.032 + 0.013 * rhoA;
         if (abs(p.y) < hA * 3.0) {
           dl = min(dl, max(hA * 0.6, 0.035));
-          col += diskGlow(p, normalize(v), time, spin, diskOuter, dBright, dTemp, fill, quasar, oct, dust, detail) * dl * trans;
+          col += diskGlow(p, rhoA, normalize(v), time, spin, diskOuter, dBright, fill, quasar, oct, dust, detail) * dl * trans;
         }
       }
     }
@@ -684,18 +687,19 @@ fn jetSample(p: vec3f, time: f32, q: f32) -> vec3f {
         let pc = p + v * tc;
         let rhoC = length(pc.xz);
         if (rhoC < diskOuter && rhoC > 1.0) {
-          let dsk = diskSample(pc, normalize(v), time, spin, diskOuter, dBright, dTemp, fill, quasar, oct, dust, detail);
+          let dsk = diskSample(pc, rhoC, normalize(v), time, spin, diskOuter, dBright, fill, quasar, oct, dust, detail);
           col += dsk.rgb * trans;
           trans *= 1.0 - dsk.a;
         }
       }
     }
 
-    var emit = jetSample(p, time, quasar) * dl;
+    var emit = vec3f(0.0);
     if (quasar > 0.002) {
+      let rhoP = length(p.xz);
+      emit = jetSample(p, rhoP, time, quasar) * dl;
       // Горячая голубая корона у горизонта и подсветка полярной воронки.
       let q2 = quasar * quasar;
-      let rhoP = length(p.xz);
       let halo = exp(-r * 0.50) * 0.024 + exp(-r * 1.25) * 0.078;
       let polar = exp(-rhoP * rhoP * 0.9) * exp(-abs(p.y) * 0.55) * smoothstep(0.7, 1.7, abs(p.y));
       emit += vec3f(0.50, 0.72, 1.0) * halo * quasar * dl;
@@ -709,19 +713,21 @@ fn jetSample(p: vec3f, time: f32, q: f32) -> vec3f {
     if (trans < 0.003) { break; }
 
     // Геодезическая: ньютоновское приближение Шварцшильда в rs=1
-    let a = -1.5 * h2 * p / (r2 * r2 * r);
+    let invR2 = invR * invR;
+    let a = -1.5 * h2 * p * (invR2 * invR2 * invR);
     v += a * dl;
     // увлечение пространства вращением дыры (небольшая поправка)
-    v += cross(vec3f(0.0, 1.0, 0.0), p) * (spin * 0.10 * dl / (r2 * r + 0.6));
+    v += vec3f(p.z, 0.0, -p.x) * (spin * 0.10 * dl / (r2 * r + 0.6));
     p += v * dl;
   }
 
-  // Небо процедурное: считаем всегда, добавляем, только если луч не захвачен.
-  let skyVal = skyProc(normalize(v), oct, detail);
-  if (!captured) {
-    col += skyVal * trans;
+  // Небо и фотонное кольцо считаем только для лучей, где они ещё заметны.
+  if (!captured && trans > 0.0005) {
+    col += skyProc(normalize(v), oct, detail) * trans;
   }
-  col += ringCol * trans;
+  if (trans > 0.003) {
+    col += photonRing(G.camPos.xyz, rd, h2, spin, dBright, fill, quasar, dust, detail) * trans;
+  }
   return vec4f(max(col, vec3f(0.0)), 1.0);
 }
 `;
@@ -775,7 +781,8 @@ fn jetSample(p: vec3f, time: f32, q: f32) -> vec3f {
   let ca = vec2f(cc.x * aspect, cc.y);
   let r = length(ca);
   let ringR = 0.06 + explosion * 0.95;
-  let ring = exp(-pow((r - ringR) / 0.055, 2.0)) * (1.0 - smoothstep(0.68, 1.0, explosion));
+  let rd = (r - ringR) / 0.055;
+  let ring = exp(-rd * rd) * (1.0 - smoothstep(0.68, 1.0, explosion));
   let pulse = smoothstep(0.0, 0.06, explosion) * (1.0 - smoothstep(0.15, 0.85, explosion)) * (1.0 - smoothstep(0.15, 0.95, r));
   let dirC = normalize(ca + vec2f(0.00001, 0.0));
   let wob = dirC * (ring * 0.015 + pulse * 0.006);

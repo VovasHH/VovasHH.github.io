@@ -23,6 +23,7 @@
     play: $('bh-play'), speed: $('bh-speed'), camReset: $('bh-cam-reset'),
     fullscreen: $('bh-fullscreen'), settingsToggle: $('bh-settings-toggle'), settings: $('bh-settings'),
     quality: $('bh-quality'), qualityNote: $('bh-quality-note'), presets: $('bh-presets'),
+    fpsBlock: $('bh-fps-block'), fpsCap: $('bh-fps-cap'), fpsNote: $('bh-fps-note'),
     settingsReset: $('bh-settings-reset'),
     musicVolume: $('bh-set-music'), musicVolumeOut: $('bh-val-music'),
     effectsVolume: $('bh-set-effects'), effectsVolumeOut: $('bh-val-effects'),
@@ -80,15 +81,17 @@
     audioCam.theta = cam.theta; audioCam.phi = cam.phi; audioCam.dist = cam.dist;
     audioCam.orbit = 0; audioCam.orbitDir = 0; audioCam.approach = 0;
   }
+  const coarseDevice = isCoarseDevice();
   const state = {
     renderer: null, rendererKind: '', rendererInfo: null, token: 0, switching: false, fatal: false,
-    ready: false, starting: false, pendingStart: false, viewW: 2, viewH: 2, desktop: !isCoarseDevice(),
+    ready: false, starting: false, pendingStart: false, viewW: 2, viewH: 2, desktop: !coarseDevice,
+    fpsCap: coarseDevice ? 30 : 120,
     muted: false, musicVolume: 0.8, effectsVolume: 0.8,
     qualityMode: 'heavy', resolvedQuality: 'heavy',
     inertia: 1.0,
     fps: 60, fpsFrames: 0, fpsTime: 0,
     warnVisible: false, lowTime: 0, goodTime: 0, grace: 0, cooldownUntil: 0,
-    clock: 0, last: 0, frames: 0,
+    clock: 0, last: 0, nextFrameAt: 0, frames: 0,
     renderCount: 0, frameDirty: false, islandOn: false,
     mapOpen: false, mapWarp: '', mapHint: false, mapAutoPaused: false, mapReturnFocus: null, mapSimShot: null,
     warpCamOffset: 0,
@@ -192,6 +195,59 @@
     if (!opts.silent) {
       toast('Качество: ' + (mode === 'auto' ? 'Авто → ' + QUALITY_LABELS[state.resolvedQuality] : QUALITY_LABELS[state.resolvedQuality]));
     }
+  }
+
+  // ---- Предел FPS ----
+  // На телефонах по умолчанию 30 к/с, переключатель в настройках даёт 60 к/с;
+  // на компьютере предел всегда 120 к/с (переключатель скрыт).
+  const FRAME_TOL_MS = 1.5;
+  function resetFrameClock() {
+    state.last = 0;
+    state.nextFrameAt = 0;
+    state.fpsFrames = 0;
+    state.fpsTime = 0;
+  }
+  function gateFrame(now) {
+    const interval = 1000 / state.fpsCap;
+    if (!state.nextFrameAt) state.nextFrameAt = now;
+    if (now + FRAME_TOL_MS < state.nextFrameAt) return false;
+    const nextDue = state.nextFrameAt + interval;
+    state.nextFrameAt = nextDue > now ? nextDue : now + interval;
+    return true;
+  }
+  function describeFpsCap() {
+    return state.fpsCap >= 60
+      ? '60 к/с — плавнее, но расходует батарею быстрее. Если 60 к/с не держатся, выберите 30 к/с.'
+      : '30 к/с — экономнее для батареи и нагрева. 60 к/с — плавнее, но расходует батарею быстрее.';
+  }
+  function syncFpsUI() {
+    if (!el.fpsBlock) return;
+    el.fpsBlock.hidden = !!state.desktop;
+    if (el.fpsCap) {
+      Array.prototype.forEach.call(el.fpsCap.querySelectorAll('button[data-fps]'), function (b) {
+        const on = Number(b.dataset.fps) === state.fpsCap;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    if (el.fpsNote) el.fpsNote.textContent = describeFpsCap();
+  }
+  function setFpsCap(cap) {
+    if (state.desktop) return false;
+    const n = Number(cap);
+    if (n !== 30 && n !== 60) return false;
+    state.fpsCap = n;
+    state.nextFrameAt = 0;
+    state.fpsFrames = 0;
+    state.fpsTime = 0;
+    state.grace = 0;
+    state.lowTime = 0;
+    state.goodTime = 0;
+    syncFpsUI();
+    state.hudAccum = 1;
+    updateHud(0.2);
+    toast('Предел FPS: ' + n + ' к/с');
+    return true;
   }
 
   // ---- Размеры ----
@@ -412,8 +468,16 @@
   }
   function updateFps(rawDt) {
     if (rawDt > 0.0005 && rawDt < 1.5) {
-      state.fps += (1 / rawDt - state.fps) * 0.08;
+      // Средняя частота кадров окном ~0.5 с: мгновенные 1/rawDt на 144/180-Гц
+      // экранах при лимите 120 дают завышенные 133–136 вместо реальных 120.
+      state.fpsFrames++;
+      state.fpsTime += rawDt;
       state.frames++;
+      if (state.fpsTime >= 0.5) {
+        state.fps = state.fpsFrames / state.fpsTime;
+        state.fpsFrames = 0;
+        state.fpsTime = 0;
+      }
     }
   }
   function showWarn() {
@@ -432,15 +496,17 @@
     if (!active) { state.lowTime = 0; state.goodTime = 0; return; }
     state.grace += dt;
     if (state.grace < 2.5) { state.lowTime = 0; return; }
+    const lowMark = state.fpsCap <= 30 ? state.fpsCap * 0.8 : 27;
+    const goodMark = state.fpsCap <= 30 ? Math.min(42, state.fpsCap * 0.9) : 42;
     const canWarn = state.resolvedQuality === 'medium' || state.resolvedQuality === 'heavy';
-    if (state.fps < 27) {
+    if (state.fps < lowMark) {
       state.goodTime = 0;
       if (!canWarn || state.clock < state.cooldownUntil) return;
       state.lowTime += dt;
       if (state.lowTime >= 3) showWarn();
     } else {
       state.lowTime = Math.max(0, state.lowTime - dt * 0.6);
-      if (state.fps > 42) {
+      if (state.fps > goodMark) {
         state.goodTime += dt;
         if (state.goodTime > 6) { state.cooldownUntil = 0; state.lowTime = 0; state.goodTime = 0; }
       } else {
@@ -635,7 +701,7 @@
     const wasPaused = state.mapAutoPaused;
     state.mapAutoPaused = false;
     if (wasPaused && sim.phase === 'running' && sim.paused) resumeGame();
-    state.last = 0;
+    resetFrameClock();
     const stayPaused = sim.phase === 'running' && sim.paused;
     state.frameDirty = !stayPaused;
     vTheta = 0; vPhi = 0;
@@ -771,7 +837,7 @@
         if (state.mapWarp !== 'in') return;
         state.mapWarp = '';
         setWarpSfx(null);
-        state.last = 0;
+        resetFrameClock();
         // Карта раскрылась статичной под варпом: синхронно возвращаем её
         // полный вид (после зум-кадров renderView) и запускаем анимацию.
         if (state.mapOpen && mapCtrl) {
@@ -1355,6 +1421,13 @@
       setQuality(b.dataset.quality);
     });
   }
+  if (el.fpsCap) {
+    el.fpsCap.addEventListener('click', function (e) {
+      const b = e.target.closest ? e.target.closest('button[data-fps]') : null;
+      if (!b) return;
+      setFpsCap(Number(b.dataset.fps));
+    });
+  }
   if (el.presets) {
     el.presets.addEventListener('click', function (e) {
       const b = e.target.closest ? e.target.closest('button[data-preset]') : null;
@@ -1412,7 +1485,7 @@
       try { audio.sfxMap(null); } catch (e) {}
       syncIsland();
     } else {
-      state.last = 0;
+      resetFrameClock();
       resetAudioMotion();
       if (audio.started && sim.phase !== 'idle' && !sim.paused) { try { audio.resume(); } catch (e) {} }
       syncIsland();
@@ -1434,7 +1507,7 @@
         qualityMode: state.qualityMode, resolvedQuality: state.resolvedQuality,
         inertia: state.inertia,
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
-        fps: state.fps, fatal: state.fatal, warnVisible: state.warnVisible,
+        fps: state.fps, fpsCap: state.fpsCap, fatal: state.fatal, warnVisible: state.warnVisible,
         rendererKind: state.rendererKind, ready: state.ready, starting: state.starting, desktop: state.desktop,
         mapOpen: state.mapOpen, mapWarp: state.mapWarp, mapHint: state.mapHint,
         mapMode: mapCtrl ? mapCtrl.mode : ''
@@ -1461,6 +1534,7 @@
     togglePause: togglePause,
     setSpeed: setSpeed,
     setQuality: function (mode) { setQuality(mode); return state.resolvedQuality; },
+    setFpsCap: setFpsCap,
     setSetting: setSetting,
     applySettings: function (patch) {
       cancelGesture();
@@ -1496,24 +1570,48 @@
   function startLoop() {
     if (loopStarted) return;
     loopStarted = true;
-    state.last = 0;
+    resetFrameClock();
     requestAnimationFrame(loop);
   }
   function loop(now) {
     requestAnimationFrame(loop);
-    if (!state.last) state.last = now;
-    let raw = (now - state.last) / 1000;
-    state.last = now;
-    if (!(raw > 0)) raw = 0;
-    if (raw > 1.5) raw = 1.5;
     if (document.hidden) return;
-    const dt = Math.min(raw, 0.1);
     if (state.fatal || !state.ready) return;
 
     // Варп-переход ведёт кадры сам (собственного rAF у него нет). На живой
     // фазе (отъезд от ЧД / появление ЧД) симуляция продолжает идти, и её
     // свежий кадр сразу уходит в композитор — до очистки WebGL-буфера.
-    if (warpCtrl && warpCtrl.isActive && warpCtrl.isActive()) {
+    const warpActive = !!(warpCtrl && warpCtrl.isActive && warpCtrl.isActive());
+    if (!warpActive) {
+      state.warpCamOffset = 0;
+      setWarpSfx(null);
+      // Карта Галактики открыта (варп завершён или reduced-motion): симуляция,
+      // камера, инерция, звук и рендер стоят, карта крутит свой цикл.
+      if (state.mapOpen) {
+        resetFrameClock();
+        return;
+      }
+      // Пауза: рендер, камера, время и звук полностью остановлены. Одиночный
+      // кадр рисуется сразу по явному действию (настройки/камера/ресайз/фуллскрин/качество).
+      if (sim.phase === 'running' && sim.paused) {
+        resetFrameClock();
+        if (state.frameDirty) {
+          state.frameDirty = false;
+          renderPausedFrame();
+        }
+        return;
+      }
+    }
+
+    if (!gateFrame(now)) return;
+    if (!state.last) state.last = now;
+    let raw = (now - state.last) / 1000;
+    state.last = now;
+    if (!(raw > 0)) raw = 0;
+    if (raw > 1.5) raw = 1.5;
+    const dt = Math.min(raw, 0.1);
+
+    if (warpActive) {
       const info = warpCtrl.tick(dt);
       setWarpSfx({
         dir: warpCtrl.direction === 'out' ? 'out' : 'in',
@@ -1564,22 +1662,6 @@
       return;
     }
 
-    state.warpCamOffset = 0;
-    setWarpSfx(null);
-    // Карта Галактики открыта (варп завершён или reduced-motion): симуляция,
-    // камера, инерция, звук и рендер стоят, карта крутит свой цикл.
-    if (state.mapOpen) return;
-
-    // Пауза: рендер, камера, время и звук полностью остановлены. Одиночный
-    // кадр рисуется только по явному действию (настройки/камера/ресайз/фуллскрин/качество).
-    if (sim.phase === 'running' && sim.paused) {
-      if (state.frameDirty) {
-        state.frameDirty = false;
-        renderPausedFrame();
-      }
-      return;
-    }
-
     updateFps(raw);
     state.clock += dt;
     if (sim.phase === 'idle' && !gesture && !reduceMotion) {
@@ -1604,7 +1686,8 @@
       root: el.map, stage: el.mapStage, canvas: el.mapCanvas,
       closeBtn: el.mapClose, bh: el.mapBh, sun: el.mapSun, info: el.mapInfo,
       quality: function () { return state.resolvedQuality; },
-      coarse: isCoarseDevice(),
+      fpsCap: function () { return state.fpsCap; },
+      coarse: coarseDevice,
       inertia: function () { return state.inertia; },
       force2d: params.get('map') === '2d',
       onMotion: function (m) { try { audio.sfxMap(m); } catch (e) {} },
@@ -1619,6 +1702,7 @@
   syncSettingsUI();
   syncControls();
   syncQualityUI();
+  syncFpsUI();
   syncInertiaUI();
   syncMapHint();
   resizeAll();
@@ -1631,7 +1715,7 @@
   const bootNote = (params.get('renderer') === 'webgl' ? 'WebGL2 выбран параметром адреса. ' : '') +
     'Рендер и звук запустятся по кнопке.';
   setStartMode('ready', 'Запустить симуляцию', bootNote);
-  state.last = 0;
+  resetFrameClock();
   // Ленивый старт: DOM и интерфейс готовы, а рендер, цикл и звук ждут нажатия кнопки.
   if (!state.readySettled) { state.readySettled = true; readyResolve(api); }
 })();
