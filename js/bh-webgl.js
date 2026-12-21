@@ -77,10 +77,12 @@
       if (!disposed && onLost) onLost('webgl context lost');
     }, false);
 
-    function resize(w, h, dpr, qualityKey, desktop) {
+    function resize(w, h, dpr, qualityKey, desktop, renderScale) {
       const key = Object.prototype.hasOwnProperty.call(QUALITY, qualityKey) ? qualityKey : 'heavy';
       qKey = key; q = profileFor(key, desktop);
-      const scale = Math.max(0.5, Math.min(dpr || 1, q.dprCap)) * q.scale;
+      const rs = Number(renderScale);
+      const ds = (isFinite(rs) && rs > 0) ? Math.max(0.5, Math.min(1, rs)) : 1;
+      const scale = Math.max(0.5, Math.min(dpr || 1, q.dprCap)) * q.scale * ds;
       const nw = Math.max(2, Math.round(w * scale));
       const nh = Math.max(2, Math.round(h * scale));
       if (nw === cw && nh === ch) return;

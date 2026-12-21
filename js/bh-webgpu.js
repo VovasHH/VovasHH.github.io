@@ -136,13 +136,15 @@
       sceneView = aView = bView = null;
     }
 
-    function resize(w, h, dpr, qualityKey, desktop) {
+    function resize(w, h, dpr, qualityKey, desktop, renderScale) {
       const key = Object.prototype.hasOwnProperty.call(QUALITY, qualityKey) ? qualityKey : 'heavy';
       const cfg = profileFor(key, desktop);
       const cw = Math.max(2, Math.round(w * Math.max(0.5, Math.min(dpr || 1, cfg.dprCap))));
       const ch = Math.max(2, Math.round(h * Math.max(0.5, Math.min(dpr || 1, cfg.dprCap))));
-      const sw = Math.max(2, Math.round(cw * cfg.scale));
-      const sh = Math.max(2, Math.round(ch * cfg.scale));
+      const rs = Number(renderScale);
+      const ds = (isFinite(rs) && rs > 0) ? Math.max(0.5, Math.min(1, rs)) : 1;
+      const sw = Math.max(2, Math.round(cw * cfg.scale * ds));
+      const sh = Math.max(2, Math.round(ch * cfg.scale * ds));
       const bw = Math.max(2, Math.ceil(sw / cfg.bloomDiv));
       const bh = Math.max(2, Math.ceil(sh / cfg.bloomDiv));
       qKey = key; q = cfg;

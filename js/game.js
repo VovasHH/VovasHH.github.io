@@ -90,6 +90,7 @@
     qualityMode: 'heavy', resolvedQuality: 'heavy',
     inertia: 1.0,
     fps: 60, fpsFrames: 0, fpsTime: 0,
+    renderScale: 1, dynScaleIdx: 0, dynFrames: 0, dynTime: 0, dynLow: 0, dynGood: 0,
     warnVisible: false, lowTime: 0, goodTime: 0, grace: 0, cooldownUntil: 0,
     clock: 0, last: 0, nextFrameAt: 0, frames: 0,
     renderCount: 0, frameDirty: false, islandOn: false,
@@ -186,6 +187,7 @@
     if (!Object.prototype.hasOwnProperty.call(QUALITY_LABELS, mode)) return;
     state.qualityMode = mode;
     state.resolvedQuality = resolveQuality(mode);
+    resetDynamicScale();
     syncQualityUI();
     hideWarn(false);
     state.grace = 0;
@@ -243,11 +245,75 @@
     state.grace = 0;
     state.lowTime = 0;
     state.goodTime = 0;
+    forceFullScale();
     syncFpsUI();
     state.hudAccum = 1;
     updateHud(0.2);
     toast('Предел FPS: ' + n + ' к/с');
     return true;
+  }
+
+  // ---- Динамическое разрешение (render scale) ----
+  // Пока частота стабильна (>= 95% цели), рендер идёт в полном качестве.
+  // При устойчивой просадке ниже 85% цели (~1 с) внутреннее разрешение
+  // ступенчато снижается 1.0 → 0.9 → 0.8 → 0.7; после ~4.5 с стабильной
+  // работы возвращается к 1.0. В паузе, настройках, карте и варпе — всегда 1.0.
+  const DYN_SCALES = [1, 0.9, 0.8, 0.7];
+  const DYN_WINDOW = 0.5;
+  const DYN_DOWN_RATIO = 0.85, DYN_UP_RATIO = 0.95;
+  const DYN_DOWN_WINDOWS = 2, DYN_UP_WINDOWS = 9;
+  function resetDynWindow() {
+    state.dynFrames = 0;
+    state.dynTime = 0;
+    state.dynLow = 0;
+    state.dynGood = 0;
+  }
+  function resetDynamicScale() {
+    state.renderScale = 1;
+    state.dynScaleIdx = 0;
+    resetDynWindow();
+  }
+  function forceFullScale() {
+    const changed = state.renderScale !== 1 || state.dynScaleIdx !== 0;
+    resetDynamicScale();
+    if (changed && state.renderer) resizeAll();
+  }
+  function setDynamicScaleLevel(idx) {
+    const i = clamp(idx | 0, 0, DYN_SCALES.length - 1);
+    if (i === state.dynScaleIdx && state.renderScale === DYN_SCALES[i]) return;
+    state.dynScaleIdx = i;
+    state.renderScale = DYN_SCALES[i];
+    resetDynWindow();
+    if (state.renderer) resizeAll();
+  }
+  function updateDynamicResolution(raw) {
+    if (!(raw > 0.0005) || raw > 0.25) { resetDynWindow(); return; }
+    state.dynFrames++;
+    state.dynTime += raw;
+    if (state.dynTime < DYN_WINDOW) return;
+    const got = state.dynFrames / state.dynTime;
+    state.dynFrames = 0;
+    state.dynTime = 0;
+    const cap = state.fpsCap;
+    if (got < cap * DYN_DOWN_RATIO) {
+      state.dynGood = 0;
+      state.dynLow++;
+      if (state.dynLow >= DYN_DOWN_WINDOWS) {
+        state.dynLow = 0;
+        if (state.dynScaleIdx < DYN_SCALES.length - 1) setDynamicScaleLevel(state.dynScaleIdx + 1);
+      }
+      return;
+    }
+    state.dynLow = 0;
+    if (got >= cap * DYN_UP_RATIO) {
+      state.dynGood++;
+      if (state.dynGood >= DYN_UP_WINDOWS) {
+        state.dynGood = 0;
+        if (state.dynScaleIdx > 0) setDynamicScaleLevel(0);
+      }
+    } else {
+      state.dynGood = 0;
+    }
   }
 
   // ---- Размеры ----
@@ -259,7 +325,7 @@
     state.viewW = w; state.viewH = h;
     const dpr = Math.min(2.5, window.devicePixelRatio || 1);
     if (state.renderer) {
-      state.renderer.resize(w, h, dpr, state.resolvedQuality, state.desktop ? 1 : 0);
+      state.renderer.resize(w, h, dpr, state.resolvedQuality, state.desktop ? 1 : 0, state.renderScale);
       state.frameDirty = true;
     }
   }
@@ -390,6 +456,7 @@
     }
     state.ready = true;
     state.resolvedQuality = resolveQuality(state.qualityMode);
+    resetDynamicScale();
     if (el.renderer) { el.renderer.textContent = rendererLabel(); el.renderer.title = rendererTitle(); }
     resizeAll();
     syncQualityUI();
@@ -613,6 +680,7 @@
   function pauseGame() {
     if (sim.phase !== 'running' || sim.paused) return false;
     sim.paused = true;
+    forceFullScale();
     cancelGesture();
     resetAudioMotion();
     state.grace = 0; state.lowTime = 0; state.goodTime = 0;
@@ -624,6 +692,7 @@
   function resumeGame() {
     if (sim.phase !== 'running' || !sim.paused) return false;
     sim.paused = false;
+    forceFullScale();
     resetAudioMotion();
     state.grace = 0; state.lowTime = 0; state.goodTime = 0;
     try { audio.resume(); } catch (e) {}
@@ -689,6 +758,7 @@
   // фокус на кнопку-подсказку.
   function finishMapClose() {
     state.warpCamOffset = 0;
+    forceFullScale();
     if (warpCtrl && warpCtrl.isActive && warpCtrl.isActive()) {
       try { warpCtrl.cancel(); } catch (e) {}
     }
@@ -773,6 +843,7 @@
   function openMap(trigger) {
     if (!mapAvailable() || state.mapOpen || !mapCtrl) return false;
     try { audio.sfxUnlock(); } catch (e) {}
+    forceFullScale();
     const active = document.activeElement;
     state.mapReturnFocus = (trigger && trigger.focus) ? trigger
       : (active && active !== document.body && el.app && el.app.contains(active)) ? active
@@ -978,6 +1049,7 @@
     if (state.fatal || !state.ready || !state.renderer) return false;
     cancelGesture();
     if (el.start) el.start.hidden = true;
+    resetDynamicScale();
     sim.start();
     state.grace = 0; state.lowTime = 0; state.goodTime = 0;
     state.cooldownUntil = 0;
@@ -1329,6 +1401,7 @@
   function setSettingsOpen(open) {
     if (!el.settings) return;
     el.settings.hidden = !open;
+    if (open) forceFullScale(); else resetDynWindow();
     if (el.settingsToggle) {
       el.settingsToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
       el.settingsToggle.classList.toggle('is-active', open);
@@ -1485,6 +1558,7 @@
       try { audio.sfxMap(null); } catch (e) {}
       syncIsland();
     } else {
+      forceFullScale();
       resetFrameClock();
       resetAudioMotion();
       if (audio.started && sim.phase !== 'idle' && !sim.paused) { try { audio.resume(); } catch (e) {} }
@@ -1507,7 +1581,7 @@
         qualityMode: state.qualityMode, resolvedQuality: state.resolvedQuality,
         inertia: state.inertia,
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
-        fps: state.fps, fpsCap: state.fpsCap, fatal: state.fatal, warnVisible: state.warnVisible,
+        fps: state.fps, fpsCap: state.fpsCap, renderScale: state.renderScale, fatal: state.fatal, warnVisible: state.warnVisible,
         rendererKind: state.rendererKind, ready: state.ready, starting: state.starting, desktop: state.desktop,
         mapOpen: state.mapOpen, mapWarp: state.mapWarp, mapHint: state.mapHint,
         mapMode: mapCtrl ? mapCtrl.mode : ''
@@ -1571,6 +1645,7 @@
     if (loopStarted) return;
     loopStarted = true;
     resetFrameClock();
+    resetDynWindow();
     requestAnimationFrame(loop);
   }
   function loop(now) {
@@ -1663,6 +1738,8 @@
     }
 
     updateFps(raw);
+    if (!el.settings || el.settings.hidden) updateDynamicResolution(raw);
+    else resetDynWindow();
     state.clock += dt;
     if (sim.phase === 'idle' && !gesture && !reduceMotion) {
       camT.theta += dt * 0.03;
