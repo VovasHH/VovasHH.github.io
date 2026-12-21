@@ -477,6 +477,14 @@ void main() {
     const scale = clamp(1600000 / pixels, 0.5, 1.15) * (coarse ? 0.8 : 1);
     return Math.max(2500, Math.round(base * scale / 250) * 250);
   }
+  // Адаптивный множитель бюджета (0.4…1.0) из js/bh-map.js: при 1.0 бюджет
+  // совпадает с budgetFor() бит-в-бит, иначе — шаг 250, но не меньше 2000
+  // (нижняя граница buildParticles, чтобы частицы оставались видимыми).
+  function scaleBudget(base, scale) {
+    const s = Number(scale);
+    if (!(s > 0) || s >= 1) return base;
+    return Math.max(2000, Math.round(base * clamp(s, 0.4, 1) / 250) * 250);
+  }
 
   function create(canvas, opts) {
     opts = opts || {};
@@ -663,7 +671,7 @@ void main() {
       lastError = String((err && err.message) || err);
       return null;
     }
-    function resize(w, h, dpr, quality, coarse) {
+    function resize(w, h, dpr, quality, coarse, scale) {
       if (destroyed) return null;
       const dd = Math.min(2, dpr || 1);
       const cw = Math.max(2, Math.round(w * dd)), ch = Math.max(2, Math.round(h * dd));
@@ -674,10 +682,11 @@ void main() {
         if (!resizeTargets(cw, ch)) { curW = 0; curH = 0; return null; }
         curW = cw; curH = ch;
       }
-      const budget = budgetFor(quality, w, h, dpr, coarse);
-      if (budget !== curBudget || quality !== curQuality || !!coarse !== curCoarse || !layers) {
+      const q = quality || 'heavy';
+      const budget = scaleBudget(budgetFor(q, w, h, dpr, coarse), scale);
+      if (budget !== curBudget || q !== curQuality || !!coarse !== curCoarse || !layers) {
         rebuildParticles(budget);
-        curBudget = budget; curQuality = quality || 'heavy'; curCoarse = !!coarse;
+        curBudget = budget; curQuality = q; curCoarse = !!coarse;
       }
       return { particles: curCount, budget: curBudget, quality: curQuality };
     }

@@ -310,12 +310,88 @@
     }
     function switchTo2d() {
       force2d = true;
+      resetBudgetAdapt();
       if (backendKind === 'gl' && backend && backend.destroy) {
         try { backend.destroy(); } catch (e) {}
       }
       backend = null; backendKind = ''; ctx = null; sprites = null; galaxy = null;
       replaceCanvas();
       ensureInit();
+    }
+
+    function resetBudgetWindow() {
+      adaptFrames = 0; adaptTime = 0; adaptLow = 0; adaptGood = 0; adaptMiss = 0; budgetPrevAt = 0;
+    }
+    function resetBudgetAdapt() {
+      budgetScaleIdx = 0;
+      budgetScale = 1;
+      adaptCap = -1;
+      resetBudgetWindow();
+    }
+    function setBudgetScale(idx, apply) {
+      const i = clamp(idx | 0, 0, BUDGET_SCALES.length - 1);
+      budgetScaleIdx = i;
+      budgetScale = BUDGET_SCALES[i];
+      resetBudgetWindow();
+      if (apply) resize();
+    }
+    function budgetTargetFps(cap) {
+      const est = rafPeriod > 0 ? 1 / rafPeriod : 0;
+      if (cap > 0 && cap <= 60) return cap;
+      const top = cap > 0 ? cap : 240;
+      if (est > 0) return Math.min(top, Math.max(60, est));
+      return cap > 0 ? Math.min(cap, 60) : 60;
+    }
+    function updateBudgetAdapt(now) {
+      if (backendKind !== 'gl') return;
+      const cap = lastFpsCap;
+      if (cap !== adaptCap) {
+        adaptCap = cap;
+        if (budgetScaleIdx !== 0) setBudgetScale(0, true);
+        else resetBudgetWindow();
+      }
+      const target = budgetTargetFps(cap);
+      if (!(target > 1)) { budgetPrevAt = 0; adaptFrames = 0; adaptTime = 0; return; }
+      if (!budgetPrevAt) { budgetPrevAt = now; return; }
+      const fdt = (now - budgetPrevAt) / 1000;
+      budgetPrevAt = now;
+      // Вкладка скрыта или цикл прервался (пауза/сон) — окно замера сбрасываем.
+      if (document.hidden || fdt > 1.0) { resetBudgetWindow(); return; }
+      if (!(fdt > 0)) return;
+      adaptFrames++;
+      adaptTime += fdt;
+      if (adaptTime < BUDGET_WINDOW) return;
+      const fps = adaptFrames / adaptTime;
+      adaptFrames = 0; adaptTime = 0;
+      if (fps < target * BUDGET_DOWN_RATIO) {
+        adaptLow++;
+        // Одиночное подвисание (GC, смена вкладки) серию хороших окон не
+        // обнуляет; при повторных сбоях серия начинается заново. Пока серии
+        // нет (adaptGood = 0), сбой её и так не обнуляет.
+        if (adaptGood > 0) {
+          adaptMiss++;
+          if (adaptMiss > BUDGET_UP_MISSES) adaptGood = 0;
+        }
+        if (adaptLow >= BUDGET_DOWN_WINDOWS) {
+          adaptLow = 0;
+          adaptGood = 0;
+          adaptMiss = 0;
+          if (budgetScaleIdx < BUDGET_SCALES.length - 1) setBudgetScale(budgetScaleIdx + 1, true);
+        }
+        return;
+      }
+      adaptLow = 0;
+      if (fps >= target * BUDGET_UP_RATIO) {
+        adaptGood++;
+        if (adaptGood >= BUDGET_UP_WINDOWS) {
+          adaptGood = 0;
+          adaptMiss = 0;
+          if (budgetScaleIdx > 0) setBudgetScale(0, true);
+        }
+      } else {
+        adaptGood = 0;
+        adaptMiss = 0;
+      }
     }
 
     const reduceQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -330,6 +406,26 @@
     let last = 0;
     let nextFrameAt = 0;
     let lastFpsCap = currentFpsCap();
+    // ---- Адаптивный бюджет частиц карты ----
+    // Если карта устойчиво не держит целевой FPS (ниже 85% цели два окна
+    // подряд, ~1.2 с), бюджет частиц ступенчато снижается 1 → 0.85 → 0.7 →
+    // 0.55 → 0.4; после ~4.8 с стабильной частоты (>= 95% цели; один разовый
+    // сбой замера серию не обнуляет) возвращается к 1.0.
+    // Цель — лимит FPS карты, но не выше частоты обновления экрана (на
+    // мониторе 60 Гц при лимите 120 цель — 60 к/с, а не 120).
+    const BUDGET_SCALES = [1, 0.85, 0.7, 0.55, 0.4];
+    const BUDGET_WINDOW = 0.6;
+    const BUDGET_DOWN_WINDOWS = 2;
+    const BUDGET_UP_WINDOWS = 8;
+    const BUDGET_UP_MISSES = 1;   // допустимые сбои замера за серию восстановления
+    const BUDGET_DOWN_RATIO = 0.85, BUDGET_UP_RATIO = 0.95;
+    let budgetScaleIdx = 0;
+    let budgetScale = 1;
+    let lastBudgetScale = 1;   // множитель, с которым реально построен backend
+    let adaptCap = -1;
+    let adaptFrames = 0, adaptTime = 0, adaptLow = 0, adaptGood = 0, adaptMiss = 0;
+    let budgetPrevAt = 0;
+    let lastRafAt = 0, rafPeriod = 0;
     let W = 2, H = 2, DPR = 1, cx = 1, cy = 1, R = 100, S = 1;
     let rot = 0, rotT = 0, tilt = BASE_TILT, tiltTarget = BASE_TILT;
     let vRot = 0, vTilt = 0;   // угловые скорости цели после отпускания
@@ -370,7 +466,10 @@
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const q = currentQuality();
       const coarse = currentCoarse();
-      if (w === W && h === H && dpr === DPR && q === lastQuality && coarse === lastCoarse && backend) return;
+      const changed = w !== W || h !== H || dpr !== DPR || q !== lastQuality || coarse !== lastCoarse || !backend;
+      // Смена размера/качества/DPI сбрасывает адаптивный множитель бюджета.
+      if (changed) resetBudgetAdapt();
+      if (!changed && (backendKind !== 'gl' || budgetScale === lastBudgetScale)) return;
       W = w; H = h; DPR = dpr; lastQuality = q; lastCoarse = coarse;
       cx = w / 2; cy = h / 2;
       R = Math.max(40, Math.min(w * 0.42, h * 0.46));
@@ -378,11 +477,13 @@
       markerLast.bh = ''; markerLast.sun = '';
       if (backendKind === 'gl') {
         let res = null;
-        try { res = backend.resize(w, h, dpr, q, coarse); } catch (e) { res = null; }
+        try { res = backend.resize(w, h, dpr, q, coarse, budgetScale); } catch (e) { res = null; }
         if (!res) {
           // WebGL не смог пересоздать таргеты — дальше рисуем 2D.
           switchTo2d();
           size2d();
+        } else {
+          lastBudgetScale = budgetScale;
         }
       } else {
         size2d();
@@ -778,6 +879,12 @@
     function frame(now) {
       if (!isOpen) return;
       raf = requestAnimationFrame(frame);
+      // Оценка периода обновления экрана по rAF (нужна как потолок цели FPS).
+      if (lastRafAt > 0) {
+        const rd = (now - lastRafAt) / 1000;
+        if (rd > 0.002 && rd < 0.1) rafPeriod = rafPeriod > 0 ? rafPeriod + (rd - rafPeriod) * 0.15 : rd;
+      }
+      lastRafAt = now;
       // Предел FPS карты читаем каждый кадр (30/60 на телефоне, 120 на ПК).
       const cap = currentFpsCap();
       lastFpsCap = cap;
@@ -791,6 +898,7 @@
         nextFrameAt = 0;
       }
       if (W <= 2 || H <= 2) resize();
+      updateBudgetAdapt(now);
       if (!last) last = now;
       let dt = (now - last) / 1000;
       last = now;
@@ -846,6 +954,7 @@
       if (!ensureInit()) return false;
       if (isOpen) return true;
       isOpen = true;
+      resetBudgetAdapt();
       root.hidden = false;
       resize();
       rot = 0; rotT = 0; tilt = BASE_TILT; tiltTarget = BASE_TILT;
@@ -856,7 +965,8 @@
       setInfo('');
       setDraggingClass(false);
       markerLast.bh = ''; markerLast.sun = '';
-      last = 0; nextFrameAt = 0; lastFpsCap = currentFpsCap(); forceDraw = true;
+      last = 0; nextFrameAt = 0; lastRafAt = 0; rafPeriod = 0;
+      lastFpsCap = currentFpsCap(); forceDraw = true;
       draw();
       forceDraw = false;
       emitMotion(0, 0);
@@ -870,6 +980,8 @@
       if (!isOpen || raf) return false;
       last = 0;
       nextFrameAt = 0;
+      lastRafAt = 0; rafPeriod = 0;
+      resetBudgetWindow();
       lastFpsCap = currentFpsCap();
       forceDraw = true;
       raf = requestAnimationFrame(frame);
@@ -881,6 +993,8 @@
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
       drag = null; dragging = false; hover = false; focusMarker = false;
       vRot = 0; vTilt = 0;
+      resetBudgetAdapt();
+      lastRafAt = 0; rafPeriod = 0;
       setDraggingClass(false);
       root.hidden = true;
       emitMotion(null);
@@ -945,7 +1059,8 @@
       const h = Math.max(2, (fh > 0 && isFinite(fh)) ? Math.round(fh) : (H > 2 ? H : (stage.clientHeight || 2)));
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const wasOpen = isOpen;
-      const resized = w !== W || h !== H || dpr !== DPR || !backend;
+      const resized = w !== W || h !== H || dpr !== DPR || !backend ||
+        (backendKind === 'gl' && budgetScale !== lastBudgetScale);
       if (resized) {
         // resize() работает только при открытой карте; на время подгонки
         // размеров под вьюпорт флаг открываем и сразу возвращаем.
@@ -1067,6 +1182,7 @@
       get mode() { return backendKind || '2d'; },
       get particles() { return backendKind === 'gl' && backend ? backend.particles : 0; },
       get budget() { return backendKind === 'gl' && backend ? backend.budget : 0; },
+      get particleScale() { return budgetScale; },
       get quality() { return backend && backend.quality ? backend.quality : lastQuality; },
       get fpsCap() { return lastFpsCap; },
       get angle() { return rot; },
