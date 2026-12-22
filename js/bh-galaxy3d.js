@@ -268,6 +268,17 @@ void main() {
   outColor = vec4(col, 1.0);
 }`;
 
+  // Блит кэша фона 1:1: texelFetch возвращает точные значения текстуры, поэтому
+  // перенос в сцену (RGBA16F→RGBA16F или RGBA8→RGBA8) бит-в-бит совпадает с
+  // процедурным FS_BG, посчитанным в каждом кадре.
+  const FS_BG_BLIT = `#version 300 es
+precision highp float;
+uniform sampler2D uTex;
+out vec4 outColor;
+void main() {
+  outColor = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0);
+}`;
+
   // Аналитическое свечение галактики: балдж (круглый на экране), бар, диск и
   // логарифмические рукава в плоскости диска + мягкие пылевые полосы.
   const FS_GLOW = `#version 300 es
@@ -501,7 +512,8 @@ void main() {
 
     let destroyed = false;
     let hdr = false;
-    let scene = null, bloomA = null, bloomB = null;
+    let scene = null, bloomA = null, bloomB = null, bgCache = null;
+    let bgDirty = true, bgRebuilds = 0;
     let quad = null;
     let layers = null;
     let progs = null;
@@ -569,17 +581,21 @@ void main() {
       try { gl.deleteFramebuffer(t.fbo); gl.deleteTexture(t.tex); } catch (e) {}
     }
     function resizeTargets(cw, ch) {
-      dropTarget(scene); dropTarget(bloomA); dropTarget(bloomB);
-      scene = null; bloomA = null; bloomB = null;
+      dropTarget(scene); dropTarget(bloomA); dropTarget(bloomB); dropTarget(bgCache);
+      scene = null; bloomA = null; bloomB = null; bgCache = null;
       scene = makeTarget(cw, ch, hdr);
       if (!scene && hdr) { hdr = false; scene = makeTarget(cw, ch, false); }
       if (!scene) return false;
+      // Кэш статичного фона: тот же формат, что у сцены (HDR → RGBA16F), и тот
+      // же размер, поэтому блит 1:1 бит-в-бит совпадает с процедурным фоном.
+      bgCache = makeTarget(cw, ch, hdr);
+      bgDirty = true;
       const bw = Math.max(4, Math.round(cw / 4)), bh = Math.max(4, Math.round(ch / 4));
       bloomA = makeTarget(bw, bh, hdr);
       bloomB = makeTarget(bw, bh, hdr);
       if (!bloomA || !bloomB) {
-        dropTarget(scene); dropTarget(bloomA); dropTarget(bloomB);
-        scene = bloomA = bloomB = null;
+        dropTarget(scene); dropTarget(bloomA); dropTarget(bloomB); dropTarget(bgCache);
+        scene = bloomA = bloomB = bgCache = null;
         return false;
       }
       return true;
@@ -630,14 +646,15 @@ void main() {
 
     function cleanup() {
       dropLayers();
-      dropTarget(scene); dropTarget(bloomA); dropTarget(bloomB);
-      scene = bloomA = bloomB = null;
+      dropTarget(scene); dropTarget(bloomA); dropTarget(bloomB); dropTarget(bgCache);
+      scene = bloomA = bloomB = bgCache = null;
       if (quad) { try { gl.deleteVertexArray(quad.vao); gl.deleteBuffer(quad.vbo); } catch (e) {} quad = null; }
       if (progs) { for (const k in progs) dropProg(progs[k]); progs = null; }
     }
     try {
       progs = {
         bg: makeProg(VS_QUAD, FS_BG),
+        bgBlit: makeProg(VS_QUAD, FS_BG_BLIT),
         glow: makeProg(VS_QUAD, FS_GLOW),
         points: makeProg(VS_POINT, FS_POINT),
         bgStars: makeProg(VS_BGSTAR, FS_POINT),
@@ -729,10 +746,35 @@ void main() {
       gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fbo);
       gl.viewport(0, 0, cw, ch);
       gl.disable(gl.BLEND);
-      gl.useProgram(progs.bg.p);
-      gl.uniform2f(U(progs.bg, 'uRes'), cw, ch);
-      useQuad();
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      if (bgCache) {
+        // Фон зависит только от размера кадра: процедурный шейдер считается один
+        // раз в кэш-текстуру (после resize), каждый кадр — блит 1:1 из кэша.
+        if (bgDirty) {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, bgCache.fbo);
+          gl.viewport(0, 0, bgCache.w, bgCache.h);
+          gl.useProgram(progs.bg.p);
+          gl.uniform2f(U(progs.bg, 'uRes'), bgCache.w, bgCache.h);
+          useQuad();
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          bgDirty = false;
+          bgRebuilds++;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fbo);
+          gl.viewport(0, 0, cw, ch);
+        }
+        gl.useProgram(progs.bgBlit.p);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, bgCache.tex);
+        gl.uniform1i(U(progs.bgBlit, 'uTex'), 0);
+        useQuad();
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      } else {
+        gl.useProgram(progs.bg.p);
+        gl.uniform2f(U(progs.bg, 'uRes'), cw, ch);
+        useQuad();
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
 
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
@@ -874,7 +916,7 @@ void main() {
         }
         out.samples = samples; out.lit = lit; out.stride = stride;
         out.mean = samples ? sum / samples : 0;
-        out.hdr = hdr; out.frames = frames; out.particles = curCount;
+        out.hdr = hdr; out.frames = frames; out.particles = curCount; out.bgRebuilds = bgRebuilds;
       } catch (e) { out.err = String(e); }
       return out;
     }
