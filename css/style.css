@@ -777,7 +777,7 @@ button { font-family: inherit; }
 }
 .works-section .filters { flex: none; }
 .works-section .feed-grid { flex: none; align-content: start; }
-/* Дополнительные листы без фильтров: одна сетка по центру экрана. */
+/* Дополнительные листы: тот же блок «фильтры + сетка» по центру экрана. */
 .works-section--more { justify-content: center; }
 
 .filters {

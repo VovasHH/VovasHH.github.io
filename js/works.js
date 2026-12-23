@@ -43,8 +43,11 @@
       : state.posts.filter((p) => p.category === state.filter);
   }
 
-  function buildFilters() {
-    filtersEl.innerHTML = '';
+  // Кнопки фильтров одинаковы на первом и дополнительных листах: те же
+  // категории, счётчики, активный класс и aria-pressed; клик с любого листа
+  // переключает фильтр и возвращает к началу работ (первый лист, scene 1).
+  function fillFilters(container) {
+    container.innerHTML = '';
     FILTERS.forEach((f) => {
       const count = f.key === 'all' ? state.posts.length : state.posts.filter((p) => p.category === f.key).length;
       const btn = document.createElement('button');
@@ -55,7 +58,19 @@
       btn.appendChild(document.createTextNode(f.label));
       btn.appendChild(Site.el('span', 'count', String(count)));
       btn.addEventListener('click', () => setFilter(f.key));
-      filtersEl.appendChild(btn);
+      container.appendChild(btn);
+    });
+  }
+
+  function buildFilters() {
+    fillFilters(filtersEl);
+  }
+
+  function syncFilterButtons() {
+    document.querySelectorAll('.works-section .filters .filter').forEach((b) => {
+      const active = b.dataset.filter === state.filter;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
   }
 
@@ -149,13 +164,21 @@
     const section = document.createElement('section');
     section.className = 'container works-section works-section--more';
 
+    // Копия блока фильтров без дублирования id="filters".
+    const filters = document.createElement('div');
+    filters.className = 'filters';
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', 'Фильтр по категориям');
+    fillFilters(filters);
+
     const feed = document.createElement('div');
     feed.className = 'feed-grid';
 
+    section.appendChild(filters);
     section.appendChild(feed);
     body.appendChild(section);
     scene.appendChild(body);
-    return { scene, feed };
+    return { scene, feed, filters };
   }
 
   function syncEdge(scene, preserve) {
@@ -206,17 +229,21 @@
       Site.initReveal(built.feed);
     }
 
+    // Все копии фильтров (первый лист и дополнительные) держим синхронными.
+    syncFilterButtons();
     syncEdge(target, preserve);
   }
 
   function setFilter(key) {
-    if (state.filter === key) return;
+    if (state.filter === key) {
+      // Уже выбранный фильтр на дополнительном листе: не пересобираем ленту,
+      // а возвращаемся в спокойную зону первого листа работ (scene 1).
+      syncEdge(1);
+      if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+      return;
+    }
     state.filter = key;
-    filtersEl.querySelectorAll('.filter').forEach((b) => {
-      const active = b.dataset.filter === key;
-      b.classList.toggle('is-active', active);
-      b.setAttribute('aria-pressed', String(active));
-    });
+    syncFilterButtons();
     updateVisible();
     renderPages(1);
     if (location.hash) history.replaceState(null, '', location.pathname + location.search);
@@ -288,11 +315,7 @@
     if (idx === -1) {
       if (!state.posts.some((p) => p.id === id)) return;
       state.filter = 'all';
-      filtersEl.querySelectorAll('.filter').forEach((b) => {
-        const active = b.dataset.filter === 'all';
-        b.classList.toggle('is-active', active);
-        b.setAttribute('aria-pressed', String(active));
-      });
+      syncFilterButtons();
       updateVisible();
       renderPages(1);
       idx = state.visible.findIndex((p) => p.id === id);

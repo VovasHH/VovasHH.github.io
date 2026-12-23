@@ -30,6 +30,9 @@
 // `cosmicedge:change` на window при смене состояния сцен. preserve: true —
 // сохранить текущую позицию (портал/точку спокойной зоны) после пересборки
 // сцен (resize, смена числа листов works), а не прыгать в начало сцены scene.
+// isSceneVisible(el) для элемента (например, области симуляции #bh-app)
+// проверяет, что область не накрыта целиком ни одним соседним порталом:
+// важна именно область элемента, а не весь лист сцены.
 (function () {
   'use strict';
 
@@ -80,6 +83,13 @@
   const ITEM_CLEAR_PX = 24;
   // Запас для кликов по листу на нижнем разломе (гистерезис у кромки подвала).
   const FOOT_CLEAR_PX = 24;
+  // Автопауза игры (isSceneVisible): область симуляции считается накрытой,
+  // только когда кромка портала вышла за её пределы целиком (с запасом
+  // PAUSE_HIDE_PX), а снова видимой — когда кромка отступила внутрь области на
+  // PAUSE_SHOW_PX. Гистерезис не даёт «дыханию» рваной кромки в покое дёргать
+  // паузу.
+  const PAUSE_HIDE_PX = 2;
+  const PAUSE_SHOW_PX = 12;
   // Обрезка контента входящей сцены по точной рваной кромке: шаг 2 px
   // (128…960 точек), без запаса вниз — граница контента совпадает с S = 0
   // шейдера (в 2D-фолбэке — с geo.yAt), а мелкие расхождения перекрывает
@@ -1033,6 +1043,10 @@
   let itemsTimer = 0;
   let mutationObs = null;
   let bhAppEl = null;
+  // Отслеживаемые области (isSceneVisible(el)): для них tick пересчитывает
+  // видимость по точной кромке порталов и шлёт cosmicedge:change, даже если
+  // состояния самих сцен (revealed/left) не поменялись.
+  const watchers = [];
 
   function rawScroll() {
     return window.pageYOffset || root.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
@@ -1428,6 +1442,7 @@
         q: 0, p: 0, done: false, active: false,
         time: 0, lastKey: null, drawTs: 0, drawn2d: false,
         edgeT: view.h + 400, tops: null, raggedClip: null,
+        edge: null, edgeN: 0, edgeW: 0,
         items: null, itemBlocked: [], itemPe: [], itemRects: null
       });
     }
@@ -1461,6 +1476,7 @@
       p.edgeT = view.h + 400;
       p.tops = null;
       p.raggedClip = null;
+      p.edge = null; p.edgeN = 0; p.edgeW = 0;
       p.itemRects = null;
       p.q = 0; p.p = 0; p.done = false; p.active = false;
     }
@@ -1668,6 +1684,39 @@
   }
 
   // Чётный портал (тёмная → светлая): drawTurn, uCover = 0.
+  // Копия точной кромки портала (S = 0) для проверки покрытия области
+  // симуляции в isSceneVisible: движок переиспользует свой буфер edgeF между
+  // кадрами, поэтому храним собственную копию.
+  function storePortalEdge(p, edge, n, w) {
+    if (!edge || !n || !(w > 0)) {
+      p.edge = null; p.edgeN = 0; p.edgeW = 0;
+      return;
+    }
+    if (!p.edge || p.edge.length !== n) p.edge = new Float32Array(n);
+    p.edge.set(edge);
+    p.edgeN = n;
+    p.edgeW = w;
+  }
+  function storePortalEdgeConst(p, w, y) {
+    const n = Math.max(CLIP_MIN_PTS, Math.min(CLIP_MAX_PTS, Math.round(w / CLIP_STEP_PX) + 1));
+    if (!p.edge || p.edge.length !== n) p.edge = new Float32Array(n);
+    p.edge.fill(y);
+    p.edgeN = n;
+    p.edgeW = w;
+  }
+  function storePortalEdge2D(p, w, getY) {
+    const n = Math.max(CLIP_MIN_PTS, Math.min(CLIP_MAX_PTS, Math.round(w / CLIP_STEP_PX) + 1));
+    if (!p.edge || p.edge.length !== n) p.edge = new Float32Array(n);
+    for (let j = 0; j < n; j++) {
+      const x = (j / (n - 1)) * w;
+      let y = getY(x);
+      if (typeof y !== 'number' || !isFinite(y)) y = view.h + 400;
+      p.edge[j] = y;
+    }
+    p.edgeN = n;
+    p.edgeW = w;
+  }
+
   function drawTurnActive(p, q, pr, dt) {
     const w = p.w, h = p.h, dpr = p.dpr;
     const reduce = reduceMotion;
@@ -1697,6 +1746,7 @@
       p.edgeT = res && typeof res.edgeT === 'number' && isFinite(res.edgeT) ? res.edgeT : h + 400;
       p.tops = res && res.rangeTops ? res.rangeTops : null;
       p.raggedClip = clipFromResult(res, w, h);
+      storePortalEdge(p, res && res.edge, res && res.edgeN, (res && res.edgeW) || w);
       p.drawn2d = false;
       return;
     }
@@ -1719,6 +1769,7 @@
       p.edgeT = -1e5;
       p.tops = null;
       p.raggedClip = '';
+      storePortalEdgeConst(p, w, -1e5);
       return;
     }
     if (fadeIn <= 0.001) {
@@ -1727,6 +1778,7 @@
       p.edgeT = h + 400;
       p.tops = null;
       p.raggedClip = null;
+      storePortalEdgeConst(p, w, h + 400);
       return;
     }
     const AMP = view.amp, SH = view.spike;
@@ -1737,6 +1789,7 @@
     p.edgeT = geo.insideMaxY + 8;
     p.tops = seamRangeTops2D(geo, ranges);
     p.raggedClip = buildRaggedClip(w, h, geo.yAt);
+    storePortalEdge2D(p, w, geo.yAt);
     const morphP = reduce ? 0.5 : pr;
     const octx = beginOverlay2D(p);
     if (!octx) {
@@ -1778,12 +1831,16 @@
     const E = (h + view.lead) - pr * (h + view.lead + view.reach);
     const ranges = portalItemRanges(p);
     const fadeIn = portalFadeIn(pr);
+    // Плавное затухание эффектов кромки, звёзд overlay и обломков к концу
+    // прохода (как в drawTurn): к done остаётся чистый cosmicBg, поэтому
+    // звёздное поле overlay гаснет постепенно, а не скачком в момент done.
+    const fade = 1 - smoothstep(pr, 0.94, 0.995);
     const engine = ensurePortalEngine(p);
     if (engine) {
       const o = {
         w: w, h: h, dpr: dpr, seed: p.seed,
         bg: null, bgTop: 0, bgH: h,
-        q: q, p: pr, E: E, amp: view.amp, fade: 1, fadeIn: fadeIn,
+        q: q, p: pr, E: E, amp: view.amp, fade: fade, fadeIn: fadeIn,
         T: T, reduce: reduce, dt: dt || 16.7,
         noteX0: 0, noteX1: 0, ranges: ranges
       };
@@ -1800,6 +1857,7 @@
       p.edgeT = res && typeof res.edgeT === 'number' && isFinite(res.edgeT) ? res.edgeT : h + 400;
       p.tops = res && res.rangeTops ? res.rangeTops : null;
       p.raggedClip = clipFromResult(res, w, h);
+      storePortalEdge(p, res && res.edge, res && res.edgeN, (res && res.edgeW) || w);
       p.drawn2d = false;
       return;
     }
@@ -1809,6 +1867,24 @@
     p.drawn2d = true;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    if (fade <= 0.001) {
+      if (overlay && overlay.owner === p.i) clearOverlay();
+      paintCosmic2D(ctx, w, h);
+      p.edgeT = -1e5;
+      p.tops = null;
+      p.raggedClip = '';
+      storePortalEdgeConst(p, w, -1e5);
+      return;
+    }
+    if (fadeIn <= 0.001) {
+      if (overlay && overlay.owner === p.i) clearOverlay();
+      ctx.clearRect(0, 0, w, h);
+      p.edgeT = h + 400;
+      p.tops = null;
+      p.raggedClip = null;
+      storePortalEdgeConst(p, w, h + 400);
+      return;
+    }
     const AMP = view.amp, SH = view.spike;
     const step = w > 760 ? 3 : 2.6;
     const geo = buildTear({
@@ -1817,8 +1893,9 @@
     p.edgeT = geo.yMax + 8;
     p.tops = seamRangeTops2D(geo, ranges);
     p.raggedClip = buildRaggedClip(w, h, geo.yAt);
+    storePortalEdge2D(p, w, geo.yAt);
     const morphP = reduce ? 0.5 : pr;
-    const leakK = 1;
+    const leakK = fade;
 
     const paintEffects = function (c, overlayPass) {
       paintTear(c, {
@@ -1838,12 +1915,15 @@
       ctx.clip();
       paintCosmic2D(ctx, w, h);
       ctx.restore();
+      ctx.save();
+      ctx.globalAlpha = fade;
       paintEffects(ctx);
+      ctx.restore();
       fadeCanvas(ctx, w, h, fadeIn);
       return;
     }
     // 2D-фолбэк с overlay: непрозрачный космос — под входящей сценой, свет и
-    // крошка у кромки — поверх её контента.
+    // крошка у кромки — поверх её контента; эффекты гаснут вместе с fade.
     ctx.save();
     traceBelowTear(ctx, geo, h);
     ctx.clip();
@@ -1852,7 +1932,7 @@
     fadeCanvas(ctx, w, h, fadeIn);
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     paintEffects(octx, true);
-    fadeCanvas(octx, w, h, fadeIn);
+    fadeCanvas(octx, w, h, fadeIn * fade);
   }
 
   // Завершённый cover-портал: холст остаётся под входящей тёмной сценой её
@@ -1900,10 +1980,12 @@
         p.tops = null;
       }
       p.raggedClip = null;
+      p.edge = null; p.edgeN = 0; p.edgeW = 0;
       return true;
     }
     if (!ensurePortalSize(p)) {
       if (overlay && overlay.owner === p.i) clearOverlay();
+      p.edge = null; p.edgeN = 0; p.edgeW = 0;
       return false;
     }
     if (p.isCover) drawCoverActive(p, q, pr, dt);
@@ -2022,12 +2104,31 @@
       updatePortalItems(p, p.active);
     }
 
+    // Видимость отслеживаемых областей: пауза игры зависит от того, накрыта ли
+    // область симуляции целиком, а не от состояния всего листа сцены.
+    let watchChanged = false;
+    for (let wq = 0; wq < watchers.length; wq++) {
+      const wt = watchers[wq];
+      const before = wt.hidden;
+      const sc = scenes[wt.idx];
+      let hidden;
+      if (!wt.el || !wt.el.isConnected || !sc || !(sc.el === wt.el || sc.el.contains(wt.el))) {
+        hidden = false;
+      } else {
+        hidden = targetHiddenAt(wt.idx, targetBox(wt.el), before);
+      }
+      if (hidden !== before) {
+        wt.hidden = hidden;
+        watchChanged = true;
+      }
+    }
+
     let sig = 'c' + cur + ':' + scenes.length;
     for (let k = 0; k < states.length; k++) {
       const st = states[k];
       sig += '|' + (st.visible ? '1' : '0') + (st.revealed ? '1' : '0') + (st.entered ? '1' : '0') + (st.left ? '1' : '0') + (st.on ? '1' : '0');
     }
-    if (sig !== lastEventSig) {
+    if (sig !== lastEventSig || watchChanged) {
       lastEventSig = sig;
       dispatchChange(cur, states);
     }
@@ -2045,11 +2146,93 @@
     }
   }
 
+  // ---------- Видимость области сцены (автопауза игры) ----------
+  // Портал p хранит точную кромку (S = 0) в p.edge: отсчёт x = j/(n-1) * p.edgeW
+  // в CSS-px холста, y — экранная высота. Выше кромки видна исходящая сцена
+  // p.i, ниже — входящая p.i+1 (лист у turn, тёмный космос у cover).
+  // Область элемента (getBoundingClientRect) задана в тех же координатах окна:
+  // холст портала закреплён в левом верхнем углу (position: fixed; inset: 0).
+  const FULL_BOX = { x0: 0, x1: 0, top: 0, bottom: 0 };
+  function targetBox(el) {
+    FULL_BOX.x0 = 0; FULL_BOX.x1 = view.w; FULL_BOX.top = 0; FULL_BOX.bottom = view.h;
+    if (!el) return FULL_BOX;
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0) || !(r.height > 0)) return FULL_BOX;
+    const x0 = Math.max(0, Math.min(view.w, r.left));
+    const x1 = Math.max(0, Math.min(view.w, r.right));
+    const top = Math.max(0, Math.min(view.h, r.top));
+    const bottom = Math.max(0, Math.min(view.h, r.bottom));
+    if (!(x1 > x0) || !(bottom > top)) return FULL_BOX;
+    return { x0: x0, x1: x1, top: top, bottom: bottom };
+  }
+
+  function portalEdgeBounds(p, x0, x1) {
+    const arr = p.edge, n = p.edgeN, ew = p.edgeW;
+    if (!arr || !n || !(ew > 0)) return null;
+    const last = n - 1;
+    let a = Math.floor((x0 / ew) * last);
+    let b = Math.ceil((x1 / ew) * last);
+    if (a < 0) a = 0; else if (a > last) a = last;
+    if (b < 0) b = 0; else if (b > last) b = last;
+    if (b < a) b = a;
+    let min = Infinity, max = -Infinity;
+    for (let j = a; j <= b; j++) {
+      const y = arr[j];
+      if (y < min) min = y;
+      if (y > max) max = y;
+    }
+    return min <= max ? { min: min, max: max } : null;
+  }
+
+  // Предыдущий портал (входящая сцена видна ниже кромки) накрыл область box
+  // целиком, когда кромка ушла ниже её низа: minEdge >= bottom.
+  // Следующий портал (исходящая сцена видна выше кромки) накрыл область
+  // целиком, когда кромка ушла выше её верха: maxEdge <= top.
+  // Гистерезис: скрыть — с запасом PAUSE_HIDE_PX, показать — с запасом
+  // PAUSE_SHOW_PX, чтобы «дыхание» рваной кромки не дёргало паузу.
+  function prevPortalCovers(p, box, wasHidden) {
+    if (!p) return false;
+    if (p.done) return false;
+    if (!p.active) return true;
+    const b = portalEdgeBounds(p, box.x0, box.x1);
+    if (!b) return wasHidden == null ? true : !!wasHidden;
+    if (wasHidden === true) return !(b.min <= box.bottom - PAUSE_SHOW_PX);
+    if (wasHidden === false) return b.min >= box.bottom + PAUSE_HIDE_PX;
+    return b.min >= box.bottom;
+  }
+  function nextPortalCovers(p, box, wasHidden) {
+    if (!p) return false;
+    if (p.done) return true;
+    if (!p.active) return false;
+    const b = portalEdgeBounds(p, box.x0, box.x1);
+    if (!b) return wasHidden == null ? false : !!wasHidden;
+    if (wasHidden === true) return !(b.max >= box.top + PAUSE_SHOW_PX);
+    if (wasHidden === false) return b.max <= box.top - PAUSE_HIDE_PX;
+    return b.max <= box.top;
+  }
+  function targetHiddenAt(idx, box, wasHidden) {
+    const prev = idx > 0 ? portals[idx - 1] : null;
+    const next = idx < portals.length ? portals[idx] : null;
+    return prevPortalCovers(prev, box, wasHidden) || nextPortalCovers(next, box, wasHidden);
+  }
+  function findOrCreateWatcher(el, idx) {
+    for (let i = 0; i < watchers.length; i++) {
+      if (watchers[i].el === el) { watchers[i].idx = idx; return watchers[i]; }
+    }
+    const wt = { el: el, idx: idx, hidden: null };
+    watchers.push(wt);
+    if (watchers.length > 16) watchers.shift();
+    return wt;
+  }
+
   // ---------- Публичный API ----------
+  // isSceneVisible(number) — вся сцена целиком; isSceneVisible(el) — область
+  // элемента внутри сцены: видима, пока ни один соседний портал не накрыл её
+  // полностью (область #bh-app важна для автопаузы симуляции, а не весь лист).
   function isSceneVisible(target) {
     const n = scenes.length;
     if (!n) return true;
-    let idx = -1;
+    let idx = -1, el = null;
     if (typeof target === 'number') {
       if (target >= 0 && target < n) idx = Math.floor(target);
       else return true;
@@ -2058,11 +2241,17 @@
         if (scenes[i].el === target || scenes[i].el.contains(target)) { idx = i; break; }
       }
       if (idx < 0) return true;
+      el = target;
     } else {
       return true;
     }
-    const st = sceneStateAt(idx);
-    return st.revealed && !st.left;
+    if (!el) {
+      return !targetHiddenAt(idx, targetBox(null), null);
+    }
+    const wt = findOrCreateWatcher(el, idx);
+    const hidden = targetHiddenAt(idx, targetBox(el), wt.hidden);
+    wt.hidden = hidden;
+    return !hidden;
   }
 
   function scrollToScene(scene, opts) {
