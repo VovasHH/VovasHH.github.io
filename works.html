@@ -35,22 +35,21 @@
   </header>
 
   <main>
-    <!-- Заголовок «прилипает» к экрану, пока поверх него снизу вверх накатывается лист -->
-    <section class="turn">
-      <div class="container page-head">
-        <span class="eyebrow">лента</span>
-        <h1 class="page-title">Работы</h1>
-        <p class="page-lead">Эдиты, мемы и астрофото — всё в одном месте. Нажми на карточку, чтобы открыть видео или кадр.</p>
+    <!-- Сцена 0 (тёмная): заголовок. Сцена закреплена на экране; снизу вверх её раскрывает портал -->
+    <section class="scene scene--start">
+      <div class="scene-body">
+        <div class="container page-head">
+          <span class="eyebrow">лента</span>
+          <h1 class="page-title">Работы</h1>
+          <p class="page-lead">Эдиты, мемы и астрофото — всё в одном месте. Нажми на карточку, чтобы открыть видео или кадр.</p>
+        </div>
       </div>
-      <canvas class="turn-canvas" data-seed="11" aria-hidden="true"></canvas>
     </section>
 
-    <!-- Лента на листе, который накрывает заголовок рваной туманной кромкой -->
-    <section class="sheet" aria-label="Лента работ">
-      <div class="sheet-scene" aria-hidden="true">
-        <canvas class="sheet-bg" data-seed="11"></canvas>
-      </div>
-      <div class="sheet-body">
+    <!-- Сцена 1 (светлая): лента работ — лист, который раскрывается снизу вверх по рваной кромке.
+         Работы, не влезшие на экран, JS выносит на дополнительные листы-сцены (data-seed = 11 + 6*(n-1)) -->
+    <section class="scene scene--sheet" data-seed="11" aria-label="Лента работ">
+      <div class="scene-body">
         <section class="container works-section">
           <div class="filters" id="filters" role="group" aria-label="Фильтр по категориям"></div>
           <div class="feed-grid" id="feed"></div>
@@ -58,13 +57,17 @@
         </section>
       </div>
     </section>
-    <div class="foot-track" aria-hidden="true"></div>
+
+    <!-- Трек порталов: задаёт общую длину скролла (портал 1.5h → пауза 0.5h → …) -->
+    <div class="portal-track" aria-hidden="true"></div>
   </main>
 
-  <footer class="site-footer">
-    <canvas class="footer-edge" data-seed="14" aria-hidden="true"></canvas>
-    <div class="footer-inner">
-      <p class="footer-note">© 2026 Vovash</p>
+  <!-- Финальная сцена: подвал. Тема зависит от числа листов (тёмная/светлая) и задаётся JS -->
+  <footer class="site-footer scene scene--footer" data-seed="14">
+    <div class="scene-body">
+      <div class="footer-inner">
+        <p class="footer-note">© 2026 Vovash</p>
+      </div>
     </div>
   </footer>
 

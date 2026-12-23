@@ -1,52 +1,35 @@
-// Космическое «перелистывание страниц»: разрыв пространства.
+// Космические порталы между закреплёнными сценами.
 //
-// `.turn` (герой или заголовок страницы) прилипает к экрану. В самом начале
-// скролла гаснет его содержимое (аватарка/текст), и одновременно снизу уже
-// плавно проявляется портал: сначала слабый свет и кромка у нижнего края, затем
-// из-за низа экрана поднимается светлое «новое пространство» (лист), а старый
-// тёмный экран сверху остаётся рваным краем: это не контур, не неон и не гора,
-// а прорезь в пространстве — крупные тёмные языки свисают в светлый лист, между
-// ними в тьму бьют узкие световые трещины, по кромке рассыпана крошка, а в
-// темноту отлетают обломки старого космоса со звёздами и светлые осколки
-// нового. Свет идёт из прорехи: тонкая горячая кромка, мягкая полоса внутрь
-// листа и общее зарево на тёмную сторону (по сглаженной линии, чтобы не
-// подсвечивать каждый зубец).
+// Все сцены страницы (`.scene`: старт, листы, подвал) закреплены на экране
+// (position: fixed) и не двигаются. Скролл двигает только единый курсор
+// таймлайна: портал i длиной 1.5h, затем пауза 0.5h, затем следующий портал.
+//   • Чётный портал (тёмная сцена → светлая) — drawTurn: снизу вверх по рваной
+//     кромке поднимается светлый лист, тёмная сцена остаётся сверху и
+//     просвечивает сквозь прозрачную часть холста.
+//   • Нечётный портал (светлая сцена → тёмная) — drawFooter (cover): снизу
+//     вверх тёмный космос накрывает светлую сцену; после завершения холст
+//     остаётся под входящей тёмной сценой её финальным кадром cosmicBg.
 //
-// Пока разрыв виден, он живёт и без скролла: языки и трещины дышат и
-// перестраиваются, осколки и крошка рождаются у кромки, летят, вращаются и
-// исчезают — портал живёт своей жизнью (idle-анимация, ~30 fps в покое).
+// Входящая сцена лежит выше холста портала и обрезается по точной рваной
+// кромке через clip-path: polygon(...) на `.scene-body` (пока портал не
+// завершён): контур повторяет границу S = 0 шейдера, включая шум rag, без
+// запаса вниз. Фон портала рисуется под входящей сценой, а эффекты кромки
+// (свечение, крошка, звёзды, обломки) — на общем overlay-холсте поверх неё
+// (z-index = BASE_Z + 2i + 3), поэтому они видны и поверх контента. Исходящая
+// сцена лежит ниже портала; клики по её интерактивным элементам точечно
+// отключаются, когда кромка проходит поверх элемента (с гистерезисом
+// ITEM_TOUCH_PX / ITEM_CLEAR_PX / FOOT_CLEAR_PX).
 //
-// Основной рисовальщик — WebGL-движок js/cloth-tear.js (window.ClothTear):
-// линия разрыва считается на CPU (волна + рвань + языки/трещины + мелкие
-// зазубрины) и уходит в шейдер текстурой, лист/свет/крошка и осколки рисуются
-// шейдерами. Если WebGL недоступен, create() вернёт null и ниже сработает
-// упрощённый 2D-художник (buildTear/paintTear).
+// Основной рисовальщик — WebGL-движок js/cloth-tear.js (window.ClothTear).
+// Если WebGL недоступен, работает упрощённый 2D-художник (buildTear/paintTear).
+// Пока портал в кадре, он живёт и без скролла (idle-анимация, ~30 fps).
+// prefers-reduced-motion: без инерции и idle-анимации, T = 0.
 //
-// Содержимое листа (.sheet-body) уже движется в обычном потоке поверх
-// turn-canvas, но обрезается по нижней точке разрыва (clip-path). Поэтому
-// заголовки и карточки появляются из-под кромки сразу, как только она их
-// проходит, а не после полного завершения перелистывания. Когда разрыв уходит
-// за верх, turn прячется, а лист показывает тот же фон и то же содержимое без
-// обрезки — стык бесшовный.
-//
-// Низ страницы — зеркальный разлом: лист замирает у нижнего края окна, пока
-// скроллится спейсер .foot-track, а canvas.footer-edge в закреплённом подвале
-// (на время прохода подвал поднимается поверх main) тем же таймлайном двигает
-// линию снизу вверх: сверху остаётся лист с содержимым (холст там прозрачен),
-// а непрозрачная тёмная сторона — космос подвала — накрывает лист по рваной
-// кромке без всякой прямой обрезки. Строка подвала проявляется только после
-// того, как кромка прошла выше неё по всей ширине строки.
-//
-// prefers-reduced-motion: без инерции и idle-анимации; разрыв рисуется
-// детерминированной статикой (T = 0).
+// Публичный API: window.CosmicEdge { refresh({ scene }), currentScene(),
+// isSceneVisible(elOrIndex), scrollToScene(scene, opts) } и событие
+// `cosmicedge:change` на window при смене состояния сцен.
 (function () {
   'use strict';
-
-  const turnEl = document.querySelector('.turn');
-  const turnCanvas = turnEl ? turnEl.querySelector('canvas.turn-canvas') : null;
-  const sheetEls = Array.from(document.querySelectorAll('.sheet'));
-  const footerCanvas = document.querySelector('canvas.footer-edge');
-  if (!turnCanvas && !sheetEls.length && !footerCanvas) return;
 
   const root = document.documentElement;
   const reduceQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -95,6 +78,13 @@
   const ITEM_CLEAR_PX = 24;
   // Запас для кликов по листу на нижнем разломе (гистерезис у кромки подвала).
   const FOOT_CLEAR_PX = 24;
+  // Обрезка контента входящей сцены по точной рваной кромке: шаг 2 px
+  // (128…960 точек), без запаса вниз — граница контента совпадает с S = 0
+  // шейдера (в 2D-фолбэке — с geo.yAt), а мелкие расхождения перекрывает
+  // overlay-слой эффектов кромки.
+  const CLIP_STEP_PX = 2;
+  const CLIP_MIN_PTS = 128;
+  const CLIP_MAX_PTS = 960;
   // Постоянная времени догоняющей анимации (мс): разрыв следует за скроллом
   // почти без задержки, но остаётся плавным на резких рывках.
   const FOLLOW_TAU = 65;
@@ -123,10 +113,10 @@
   })(SLAB);
   const slabA = (a) => 'rgba(' + SLAB_RGB.join(',') + ',' + a + ')';
 
-  // ---------- Размеры: высота экрана, размах кромки и длина перелистывания ----------
-  const view = { w: 1, h: 1, amp: 90, spike: 76, lead: 140, reach: 230, track: 1350 };
-  let sheetsDirty = true;
-  let footGeomCache = null;
+  // ---------- Размеры: высота экрана, размах кромки и длина портала ----------
+  // view.track — длина одного портала (1.5h), view.pause — пауза между
+  // соседними порталами (0.5h); общая длина таймлайна считается в layoutTrack().
+  const view = { w: 1, h: 1, amp: 90, spike: 76, lead: 140, reach: 230, track: 1350, pause: 450 };
 
   function measure() {
     const w = window.innerWidth || root.clientWidth || 1;
@@ -143,16 +133,15 @@
     view.spike = Math.round(view.amp * 0.85);
     // Насколько шов с выступами и островками выходит за базовую линию (выход
     // за верх экрана в конце прохода — чтобы кадр перед раскрытием был чистым
-    // листом, как .sheet-bg).
+    // листом, как .scene-bg).
     view.reach = view.amp + view.spike + 26;
     // Стартовый запас хода за нижний край: с ним портал начинает проявляться
     // (слабый свет и кромка у низа экрана) ещё до того, как контент погас.
     view.lead = Math.round(view.amp * 1.25);
-    // Сколько скролла занимает весь проход (включая вступление INTRO).
+    // Длина одного портала и пауза между соседними порталами.
     view.track = Math.round(h * 1.5);
+    view.pause = Math.round(h * 0.5);
     root.style.setProperty('--vh', h + 'px');
-    root.style.setProperty('--turn-track', view.track + 'px');
-    root.style.setProperty('--foot-track', view.track + 'px');
   }
 
   // ---------- Движок разрыва пространства (WebGL) ----------
@@ -170,46 +159,9 @@
       return null;
     }
   }
-  // Движки создаются лениво: на старте страницы не тратим время на компиляцию
-  // двух WebGL-программ и текстуры звёзд. Первый вызов происходит, когда
-  // портал реально появляется в кадре, либо заранее в простое (scheduleWarmup).
-  let turnEngine = null;
-  let turnEngineTried = false;
-  let footerEngine = null;
-  let footerEngineTried = false;
-  function getTurnEngine() {
-    if (!turnEngineTried) {
-      turnEngineTried = true;
-      turnEngine = makeEngine(turnCanvas);
-    }
-    return turnEngine;
-  }
-  function getFooterEngine() {
-    if (!footerEngineTried) {
-      footerEngineTried = true;
-      footerEngine = makeEngine(footerCanvas);
-    }
-    return footerEngine;
-  }
-
-  // Прогрев движков после загрузки страницы, в простое: сначала верхний
-  // портал, затем подвал — чтобы первый скролл к разрыву не подвисал на
-  // компиляции шейдеров, а сама загрузка не блокировалась.
-  let warmScheduled = false;
-  function scheduleWarmup() {
-    if (warmScheduled) return;
-    warmScheduled = true;
-    const idle = typeof window.requestIdleCallback === 'function'
-      ? (fn) => window.requestIdleCallback(fn, { timeout: 1800 })
-      : (fn) => setTimeout(fn, 320);
-    idle(() => {
-      getTurnEngine();
-      idle(() => {
-        getFooterEngine();
-      });
-    });
-  }
-
+  // Движки порталов создаются лениво в ensurePortalEngine(): на старте
+  // страницы не тратим время на компиляцию WebGL-программ и текстуру звёзд,
+  // а первый вызов происходит, когда портал реально появляется в кадре.
   // Порог прогресса, начиная с которого разрыв полностью ушёл за верх экрана.
   function doneQ() { return 0.9995; }
 
@@ -583,6 +535,66 @@
     };
   }
 
+  // Верхняя точка линии разрыва (2D-фолбэк) в каждом x-диапазоне.
+  function seamRangeTops2D(geo, ranges) {
+    if (!ranges) return null;
+    const out = new Array(ranges.length);
+    const pts = geo.pts;
+    for (let r = 0; r < ranges.length; r++) {
+      const rg = ranges[r];
+      if (!rg) { out[r] = null; continue; }
+      let top = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const pt = pts[i];
+        if (pt.x >= rg[0] && pt.x <= rg[1] && pt.y < top) top = pt.y;
+      }
+      out[r] = top === Infinity ? null : top;
+    }
+    return out;
+  }
+
+  // Значение шва из массива seamF (seamN точек на всю ширину w) в точке x.
+  function seamYFromSamples(seam, seamN, w, x) {
+    const t = clamp01(x / Math.max(1, w)) * (seamN - 1);
+    const i0 = Math.floor(t);
+    const f = t - i0;
+    const i1 = i0 + 1 < seamN ? i0 + 1 : seamN - 1;
+    return seam[i0] + (seam[i1] - seam[i0]) * f;
+  }
+
+  // clip-path входящей сцены по точной рваной кромке: всё ниже линии getY(x),
+  // до низа экрана. Пока кромка целиком ниже экрана — сцена скрыта; когда
+  // кромка целиком ушла за верх — обрезка снимается ('').
+  function buildRaggedClip(w, h, getY) {
+    const full = Math.round((h + 400) * 2) / 2;
+    const hidden = 'inset(' + full + 'px 0px 0px 0px)';
+    if (!(w > 0) || !(h > 0)) return hidden;
+    const n = Math.max(CLIP_MIN_PTS, Math.min(CLIP_MAX_PTS, Math.round(w / CLIP_STEP_PX) + 1));
+    const ys = new Array(n);
+    let minY = 1e9, maxY = -1e9;
+    for (let j = 0; j < n; j++) {
+      const x = (j / (n - 1)) * w;
+      let y = getY(x);
+      if (typeof y !== 'number' || !isFinite(y)) y = h + 40;
+      if (y < 0) y = 0;
+      else if (y > h) y = h;
+      y = Math.round(y * 4) / 4;
+      ys[j] = y;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    if (minY >= h) return hidden;
+    if (maxY <= 0) return '';
+    const parts = new Array(n + 2);
+    for (let j = 0; j < n; j++) {
+      const xp = ((j / (n - 1)) * 100).toFixed(3) + '%';
+      parts[j] = xp + ' ' + ys[j] + 'px';
+    }
+    parts[n] = '100% 100%';
+    parts[n + 1] = '0% 100%';
+    return 'polygon(' + parts.join(',') + ')';
+  }
+
   // ---------- Художник разрыва ----------
   // Никакой обводки контура: граница читается контрастом «светлый лист —
   // тёмный космос», а вдоль неё — крупинки, бахрома, лоскуты и островки.
@@ -829,8 +841,26 @@
     og.addColorStop(0, 'rgba(176,156,255,' + (0.13 * leakK).toFixed(3) + ')');
     og.addColorStop(0.35, 'rgba(139,92,246,' + (0.06 * leakK).toFixed(3) + ')');
     og.addColorStop(1, 'rgba(139,92,246,0)');
-    ctx.fillStyle = og;
-    ctx.fillRect(0, Math.min(outStart, oy2), w, Math.abs(oy2 - outStart));
+    if (cfg.overlay) {
+      // В overlay-проходе эффекты лежат поверх входящей сцены, поэтому
+      // наружный свет ограничиваем внешней стороной шва: иначе прямоугольник
+      // градиента даёт ровную горизонтальную границу поверх контента.
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(geo.pts[0].x, geo.pts[0].y);
+      for (let i = 1; i < geo.pts.length; i++) ctx.lineTo(geo.pts[i].x, geo.pts[i].y);
+      const outFarY = dir > 0 ? -40 : h + 40;
+      ctx.lineTo(geo.xEnd, outFarY);
+      ctx.lineTo(geo.xStart, outFarY);
+      ctx.closePath();
+      ctx.clip();
+      ctx.fillStyle = og;
+      ctx.fillRect(0, Math.min(outStart, oy2), w, Math.abs(oy2 - outStart));
+      ctx.restore();
+    } else {
+      ctx.fillStyle = og;
+      ctx.fillRect(0, Math.min(outStart, oy2), w, Math.abs(oy2 - outStart));
+    }
 
     // 2. Снаружи: светлые островки и светлые крупинки в темноте.
     drawIslands(ctx, c, 'light');
@@ -962,7 +992,7 @@
     if (!c) {
       c = buildBg(seed, w, h, dpr);
       bgCache.set(key, c);
-      if (bgCache.size > 4) {
+      if (bgCache.size > 16) {
         const first = bgCache.keys().next().value;
         bgCache.delete(first);
       }
@@ -970,919 +1000,1077 @@
     return c;
   }
 
-  // ---------- Состояние перелистывания и листов ----------
-  const turn = turnCanvas ? {
-    el: turnEl,
-    canvas: turnCanvas,
-    seed: Number(turnCanvas.dataset.seed) || 1,
-    w: 0, h: 0, dpr: 1,
-    q: 0, time: 0, ready: false, lastKey: null, done: false,
-    drawTs: 0, drawn2d: false,
-    edgeT: 1e5,
-    // Интерактивные элементы старого экрана (кнопки TikTok/Steam и т.п.):
-    // клики по ним выключаются только когда кромка портала доползла до них.
-    items: Array.from(turnEl.querySelectorAll('a[href], button, [role="button"], input, select, textarea, [tabindex]'))
-      .filter(function (el) { return !el.disabled && el.getAttribute('aria-hidden') !== 'true'; }),
-    itemBlocked: [],
-    itemPe: [],
-    tops: null
-  } : null;
+  // =====================================================================
+  //  Реестр закреплённых сцен и порталов
+  // =====================================================================
+  const BASE_Z = 10;
+  const ITEM_SEL = 'a[href], button, [role="button"], input, select, textarea, [tabindex]';
 
-  const sheets = sheetEls.map((el) => {
-    const canvas = el.querySelector('canvas.sheet-bg');
-    if (!canvas) return null;
-    return {
-      el: el,
-      canvas: canvas,
-      body: el.querySelector('.sheet-body'),
-      seed: Number(canvas.dataset.seed) || 1,
-      w: 0, h: 0, dpr: 1, bodyDocTop: 0,
-      revealed: false, rising: false, clip: '',
-      footRising: false, footDone: false, footPin: false
-    };
-  }).filter(Boolean);
+  let scenes = [];
+  let portals = [];
+  // Общий верхний overlay-холст эффектов кромки (один на страницу: активен
+  // всегда только один портал). z-index = BASE_Z + 2i + 3 — поверх входящей
+  // сцены i+1 и ниже следующей сцены i+2.
+  let overlay = null;
+  let totalScroll = 0;
+  let curScroll = 0;
+  let cursorReady = false;
+  let inited = false;
+  let rafId = 0;
+  let lastTs = 0;
+  let resizeTimer = 0;
+  let lastEventSig = '';
+  let itemsDirty = false;
+  let itemsTimer = 0;
+  let mutationObs = null;
+  let bhAppEl = null;
 
-  // Нижний разлом: видимые над кромкой элементы листа должны оставаться
-  // кликабельными, а накрытые подвалом — нет. seamTop — верхняя точка шва;
-  // если низ элемента ниже неё, кромка уже могла его накрыть.
-  const sheetItemBlocked = new WeakMap();
-  const bhAppEl = document.getElementById('bh-app');
-  let sheetPtrActive = false;
+  function rawScroll() {
+    return window.pageYOffset || root.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
+  }
+
+  // Мгновенный скролл: на время вызова отключаем CSS scroll-behavior: smooth.
+  function withAutoScroll(fn) {
+    const prev = root.style.scrollBehavior;
+    root.style.scrollBehavior = 'auto';
+    try { fn(); } finally { root.style.scrollBehavior = prev; }
+  }
+
+  function getBhApp() {
+    if (!bhAppEl || !bhAppEl.isConnected) bhAppEl = document.getElementById('bh-app');
+    return bhAppEl;
+  }
   function bhFullscreenActive() {
-    if (!bhAppEl) return false;
+    const bh = getBhApp();
+    if (!bh) return false;
     const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-    if (fsEl && (fsEl === bhAppEl || bhAppEl.contains(fsEl))) return true;
-    return bhAppEl.classList.contains('is-pseudo-full');
+    if (fsEl && (fsEl === bh || bh.contains(fsEl))) return true;
+    return bh.classList.contains('is-pseudo-full');
   }
-  function updateSheetItems(seamTop, footEdge) {
-    if (!sheetPtrActive && !footEdge) return;
-    const sel = '.sheet-body a[href], .sheet-body button, .sheet-body [role="button"], .sheet-body input, .sheet-body select, .sheet-body textarea, .sheet-body [tabindex]';
-    const skipApp = !!bhAppEl && bhFullscreenActive();
-    for (const s of sheets) {
-      if (!s.body) continue;
-      const nodes = s.el.querySelectorAll(sel);
-      for (let i = 0; i < nodes.length; i++) {
-        const node = nodes[i];
-        const wasBlocked = sheetItemBlocked.get(node) === true;
-        // Нативный fullscreen оставляет #bh-app внутри .sheet-body: кромка
-        // подвала не должна блокировать его кнопки в полноэкранном режиме.
-        const inFullscreenApp = skipApp && bhAppEl.contains(node);
-        let blocked = false;
-        if (!inFullscreenApp && footEdge && s.revealed && !node.disabled && node.getAttribute('aria-hidden') !== 'true') {
-          const r = node.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            if (wasBlocked) blocked = !(r.bottom + FOOT_CLEAR_PX < seamTop);
-            else blocked = r.bottom > seamTop;
-          }
-        }
-        sheetItemBlocked.set(node, blocked);
-        const pe = blocked ? 'none' : '';
-        if (node.style.pointerEvents !== pe) node.style.pointerEvents = pe;
-      }
+
+  // ---------- Сцены ----------
+  function scanScenes() {
+    const els = Array.prototype.slice.call(document.querySelectorAll('.scene'));
+    scenes = els.map(function (el, index) {
+      return {
+        el: el,
+        body: el.querySelector('.scene-body'),
+        index: index,
+        seed: Number(el.dataset.seed) || (index === 0 ? 1 : index * 7 + 3),
+        bgEl: el.querySelector('canvas.scene-bg'),
+        bgKey: el.dataset.bgKey || '',
+        on: null,
+        revealed: null,
+        clip: null
+      };
+    });
+    for (let k = 0; k < scenes.length; k++) {
+      const s = scenes[k];
+      s.el.classList.remove('is-on', 'is-revealed');
+      if (s.body) s.body.style.clipPath = '';
     }
-    sheetPtrActive = !!footEdge;
   }
 
-  const footTrack = document.querySelector('.foot-track');
-  const footerEl = document.querySelector('.site-footer');
-  const footer = footerCanvas ? {
-    el: footerEl,
-    canvas: footerCanvas,
-    noteEl: footerEl ? footerEl.querySelector('.footer-inner') : null,
-    seed: Number(footerCanvas.dataset.seed) || 1,
-    w: 0, h: 0, dpr: 1,
-    q: 0, time: 0, ready: false, lastKey: null, drawTs: 0, drawn2d: false,
-    seamTop: 1e5, seamNote: 1e5, live: false,
-    noteVal: 0, noteReady: false, noteOp: ''
-  } : null;
-
-  function prepareTurn() {
-    if (!turn) return;
-    if (!fitCanvas(turn.canvas)) return;
-    turn.w = turn.canvas.clientWidth;
-    turn.h = turn.canvas.clientHeight;
-    turn.dpr = turn.canvas.width / turn.w;
-    turn.lastKey = null;
-    turn.drawTs = 0;
-    if (turnEngine) turnEngine.reset();
-  }
-
-  // Сцена листа занимает весь .sheet (canvas.sheet-bg — absolute inset 0),
-  // поэтому фон строится на размеры листа и растягивается по нему; пиксели
-  // ограничены BG_MAX_PX так же, как у исходного фона.
-  function prepareSheets() {
-    for (const s of sheets) {
-      const w = s.canvas.clientWidth;
-      const h = s.canvas.clientHeight;
+  // Темы сцен: чётные (0, 2, 4…) тёмные, нечётные (1, 3, 5…) светлые.
+  // У светлой сцены собственный canvas.scene-bg (копия фона из кэша), у
+  // тёмной > 0 фона нет: под ней лежит done-кадр cover-портала.
+  function prepareScenes() {
+    for (let k = 0; k < scenes.length; k++) {
+      const s = scenes[k];
+      const light = (k % 2) === 1;
+      s.el.classList.toggle('scene--light', light);
+      s.el.classList.toggle('scene--dark', !light);
+      s.el.style.zIndex = String(BASE_Z + 2 * k);
+      if (!light) {
+        if (s.bgEl && s.bgEl.parentNode) s.bgEl.parentNode.removeChild(s.bgEl);
+        s.bgEl = null;
+        s.bgKey = '';
+        s.el.removeAttribute('data-bg-key');
+        continue;
+      }
+      const w = s.el.clientWidth || view.w;
+      const h = s.el.clientHeight || view.h;
       if (!w || !h) continue;
       const dpr = Math.min(window.devicePixelRatio || 1, dprCap());
+      const key = s.seed + '|' + w + '|' + h + '|' + dpr;
+      if (s.bgEl && s.bgEl.parentNode === s.el && s.bgKey === key) continue;
       const bg = getBg(s.seed, w, h, dpr);
-      if (s.canvas.width !== bg.width || s.canvas.height !== bg.height) {
-        s.canvas.width = bg.width;
-        s.canvas.height = bg.height;
+      // Каждый раз новый элемент canvas: WebGL-движок перезагружает текстуру
+      // при смене ссылки на источник (ensureBgTex), а старый уходит из DOM.
+      const c = document.createElement('canvas');
+      c.className = 'scene-bg';
+      c.setAttribute('aria-hidden', 'true');
+      c.width = bg.width;
+      c.height = bg.height;
+      const ctx = c.getContext('2d');
+      if (ctx) ctx.drawImage(bg, 0, 0);
+      if (s.bgEl && s.bgEl.parentNode) s.bgEl.parentNode.removeChild(s.bgEl);
+      s.el.insertBefore(c, s.el.firstChild);
+      s.bgEl = c;
+      s.bgKey = key;
+      s.el.dataset.bgKey = key;
+    }
+  }
+
+  function sceneStateAt(k) {
+    const P = Math.max(0, scenes.length - 1);
+    const T = view.track || 1, H = view.pause || 0;
+    const qPrev = k > 0 ? clamp01((curScroll - (k - 1) * (T + H)) / T) : 1;
+    const qNext = k < P ? clamp01((curScroll - k * (T + H)) / T) : 0;
+    const entered = k === 0 || qPrev > 0;
+    const revealed = k === 0 || qPrev >= doneQ();
+    const left = k < P && qNext >= doneQ();
+    return { entered: entered, revealed: revealed, left: left, visible: revealed && !left, on: entered && !left };
+  }
+
+  function currentSceneIndex() {
+    const P = Math.max(0, scenes.length - 1);
+    if (P <= 0) return 0;
+    const T = view.track || 1, H = view.pause || 0;
+    for (let i = 0; i < P; i++) {
+      const q = clamp01((curScroll - i * (T + H)) / T);
+      if (q < doneQ()) return i;
+    }
+    return P;
+  }
+
+  // Входящая сцена k (k > 0) обрезается clip-path по рваной кромке портала k-1:
+  // сверху виден портал/старая сцена, ниже кромки — содержимое новой сцены.
+  // Контур (polygon по сэмплам шва) строит отрисовщик портала; inset по edgeT —
+  // запасной вариант, пока контура ещё нет (портал не рисовался).
+  function applySceneClip(sc, k) {
+    if (!sc.body) return;
+    let clip = '';
+    if (k > 0) {
+      const pp = portals[k - 1];
+      if (pp) {
+        const full = Math.round((view.h + 400) * 2) / 2;
+        if (pp.q <= 0) {
+          clip = 'inset(' + full + 'px 0px 0px 0px)';
+        } else if (pp.done) {
+          clip = '';
+        } else if (typeof pp.raggedClip === 'string') {
+          clip = pp.raggedClip;
+        } else {
+          let v = pp.edgeT;
+          if (typeof v !== 'number' || !isFinite(v)) v = view.h + 400;
+          if (v < 0) v = 0;
+          if (v > view.h + 400) v = view.h + 400;
+          v = Math.round(v * 2) / 2;
+          clip = 'inset(' + v + 'px 0px 0px 0px)';
+        }
       }
-      s.w = w;
-      s.h = h;
-      s.dpr = s.canvas.width / w;
-      s.bg = bg;
-      if (s.body) s.bodyDocTop = docTop(s.body);
-      const ctx = s.canvas.getContext('2d');
-      if (!ctx) continue;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, s.canvas.width, s.canvas.height);
-      ctx.drawImage(bg, 0, 0);
     }
-    // Размеры листа изменились — кэш геометрии нижнего прохода больше не верен.
-    footGeomCache = null;
-    sheetsDirty = false;
-    if (turn) turn.lastKey = null;
-    if (footer) footer.lastKey = null;
-  }
-
-  function prepareFooter() {
-    if (!footer) return;
-    if (!fitCanvas(footer.canvas)) return;
-    footer.w = footer.canvas.clientWidth;
-    footer.h = footer.canvas.clientHeight;
-    footer.dpr = footer.canvas.width / footer.w;
-    footer.lastKey = null;
-    footer.drawTs = 0;
-    if (footerEngine) footerEngine.reset();
-  }
-
-  // Документная верхняя граница элемента (без учёта sticky-сдвига).
-  function docTop(el) {
-    let y = 0, node = el;
-    while (node) {
-      y += node.offsetTop || 0;
-      node = node.offsetParent;
+    if (sc.clip !== clip) {
+      sc.clip = clip;
+      sc.body.style.clipPath = clip;
     }
-    return y;
   }
 
-  // Геометрия нижнего прохода: pinY — момент, когда лист в обычном потоке
-  // стоит низом ровно по низу окна (начало нижнего разрыва), span — сколько
-  // скролла осталось до конца документа (высота .foot-track). Документные
-  // координаты не зависят от scrollY, поэтому считаем один раз до следующей
-  // смены размеров/раскладки (см. prepareSheets).
-  function footGeometry(sY) {
-    const s = sheets[0];
-    if (!s) return null;
-    if (!footGeomCache) {
-      const bottom = footTrack
-        ? footTrack.getBoundingClientRect().top + sY
-        : docTop(s.el) + s.el.offsetHeight;
-      const doc = document.documentElement;
-      const docH = Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0);
-      const maxScroll = Math.max(0, docH - view.h);
-      const pinY = bottom - view.h;
-      const span = maxScroll - pinY;
-      footGeomCache = { pinY: pinY, span: span > 0 ? span : 0, maxScroll: maxScroll };
+  function calmRange(k) {
+    const P = Math.max(0, scenes.length - 1);
+    const T = view.track || 1, H = view.pause || 0;
+    if (P <= 0) return [0, 0];
+    if (k <= 0) return [0, 0];
+    if (k >= P) return [totalScroll, totalScroll];
+    return [(k - 1) * (T + H) + T, k * (T + H)];
+  }
+
+  function resolveSceneIndex(scene) {
+    const n = scenes.length;
+    if (!n || scene === undefined || scene === null) return -1;
+    if (typeof scene === 'number') {
+      if (!isFinite(scene)) return -1;
+      return Math.max(0, Math.min(n - 1, Math.round(scene)));
     }
-    return footGeomCache;
+    if (scene && scene.nodeType === 1) {
+      for (let i = 0; i < n; i++) {
+        if (scenes[i].el === scene || scenes[i].el.contains(scene)) return i;
+      }
+    }
+    return -1;
   }
 
-  // Фон листа в координатах закреплённого холста подвала (он лежит в (0,0)
-  // вьюпорта): тот же лист, что и .sheet-bg, с тем же верхом и высотой.
-  function footerBgPlace() {
-    const s = sheets[0];
-    if (!s || !s.bg) return null;
-    const sr = s.el.getBoundingClientRect();
-    return { bg: s.bg, top: sr.top, h: s.h };
+  function dispatchChange(cur, states) {
+    if (typeof window.CustomEvent !== 'function') return;
+    try {
+      window.dispatchEvent(new CustomEvent('cosmicedge:change', {
+        detail: { current: cur, scenes: states }
+      }));
+    } catch (e) {
+      if (window.console) console.warn('[cosmic-edge] change event:', e);
+    }
   }
 
-  // Положение фона листа в координатах холста перехода: фон принадлежит листу
-  // (верх листа на экране + высота листа), поэтому в turn-canvas он рисуется
-  // ровно там же, где окажется .sheet-bg после раскрытия, и движется вместе
-  // с содержимым листа — без «сползания» по карточкам.
-  function sheetBgPlace(t) {
-    const s = sheets[0];
-    if (!s || !s.bg) return null;
-    const cr = t.canvas.getBoundingClientRect();
-    const sr = s.el.getBoundingClientRect();
-    return { bg: s.bg, top: sr.top - cr.top, h: s.h };
+  // ---------- Портал: канвас, размеры, движок ----------
+  function fitPortal(p) {
+    if (!fitCanvas(p.canvas)) return false;
+    p.w = p.canvas.clientWidth;
+    p.h = p.canvas.clientHeight;
+    p.dpr = p.w ? p.canvas.width / p.w : 1;
+    return true;
   }
 
-  // X-диапазоны интерактивных элементов старого экрана в координатах холста
-  // (canvas.turn-canvas занимает весь экран: .turn sticky top 0). null — элемент
-  // вне кадра или нулевого размера.
-  function turnItemRanges(t) {
-    const n = t.items ? t.items.length : 0;
+  function ensurePortalSize(p) {
+    if (p.w && p.h && p.canvas.width > 0 && p.canvas.height > 0) return true;
+    if (!fitPortal(p)) return false;
+    if (p.engine) { try { p.engine.reset(); } catch (e) {} }
+    return true;
+  }
+
+  function ensurePortalEngine(p) {
+    if (!p.engineTried) {
+      p.engineTried = true;
+      p.engine = makeEngine(p.canvas);
+    }
+    return p.engine;
+  }
+
+  // Overlay-холст: размеры/позиция как у обычного холста портала, но лежит
+  // поверх входящей сцены. Lazy-движок и 2D-фолбэк используют один холст.
+  function fitOverlay() {
+    if (!overlay) return false;
+    if (!fitCanvas(overlay.canvas)) return false;
+    overlay.w = overlay.canvas.clientWidth;
+    overlay.h = overlay.canvas.clientHeight;
+    overlay.dpr = overlay.w ? overlay.canvas.width / overlay.w : 1;
+    return overlay.w > 0 && overlay.h > 0;
+  }
+
+  function ensureOverlayEngine() {
+    if (!overlay) return null;
+    if (!overlay.engineTried) {
+      overlay.engineTried = true;
+      overlay.engine = makeEngine(overlay.canvas);
+    }
+    return overlay.engine;
+  }
+
+  function showOverlay(p) {
+    if (!overlay || !fitOverlay()) return false;
+    overlay.canvas.style.zIndex = String(BASE_Z + 2 * p.i + 3);
+    overlay.canvas.style.visibility = 'visible';
+    overlay.owner = p.i;
+    return true;
+  }
+
+  // Начало 2D-слоя эффектов: тот же overlay-холст, но контекст Canvas 2D
+  // (когда WebGL недоступен). Возвращает очищенный контекст в CSS-пикселях.
+  function beginOverlay2D(p) {
+    if (!overlay || overlay.engine) return null;
+    // 2D-контекст создаём только когда WebGL действительно недоступен: иначе
+    // canvas навсегда закрепится за 2D и WebGL-движок overlay не получит контекст.
+    if (!overlay.ctx) overlay.ctx = overlay.canvas.getContext('2d');
+    const c = overlay.ctx;
+    if (!c || !showOverlay(p)) return null;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
+    c.setTransform(overlay.dpr, 0, 0, overlay.dpr, 0, 0);
+    return c;
+  }
+
+  function clearOverlay() {
+    if (!overlay) return;
+    if (overlay.engine) {
+      try { overlay.engine.clear(); } catch (e) {}
+    } else if (overlay.ctx) {
+      try {
+        const c = overlay.ctx;
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, overlay.canvas.width, overlay.canvas.height);
+      } catch (e) {}
+    }
+    overlay.canvas.style.visibility = 'hidden';
+    overlay.owner = -1;
+  }
+
+  function prepareOverlay() {
+    if (!overlay) return;
+    if (overlay.engine) { try { overlay.engine.reset(); } catch (e) {} }
+    fitOverlay();
+    clearOverlay();
+  }
+
+  function cleanupPortals() {
+    if (itemsTimer) { clearTimeout(itemsTimer); itemsTimer = 0; }
+    itemsDirty = false;
+    if (mutationObs) { mutationObs.disconnect(); mutationObs = null; }
+    for (let i = 0; i < portals.length; i++) {
+      const p = portals[i];
+      if (p.items) {
+        for (let j = 0; j < p.items.length; j++) {
+          if (p.itemPe[j] === 'none') {
+            try { p.items[j].style.pointerEvents = ''; } catch (e) {}
+          }
+        }
+      }
+      if (p.engine) {
+        try { p.engine.destroy(); } catch (e) {}
+      }
+      p.engine = null;
+      if (p.canvas && p.canvas.parentNode) p.canvas.parentNode.removeChild(p.canvas);
+    }
+    portals = [];
+    if (overlay) {
+      if (overlay.engine) {
+        try { overlay.engine.destroy(); } catch (e) {}
+      }
+      if (overlay.canvas && overlay.canvas.parentNode) overlay.canvas.parentNode.removeChild(overlay.canvas);
+      overlay = null;
+    }
+  }
+
+  function createPortals() {
+    portals = [];
+    overlay = null;
+    const P = Math.max(0, scenes.length - 1);
+    for (let i = 0; i < P; i++) {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'portal-canvas';
+      canvas.setAttribute('aria-hidden', 'true');
+      canvas.style.zIndex = String(BASE_Z + 2 * i + 1);
+      (document.body || root).appendChild(canvas);
+      const inScene = scenes[i + 1];
+      portals.push({
+        i: i,
+        isCover: (i % 2) === 1,
+        canvas: canvas,
+        outScene: scenes[i],
+        inScene: inScene,
+        seed: inScene.seed || ((i + 1) * 7 + 3),
+        engine: null,
+        engineTried: false,
+        w: 0, h: 0, dpr: 1,
+        q: 0, p: 0, done: false, active: false,
+        time: 0, lastKey: null, drawTs: 0, drawn2d: false,
+        edgeT: view.h + 400, tops: null, raggedClip: null,
+        items: null, itemBlocked: [], itemPe: []
+      });
+    }
+    if (P > 0) {
+      const oc = document.createElement('canvas');
+      oc.className = 'portal-canvas portal-overlay';
+      oc.setAttribute('aria-hidden', 'true');
+      oc.style.visibility = 'hidden';
+      (document.body || root).appendChild(oc);
+      overlay = { canvas: oc, engine: null, engineTried: false, ctx: null, owner: -1, w: 0, h: 0, dpr: 1 };
+    }
+  }
+
+  function preparePortals() {
+    for (let i = 0; i < portals.length; i++) {
+      const p = portals[i];
+      if (p.engine) {
+        try { p.engine.reset(); } catch (e) {}
+      } else if (p.drawn2d) {
+        const ctx = p.canvas.getContext('2d');
+        if (ctx) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, p.canvas.width, p.canvas.height);
+        }
+      }
+      fitPortal(p);
+      p.lastKey = null;
+      p.time = 0;
+      p.drawTs = 0;
+      p.drawn2d = false;
+      p.edgeT = view.h + 400;
+      p.tops = null;
+      p.raggedClip = null;
+      p.q = 0; p.p = 0; p.done = false; p.active = false;
+    }
+    prepareOverlay();
+  }
+
+  function layoutTrack() {
+    const P = Math.max(0, scenes.length - 1);
+    const T = view.track, H = view.pause;
+    totalScroll = P > 0 ? P * T + (P - 1) * H : 0;
+    root.style.setProperty('--portal-track', totalScroll + 'px');
+    if (!document.querySelector('.portal-track')) {
+      const wrap = document.querySelector('main') || document.body || root;
+      const tr = document.createElement('div');
+      tr.className = 'portal-track';
+      tr.setAttribute('aria-hidden', 'true');
+      wrap.appendChild(tr);
+    }
+  }
+
+  // ---------- Элементы старой сцены: точечная блокировка кликов ----------
+  function collectItems(rootEl) {
+    if (!rootEl) return [];
+    const nodes = rootEl.querySelectorAll(ITEM_SEL);
+    const out = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.disabled) continue;
+      if (el.getAttribute('aria-hidden') === 'true') continue;
+      out.push(el);
+    }
+    return out;
+  }
+
+  function sameItems(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  function rescanPortalItems(p, force) {
+    const next = collectItems(p.outScene ? p.outScene.el : null);
+    if (!force && p.items && sameItems(p.items, next)) return false;
+    if (p.items) {
+      for (let i = 0; i < p.items.length; i++) {
+        if (p.itemPe[i] === 'none') {
+          try { p.items[i].style.pointerEvents = ''; } catch (e) {}
+        }
+      }
+    }
+    p.items = next;
+    p.itemBlocked = new Array(next.length).fill(false);
+    p.itemPe = new Array(next.length).fill('');
+    p.lastKey = null;
+    return true;
+  }
+
+  function portalItemRanges(p) {
+    const n = p.items ? p.items.length : 0;
     if (!n) return null;
+    const cr = p.canvas.getBoundingClientRect();
     const ranges = new Array(n);
     for (let i = 0; i < n; i++) {
-      const r = t.items[i].getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0 || r.right <= 0 || r.left >= t.w) { ranges[i] = null; continue; }
-      const x0 = r.left < 0 ? 0 : r.left;
-      const x1 = r.right > t.w ? t.w : r.right;
+      const r = p.items[i].getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.bottom <= cr.top || r.top >= cr.bottom || r.right <= cr.left || r.left >= cr.right) {
+        ranges[i] = null;
+        continue;
+      }
+      const x0 = Math.max(0, r.left - cr.left);
+      const x1 = Math.min(p.w, r.right - cr.left);
       ranges[i] = x1 > x0 ? [x0, x1] : null;
     }
     return ranges;
   }
 
-  // Верхняя точка линии разрыва (2D-фолбэк) в каждом x-диапазоне.
-  function seamRangeTops2D(geo, ranges) {
-    if (!ranges) return null;
-    const out = new Array(ranges.length);
-    const pts = geo.pts;
-    for (let r = 0; r < ranges.length; r++) {
-      const rg = ranges[r];
-      if (!rg) { out[r] = null; continue; }
-      let top = Infinity;
-      for (let i = 0; i < pts.length; i++) {
-        const pt = pts[i];
-        if (pt.x >= rg[0] && pt.x <= rg[1] && pt.y < top) top = pt.y;
-      }
-      out[r] = top === Infinity ? null : top;
-    }
-    return out;
-  }
-
-  // Полный кадр перелистывания при прогрессе q, времени idle-анимации time и
-  // реальном времени кадра dt (мс); WebGL-движок получает всё это одним вызовом.
-  // q = 0 — старый экран; с q ≈ PORTAL_START гаснет контент и одновременно
-  // снизу плавно проявляется портал (fadeIn 0..1 за PORTAL_FADE_IN доли p);
-  // q = 1 — разрыв ушёл за верх, виден чистый фон листа.
-  function drawTurn(t, q, time, dt) {
-    const w = t.w, h = t.h, dpr = t.dpr;
-    const done = q >= doneQ();
-    const p = portalP(q);
-    // Портал вне кадра (ещё не начался или уже ушёл за верх): движок не
-    // создаём — только гасим прошлый кадр, если он уже был нарисован.
-    if (done || p <= 0) {
-      if (turnEngine) {
-        turnEngine.clear();
-      } else if (t.drawn2d) {
-        const ctx = t.canvas.getContext('2d');
-        if (ctx) {
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.clearRect(0, 0, t.canvas.width, t.canvas.height);
-        }
-      }
-      t.drawn2d = false;
-      t.edgeT = done ? -1e5 : h + 400;
-      t.tops = null;
-      return;
-    }
-
-    const place = sheetBgPlace(t);
-    const bg = place ? place.bg : getBg(t.seed, t.w, t.h, t.dpr);
-    const bgTop = place ? place.top : 0;
-    const bgH = place ? place.h : t.h;
-    const ranges = turnItemRanges(t);
-
-    // Движок создаётся лениво — только когда портал реально виден в кадре.
-    const engine = getTurnEngine();
-    if (engine) {
-      const reduce = reduceMotion;
-      // От низа экрана со стартовым запасом lead (портал уже чуть входит в кадр,
-      // пока проявляется) до верха с запасом reach (шов полностью уходит за верх).
-      const E = (h + view.lead) - p * (h + view.lead + view.reach);
-      const res = engine.drawTurn({
-        w: w, h: h, dpr: dpr, seed: t.seed,
-        bg: bg, bgTop: bgTop, bgH: bgH,
-        q: q, p: p, E: E, amp: view.amp, fadeIn: portalFadeIn(p),
-        T: reduce ? 0 : time, reduce: reduce,
-        dt: dt || 16.7, ranges: ranges
-      });
-      t.edgeT = res.edgeT;
-      t.tops = res.rangeTops || null;
-      t.drawn2d = false;
-      return;
-    }
-    const ctx = t.canvas.getContext('2d');
-    if (!ctx) return;
-    const AMP = view.amp, SH = view.spike;
-    t.drawn2d = true;
-
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    // Фон листа в координатах листа (то же место, что и у .sheet-bg).
-    const paintBg = function (c) {
-      c.fillStyle = SLAB;
-      c.fillRect(0, 0, w, h);
-      c.save();
-      c.beginPath();
-      c.rect(0, bgTop, w, bgH);
-      c.clip();
-      c.drawImage(bg, 0, bgTop, w, bgH);
-      c.restore();
-    };
-
-    // Свет из прорехи гаснет на последних процентах пути (p 0.94..0.995) —
-    // как в WebGL-движке, чтобы стык с .sheet-bg был без скачка.
-    const fade = 1 - smoothstep(p, 0.94, 0.995);
-    if (fade <= 0.001) {
-      paintBg(ctx);
-      t.edgeT = -1e5;
-      t.tops = null;
-      return;
-    }
-    // В начале скролла портал проявляется плавно (как uFadeIn в WebGL-шейдере).
-    const fadeIn = portalFadeIn(p);
-    if (fadeIn <= 0.001) {
-      t.edgeT = h + 400;
-      t.tops = null;
-      return;
-    }
-
-    const reduce = reduceMotion;
-    const T = reduce ? 0 : time;
-    // Базовая линия идёт от «чуть ниже низа» (со стартовым запасом lead) до
-    // «чуть выше верха» (с запасом reach).
-    const E = (h + view.lead) - p * (h + view.lead + view.reach);
-    const step = w > 760 ? 3 : 2.6;
-    const geo = buildTear({
-      w: w, baseY: E, amp: AMP, spike: SH, seed: t.seed, dir: 1, time: T, step: step
-    });
-    // Самая нижняя точка всего, что нарисовано внутри листа: по ней обрезается
-    // содержимое .sheet-body, чтобы карточки не наезжали на разрыв и лоскуты.
-    t.edgeT = geo.insideMaxY + 8;
-    t.tops = seamRangeTops2D(geo, ranges);
-    const morphP = reduce ? 0.5 : p;
-
-    paintTear(ctx, {
-      w: w, h: h, geo: geo, amp: AMP, seed: t.seed, dir: 1, t: T, leakK: fade,
-      paintInner: function (c) {
-        paintBg(c);
-        // Туманности нового пространства у самого разрыва (гаснут вместе с ним).
-        const gA = (v) => 'rgba(139, 92, 246,' + (v * fade).toFixed(3) + ')';
-        const gB = (v) => 'rgba(34, 211, 238,' + (v * fade).toFixed(3) + ')';
-        const gC = (v) => 'rgba(244, 114, 182,' + (v * fade).toFixed(3) + ')';
-        c.save();
-        glow(c, w * (0.14 + 0.05 * morphP), E + AMP * 0.35, Math.max(300, w * 0.34), AMP * 1.7 + 70, [
-          [0, gA(0.34)], [0.55, gA(0.11)], [1, gA(0)]
-        ]);
-        glow(c, w * (0.84 - 0.06 * morphP), E + AMP * 0.6, Math.max(260, w * 0.3), AMP * 1.5 + 60, [
-          [0, gB(0.2)], [0.6, gB(0.06)], [1, gB(0)]
-        ]);
-        glow(c, w * (0.52 + 0.06 * (morphP - 0.5)), E + AMP * 0.7, Math.max(220, w * 0.24), AMP * 1.4 + 48, [
-          [0, gC(0.15)], [0.6, gC(0.05)], [1, gC(0)]
-        ]);
-        c.restore();
-      }
-    });
-    // Плавное проявление всего портала в начале скролла: умножаем альфу холста
-    // на fadeIn (в canvas 2D нет глобального uniform, как uFadeIn в WebGL).
-    if (fadeIn < 0.999) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'destination-in';
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = 'rgba(0,0,0,' + fadeIn.toFixed(4) + ')';
-      ctx.fillRect(0, 0, w, h);
-      ctx.restore();
-    }
-  }
-
-  // ---------- Разрыв в подвале (лист → тёмный космос, перевёрнут) ----------
-  // Тот же таймлайн, что у верхнего портала, но линия едет снизу вверх
-  // (dir = -1): лист сверху, тёмный космос снизу. Холст лежит поверх листа:
-  // непрозрачная тёмная сторона (космос подвала) накрывает лист по рваной
-  // кромке, светлая сторона прозрачна — сквозь неё виден сам лист, а холст
-  // добавляет поверх него только свет из прорехи, туманности и осколки.
-  // seamTop — верхняя точка шва; seamNote — самая нижняя точка шва в пределах
-  // ширины строки подвала (по ней JS проявляет текст, когда строка накрыта).
-  function drawFooterFrame(f, q, time, dt) {
-    if (!f || !f.w || !f.h) return;
-    const w = f.w, h = f.h, dpr = f.dpr;
-    const done = q >= doneQ();
-    const p = portalP(q);
-    if (done) {
-      // Портал ушёл за верх, но подвал сохраняет его финальный космический
-      // фон — ту же тьму, звёзды и свечения, что видны при кусочке портала.
-      // Шов отодвинут за верх экрана, но свет прорехи не гасим (fade: 1):
-      // иначе вместе с кромкой пропадает и звёздное поле тёмной стороны.
-      const place = footerBgPlace();
-      const bg = place ? place.bg : getBg(f.seed, f.w, f.h, f.dpr);
-      const bgTop = place ? place.top : 0;
-      const bgH = place ? place.h : f.h;
-      const engine = getFooterEngine();
-      if (engine) {
-        engine.drawFooter({
-          w: w, h: h, dpr: dpr, seed: f.seed,
-          bg: bg, bgTop: bgTop, bgH: bgH,
-          q: 1, p: 1, E: -view.reach,
-          amp: view.amp, fade: 1, fadeIn: 1,
-          T: 0, reduce: true, dt: 16.7,
-          noteX0: 0, noteX1: 0
-        });
-        f.drawn2d = false;
+  function updatePortalItems(p, active) {
+    const items = p.items;
+    if (!items || !items.length) return;
+    const tops = active ? p.tops : null;
+    const aligned = !!(tops && tops.length === items.length);
+    const clearPx = p.isCover ? FOOT_CLEAR_PX : ITEM_CLEAR_PX;
+    const skipApp = !!getBhApp() && bhFullscreenActive();
+    const bh = getBhApp();
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      let blocked = !!p.itemBlocked[i];
+      const top = aligned ? tops[i] : null;
+      if (!active || top == null) {
+        blocked = false;
       } else {
-        const ctx = f.canvas.getContext('2d');
-        if (ctx) {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          ctx.clearRect(0, 0, w, h);
-          paintCosmic2D(ctx, w, h);
-          f.drawn2d = true;
-        }
+        const r = item.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) blocked = false;
+        else if (skipApp && bh && bh.contains(item)) blocked = false;
+        else if (blocked) blocked = !(top > r.bottom + clearPx);
+        else blocked = top <= r.bottom - ITEM_TOUCH_PX;
       }
-      f.seamTop = -1e5;
-      f.seamNote = -1e5;
-      return;
-    }
-    // Вне кадра нижний движок тоже не создаём — только гасим прошлый кадр.
-    if (p <= 0) {
-      if (footerEngine) {
-        footerEngine.clear();
-      } else if (f.drawn2d) {
-        const ctx = f.canvas.getContext('2d');
-        if (ctx) {
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.clearRect(0, 0, f.canvas.width, f.canvas.height);
-        }
+      p.itemBlocked[i] = blocked;
+      const pe = blocked ? 'none' : '';
+      if (p.itemPe[i] !== pe) {
+        p.itemPe[i] = pe;
+        item.style.pointerEvents = pe;
       }
-      f.drawn2d = false;
-      f.seamTop = h + 400;
-      f.seamNote = h + 400;
-      return;
     }
+  }
 
-    const place = footerBgPlace();
-    const bg = place ? place.bg : getBg(f.seed, f.w, f.h, f.dpr);
-    const bgTop = place ? place.top : 0;
-    const bgH = place ? place.h : f.h;
-    const nr = f.noteEl ? f.noteEl.getBoundingClientRect() : null;
-    const nx0 = nr ? nr.left : 0;
-    const nx1 = nr ? nr.right : w;
-
-    // Движок создаётся лениво — только когда разрыв реально виден.
-    const engine = getFooterEngine();
-    if (engine) {
-      const E = (h + view.lead) - p * (h + view.lead + view.reach);
-      // Свет прорехи у нижнего разлома не гаснет при уходе шва за верх:
-      // подвал должен сохранить звёзды и подсветку, как пока виден кусочек
-      // портала, а не оставаться с пустым фоном после раскрытия.
-      const fade = 1;
-      const res = engine.drawFooter({
-        w: w, h: h, dpr: dpr, seed: f.seed,
-        bg: bg, bgTop: bgTop, bgH: bgH,
-        q: q, p: p, E: E, amp: view.amp, fade: fade, fadeIn: portalFadeIn(p),
-        T: reduceMotion ? 0 : time, reduce: reduceMotion,
-        dt: dt || 16.7, noteX0: nx0, noteX1: nx1
-      });
-      f.seamTop = res && typeof res.seamTop === 'number' ? res.seamTop : -1e5;
-      f.seamNote = res && typeof res.seamNote === 'number' ? res.seamNote : -1e5;
-      f.drawn2d = false;
-      return;
-    }
-
-    const ctx = f.canvas.getContext('2d');
-    if (!ctx) return;
-    f.drawn2d = true;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
-    const fade = 1 - smoothstep(p, 0.94, 0.995);
-    const fadeIn = portalFadeIn(p);
-    const AMP = view.amp, SH = view.spike;
-    const E = (h + view.lead) - p * (h + view.lead + view.reach);
-    const step = w > 760 ? 3 : 2.6;
-    const T = reduceMotion ? 0 : time;
-    const geo = buildTear({
-      w: w, baseY: E, amp: AMP, spike: SH, seed: f.seed, dir: -1, time: T, step: step
+  function observeScenes() {
+    if (mutationObs) { mutationObs.disconnect(); mutationObs = null; }
+    if (!window.MutationObserver) return;
+    mutationObs = new MutationObserver(function () {
+      if (itemsTimer) return;
+      itemsTimer = setTimeout(function () {
+        itemsTimer = 0;
+        itemsDirty = true;
+        requestTick();
+      }, 100);
     });
-    f.seamTop = geo.yMin;
-    let noteY = geo.yMax;
-    let noteFound = false;
-    for (let i = 0; i < geo.pts.length; i++) {
-      const pt = geo.pts[i];
-      if (pt.x >= nx0 && pt.x <= nx1) {
-        if (!noteFound || pt.y > noteY) noteY = pt.y;
-        noteFound = true;
+    for (let k = 0; k < scenes.length; k++) {
+      if (scenes[k].body) mutationObs.observe(scenes[k].body, { childList: true, subtree: true });
+    }
+  }
+
+  // ---------- Отрисовка кадров порталов ----------
+  function clearPortalCanvas(p) {
+    if (p.engine) {
+      try { p.engine.clear(); } catch (e) {}
+    } else if (p.drawn2d) {
+      const ctx = p.canvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, p.canvas.width, p.canvas.height);
       }
     }
-    f.seamNote = noteY;
+    p.drawn2d = false;
+  }
 
-    // 1. Непрозрачная тёмная сторона (низ, под швом) — космос подвала как у
-    //    body; накрывает лист с содержимым по рваной кромке без clip-path.
+  function portalTurnBg(p) {
+    const sc = p.inScene;
+    if (sc && sc.bgEl && sc.bgEl.parentNode === sc.el) return sc.bgEl;
+    return getBg(p.seed, p.w || view.w, p.h || view.h, p.dpr || 1);
+  }
+
+  // Точный clip-path по результату движка: edge (S = 0 с шумом rag), а если
+  // его нет — грубый запасной контур seam. В 2D-фолбэке клип строится по geo.yAt.
+  function clipFromResult(res, w, h) {
+    if (!res) return null;
+    if (res.edge && res.edgeN) {
+      const arr = res.edge;
+      return buildRaggedClip(w, h, function (x) {
+        return seamYFromSamples(arr, res.edgeN, res.edgeW || w, x);
+      });
+    }
+    if (res.seam && res.seamN) {
+      const arr = res.seam;
+      return buildRaggedClip(w, h, function (x) {
+        return seamYFromSamples(arr, res.seamN, res.seamW || w, x);
+      });
+    }
+    return null;
+  }
+
+  function fadeCanvas(ctx, w, h, alpha) {
+    if (alpha >= 0.999) return;
     ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(0,0,0,' + Math.max(0, alpha).toFixed(4) + ')';
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+
+  // Область под кромкой (фон листа/космоса) в 2D-фолбэке: точки шва + низ экрана.
+  function traceBelowTear(ctx, geo, h) {
     ctx.beginPath();
     ctx.moveTo(geo.pts[0].x, geo.pts[0].y);
     for (let i = 1; i < geo.pts.length; i++) ctx.lineTo(geo.pts[i].x, geo.pts[i].y);
     ctx.lineTo(geo.xEnd, h + 40);
     ctx.lineTo(geo.xStart, h + 40);
     ctx.closePath();
+  }
+
+  // Туманности у кромки для 2D-фолбэка (без фона листа/космоса).
+  function paintTearGlows(c, w, E, AMP, morphP, fadeK, dir) {
+    const gA = (v) => 'rgba(139, 92, 246,' + (v * fadeK).toFixed(3) + ')';
+    const gB = (v) => 'rgba(34, 211, 238,' + (v * fadeK).toFixed(3) + ')';
+    const gC = (v) => 'rgba(244, 114, 182,' + (v * fadeK).toFixed(3) + ')';
+    c.save();
+    glow(c, w * (0.14 + 0.05 * morphP), E + dir * AMP * 0.35, Math.max(300, w * 0.34), AMP * 1.7 + 70, [
+      [0, gA(0.34)], [0.55, gA(0.11)], [1, gA(0)]
+    ]);
+    glow(c, w * (0.84 - 0.06 * morphP), E + dir * AMP * 0.6, Math.max(260, w * 0.3), AMP * 1.5 + 60, [
+      [0, gB(0.2)], [0.6, gB(0.06)], [1, gB(0)]
+    ]);
+    glow(c, w * (0.52 + 0.06 * (morphP - 0.5)), E + dir * AMP * 0.7, Math.max(220, w * 0.24), AMP * 1.4 + 48, [
+      [0, gC(0.15)], [0.6, gC(0.05)], [1, gC(0)]
+    ]);
+    c.restore();
+  }
+
+  // Чётный портал (тёмная → светлая): drawTurn, uCover = 0.
+  function drawTurnActive(p, q, pr, dt) {
+    const w = p.w, h = p.h, dpr = p.dpr;
+    const reduce = reduceMotion;
+    const T = reduce ? 0 : p.time;
+    const E = (h + view.lead) - pr * (h + view.lead + view.reach);
+    const bg = portalTurnBg(p);
+    const ranges = portalItemRanges(p);
+    const fadeIn = portalFadeIn(pr);
+    const engine = ensurePortalEngine(p);
+    if (engine) {
+      const o = {
+        w: w, h: h, dpr: dpr, seed: p.seed,
+        bg: bg, bgTop: 0, bgH: h,
+        q: q, p: pr, E: E, amp: view.amp, fadeIn: fadeIn,
+        T: T, reduce: reduce, dt: dt || 16.7, ranges: ranges
+      };
+      // Фон листа — в обычный холст под входящей сценой, эффекты и обломки —
+      // в общий overlay-холст поверх неё (z-index: BASE_Z + 2i + 3).
+      const oe = ensureOverlayEngine();
+      const split = !!oe && showOverlay(p);
+      const res = engine.drawTurn(split ? Object.assign({}, o, { pass: 'base' }) : o);
+      if (split) oe.drawTurn(Object.assign({}, o, { pass: 'overlay', ranges: null }));
+      p.edgeT = res && typeof res.edgeT === 'number' && isFinite(res.edgeT) ? res.edgeT : h + 400;
+      p.tops = res && res.rangeTops ? res.rangeTops : null;
+      p.raggedClip = clipFromResult(res, w, h);
+      p.drawn2d = false;
+      return;
+    }
+
+    const ctx = p.canvas.getContext('2d');
+    if (!ctx) return;
+    p.drawn2d = true;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const paintBg = function (c) {
+      c.fillStyle = SLAB;
+      c.fillRect(0, 0, w, h);
+      c.drawImage(bg, 0, 0, w, h);
+    };
+    const fade = 1 - smoothstep(pr, 0.94, 0.995);
+    if (fade <= 0.001) {
+      if (overlay && overlay.owner === p.i) clearOverlay();
+      paintBg(ctx);
+      p.edgeT = -1e5;
+      p.tops = null;
+      p.raggedClip = '';
+      return;
+    }
+    if (fadeIn <= 0.001) {
+      if (overlay && overlay.owner === p.i) clearOverlay();
+      ctx.clearRect(0, 0, w, h);
+      p.edgeT = h + 400;
+      p.tops = null;
+      p.raggedClip = null;
+      return;
+    }
+    const AMP = view.amp, SH = view.spike;
+    const step = w > 760 ? 3 : 2.6;
+    const geo = buildTear({
+      w: w, baseY: E, amp: AMP, spike: SH, seed: p.seed, dir: 1, time: T, step: step
+    });
+    p.edgeT = geo.insideMaxY + 8;
+    p.tops = seamRangeTops2D(geo, ranges);
+    p.raggedClip = buildRaggedClip(w, h, geo.yAt);
+    const morphP = reduce ? 0.5 : pr;
+    const octx = beginOverlay2D(p);
+    if (!octx) {
+      // Запасной вариант без overlay: весь разрыв на одном холсте под сценой.
+      paintTear(ctx, {
+        w: w, h: h, geo: geo, amp: AMP, seed: p.seed, dir: 1, t: T, leakK: fade,
+        paintInner: function (c) {
+          paintBg(c);
+          paintTearGlows(c, w, E, AMP, morphP, fade, 1);
+        }
+      });
+      fadeCanvas(ctx, w, h, fadeIn);
+      return;
+    }
+    // 2D-фолбэк с overlay: под входящей сценой — только фон листа, эффекты
+    // (туманности, лоскуты, островки, крупинки, бахрома) — поверх её контента.
+    ctx.save();
+    traceBelowTear(ctx, geo, h);
+    ctx.clip();
+    paintBg(ctx);
+    ctx.restore();
+    fadeCanvas(ctx, w, h, fadeIn);
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paintTear(octx, {
+      w: w, h: h, geo: geo, amp: AMP, seed: p.seed, dir: 1, t: T, leakK: fade,
+      overlay: true,
+      paintInner: function (c) {
+        paintTearGlows(c, w, E, AMP, morphP, fade, 1);
+      }
+    });
+    fadeCanvas(octx, w, h, fadeIn);
+  }
+
+  // Нечётный портал (светлая → тёмная): drawFooter, uCover = 1.
+  function drawCoverActive(p, q, pr, dt) {
+    const w = p.w, h = p.h, dpr = p.dpr;
+    const reduce = reduceMotion;
+    const T = reduce ? 0 : p.time;
+    const E = (h + view.lead) - pr * (h + view.lead + view.reach);
+    const ranges = portalItemRanges(p);
+    const fadeIn = portalFadeIn(pr);
+    const engine = ensurePortalEngine(p);
+    if (engine) {
+      const o = {
+        w: w, h: h, dpr: dpr, seed: p.seed,
+        bg: null, bgTop: 0, bgH: h,
+        q: q, p: pr, E: E, amp: view.amp, fade: 1, fadeIn: fadeIn,
+        T: T, reduce: reduce, dt: dt || 16.7,
+        noteX0: 0, noteX1: 0, ranges: ranges
+      };
+      // Космос — в обычный холст над исходящим листом и под входящей сценой;
+      // свет, крошка, звёзды и обломки — в overlay поверх входящей сцены.
+      const oe = ensureOverlayEngine();
+      const split = !!oe && showOverlay(p);
+      const res = engine.drawFooter(split ? Object.assign({}, o, { pass: 'base' }) : o);
+      if (split) oe.drawFooter(Object.assign({}, o, { pass: 'overlay', ranges: null }));
+      p.edgeT = res && typeof res.edgeT === 'number' && isFinite(res.edgeT) ? res.edgeT : h + 400;
+      p.tops = res && res.rangeTops ? res.rangeTops : null;
+      p.raggedClip = clipFromResult(res, w, h);
+      p.drawn2d = false;
+      return;
+    }
+
+    const ctx = p.canvas.getContext('2d');
+    if (!ctx) return;
+    p.drawn2d = true;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const AMP = view.amp, SH = view.spike;
+    const step = w > 760 ? 3 : 2.6;
+    const geo = buildTear({
+      w: w, baseY: E, amp: AMP, spike: SH, seed: p.seed, dir: -1, time: T, step: step
+    });
+    p.edgeT = geo.yMax + 8;
+    p.tops = seamRangeTops2D(geo, ranges);
+    p.raggedClip = buildRaggedClip(w, h, geo.yAt);
+    const morphP = reduce ? 0.5 : pr;
+    const leakK = 1;
+
+    const paintEffects = function (c, overlayPass) {
+      paintTear(c, {
+        w: w, h: h, geo: geo, amp: AMP, seed: p.seed, dir: -1, t: T, leakK: leakK,
+        overlay: !!overlayPass,
+        paintInner: function (x) {
+          paintTearGlows(x, w, E, AMP, morphP, leakK, -1);
+        }
+      });
+    };
+
+    const octx = beginOverlay2D(p);
+    if (!octx) {
+      // Запасной вариант без overlay: космос и эффекты на одном холсте.
+      ctx.save();
+      traceBelowTear(ctx, geo, h);
+      ctx.clip();
+      paintCosmic2D(ctx, w, h);
+      ctx.restore();
+      paintEffects(ctx);
+      fadeCanvas(ctx, w, h, fadeIn);
+      return;
+    }
+    // 2D-фолбэк с overlay: непрозрачный космос — под входящей сценой, свет и
+    // крошка у кромки — поверх её контента.
+    ctx.save();
+    traceBelowTear(ctx, geo, h);
     ctx.clip();
     paintCosmic2D(ctx, w, h);
     ctx.restore();
-
-    // 2. Светлая сторона (верх, лист) прозрачна: paintInner рисует только
-    //    туманности у кромки поверх листа, не дублируя его фон.
-    if (fade <= 0.001) return;
-    const morphP = reduceMotion ? 0.5 : p;
-    paintTear(ctx, {
-      w: w, h: h, geo: geo, amp: AMP, seed: f.seed, dir: -1, t: T, leakK: fade,
-      paintInner: function (c) {
-        // Те же туманности у разрыва, что и в верхнем переходе, но зеркально:
-        // для dir = -1 они лежат выше шва, в листе.
-        const gA = (v) => 'rgba(139, 92, 246,' + (v * fade).toFixed(3) + ')';
-        const gB = (v) => 'rgba(34, 211, 238,' + (v * fade).toFixed(3) + ')';
-        const gC = (v) => 'rgba(244, 114, 182,' + (v * fade).toFixed(3) + ')';
-        c.save();
-        glow(c, w * (0.14 + 0.05 * morphP), E - AMP * 0.35, Math.max(300, w * 0.34), AMP * 1.7 + 70, [
-          [0, gA(0.34)], [0.55, gA(0.11)], [1, gA(0)]
-        ]);
-        glow(c, w * (0.84 - 0.06 * morphP), E - AMP * 0.60, Math.max(260, w * 0.3), AMP * 1.5 + 60, [
-          [0, gB(0.2)], [0.6, gB(0.06)], [1, gB(0)]
-        ]);
-        glow(c, w * (0.52 + 0.06 * (morphP - 0.5)), E - AMP * 0.70, Math.max(220, w * 0.24), AMP * 1.4 + 48, [
-          [0, gC(0.15)], [0.6, gC(0.05)], [1, gC(0)]
-        ]);
-        c.restore();
-      }
-    });
-    // Плавное проявление всего портала (как uFadeIn в WebGL-движке).
-    if (fadeIn < 0.999) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'destination-in';
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = 'rgba(0,0,0,' + fadeIn.toFixed(4) + ')';
-      ctx.fillRect(0, 0, w, h);
-      ctx.restore();
-    }
+    fadeCanvas(ctx, w, h, fadeIn);
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paintEffects(octx, true);
+    fadeCanvas(octx, w, h, fadeIn);
   }
 
-  // ---------- Скролл: разрыв следует за скроллом с инерцией и живёт в покое ----------
-  let rafId = 0;
-  let lastTs = 0;
-  let resizeTimer = 0;
-
-  function setRising(flag) {
-    for (const s of sheets) {
-      if (s.rising === flag) continue;
-      s.rising = flag;
-      s.el.classList.toggle('is-rising', flag);
-      if (!flag && s.body) {
-        s.clip = '';
-        s.body.style.clipPath = '';
-      }
+  // Завершённый cover-портал: холст остаётся под входящей тёмной сценой её
+  // фоном — чистый cosmicBg (fade = 0 гасит свет, звёзды и наложения).
+  function drawCoverDone(p) {
+    const w = p.w, h = p.h, dpr = p.dpr;
+    const engine = ensurePortalEngine(p);
+    if (engine) {
+      engine.drawFooter({
+        w: w, h: h, dpr: dpr, seed: p.seed,
+        bg: null, bgTop: 0, bgH: h,
+        q: 1, p: 1, E: -(view.reach + 3 * view.amp),
+        amp: view.amp, cover: 1, fade: 0, fadeIn: 1,
+        T: 0, reduce: true, dt: 16.7,
+        noteX0: 0, noteX1: 0, ranges: null
+      });
+      p.drawn2d = false;
+      return;
     }
+    const ctx = p.canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    paintCosmic2D(ctx, w, h);
+    p.drawn2d = true;
   }
 
-  // Обрезаем содержимое листа по нижней точке разрыва: всё, что выше неё,
-  // ещё не показано, всё, что ниже — уже видно на листе.
-  function updateClip(edgeT, sY) {
-    for (const s of sheets) {
-      if (!s.body) continue;
-      // Верх .sheet-body в документных координатах кэширован в prepareSheets;
-      // так в кадре нет принудительного layout-чтения getBoundingClientRect.
-      const top = s.bodyDocTop ? s.bodyDocTop - sY : s.body.getBoundingClientRect().top;
-      let clip = edgeT - top;
-      if (clip < 0) clip = 0;
-      const maxClip = (s.h || view.h) + 200;
-      if (clip > maxClip) clip = maxClip;
-      const v = Math.round(clip * 2) / 2;
-      const val = 'inset(' + v + 'px 0px 0px 0px)';
-      if (s.clip !== val) {
-        s.clip = val;
-        s.body.style.clipPath = val;
-      }
-    }
-  }
-
-  // Лист на нижнем проходе остаётся видимым (его накрывает холст подвала по
-  // рваной кромке); is-foot-rising только выключает клики по листу.
-  function setFootRising(flag) {
-    for (const s of sheets) {
-      if (s.footRising === flag) continue;
-      s.footRising = flag;
-      s.el.classList.toggle('is-foot-rising', flag);
-    }
-  }
-
-  function setFootDone(flag) {
-    for (const s of sheets) {
-      if (s.footDone === flag) continue;
-      s.footDone = flag;
-      s.el.classList.toggle('is-foot-done', flag);
-    }
-  }
-
-  // Нижний проход: с pinY (лист встал низом ровно по низу окна) лист замирает,
-  // скролл едет по .foot-track дальше, а разлом поднимается по неподвижному
-  // листу. Замирание — нативный CSS sticky (position: sticky) с отрицательным
-  // top = view.h - высота листа: низ листа держится ровно по низу окна, пока
-  // лист едет внутри main (вместе с .foot-track). Sticky считает композитор и
-  // не отстаёт от скролла (JS-transform давал дёрганье на каждом кадре). Пока
-  // normal-top выше pin-точки, sticky ничего не сдвигает, поэтому реверс
-  // отпускает лист непрерывно, без гистерезиса.
-  function setFootPin(flag) {
-    for (const s of sheets) {
-      if (s.footPin === flag) continue;
-      s.footPin = flag;
-      if (flag) {
-        // Низ листа встаёт ровно по низу окна: top = -(высота листа - view.h).
-        const h = s.el.getBoundingClientRect().height;
-        s.el.style.setProperty('--foot-pin-top', (view.h - h).toFixed(2) + 'px');
-      }
-      s.el.classList.toggle('is-foot-pin', flag);
-      if (!flag) s.el.style.removeProperty('--foot-pin-top');
-    }
-  }
-
-  // Размер листа мог измениться без resize окна (загрузка работ, фильтры,
-  // шрифты) — тогда пересобираем фон под новую высоту, чтобы он всегда
-  // покрывал лист целиком и совпадал с turn-canvas.
-  function syncSheetSizes() {
-    sheetsDirty = false;
-    for (const s of sheets) {
-      if (!s.canvas.clientWidth) continue;
-      if (s.w !== s.canvas.clientWidth || s.h !== s.canvas.clientHeight) {
-        // Высота листа изменилась без resize окна (подгрузились работы,
-        // шрифты, сменился фильтр). Пересобираем фон и сбрасываем кэш
-        // геометрии нижнего прохода; pin-точку пересчитываем, если лист закреплён.
-        prepareSheets();
-        if (s.footPin) {
-          const hh = s.el.getBoundingClientRect().height;
-          s.el.style.setProperty('--foot-pin-top', (view.h - hh).toFixed(2) + 'px');
-        }
-        return;
-      }
-    }
-  }
-
-  function tick(ts) {
-    rafId = 0;
-    const now = typeof ts === 'number' ? ts : performance.now();
-    const dt = Math.min(50, Math.max(1, now - (lastTs || now - 16)));
-    lastTs = now;
-    const D = view.track;
-    const sY = window.pageYOffset || root.scrollTop || (document.body ? document.body.scrollTop : 0) || 0;
-    let needMore = false;
-    if (sheetsDirty || !window.ResizeObserver) syncSheetSizes();
-
-    const footActivePrev = !!(footer && footer.ready && footer.q > 0);
-    const rawTurnTarget = clamp01(sY / D);
-    // При скролле вверх сначала доигрывает реверс нижнего разрыва: пока он не
-    // закрылся, верхний портал удерживается в положении «done», чтобы два
-    // разлома не накладывались друг на друга.
-    let turnTarget = rawTurnTarget;
-    if (footActivePrev && turnTarget < 1) turnTarget = 1;
-    let turnDoneNow = true;
-
-    if (turn && turn.w) {
-      if (!turn.ready) {
-        turn.q = turnTarget;
-        turn.ready = true;
-      } else if (reduceMotion) {
-        turn.q = turnTarget;
-      } else if (turn.q !== turnTarget) {
-        // Экспоненциальное сглаживание: разрыв «плывёт» за скроллом и мягко догоняет.
-        const k = 1 - Math.exp(-dt / FOLLOW_TAU);
-        turn.q += (turnTarget - turn.q) * k;
-        if (Math.abs(turnTarget - turn.q) < 0.0006) turn.q = turnTarget;
-        else needMore = true;
-      }
-
-      const q = turn.q;
-      const dq = doneQ();
-      const done = q >= dq;
-      turnDoneNow = done;
-      const p = portalP(q);
-      const edgeVisible = p > 0 && !done;
-
-      // Idle-анимация: пока разрыв на экране и пользователь не скроллит, время
-      // продолжает идти, и структура портала сама перестраивается.
-      if (edgeVisible && !reduceMotion) {
-        turn.time += dt / 1000;
-        needMore = true;
-      } else if (!edgeVisible) {
-        turn.time = 0;
-      }
-
-      const frame = edgeVisible && !reduceMotion ? String(Math.floor(turn.time * 30)) : '';
-      const key = done ? '1' : edgeVisible ? q.toFixed(4) + '|' + frame : 'off';
-      if (turn.lastKey !== key) {
-        turn.lastKey = key;
-        // Реальное время между кадрами передаётся движку (dt, мс): в покое
-        // кадры идут 30 раз в секунду, при скролле — каждый кадр.
-        let ddt = 16.7;
-        if (edgeVisible && !reduceMotion) {
-          ddt = turn.drawTs ? Math.min(60, Math.max(1, now - turn.drawTs)) : 16.7;
-          turn.drawTs = now;
+  function drawPortal(p, key, q, pr, done, active, dt) {
+    if (!active) {
+      // Overlay-слой принадлежит активному порталу: когда он завершился,
+      // выключился или сбросился, эффекты поверх входящей сцены убираются.
+      if (overlay && overlay.owner === p.i) clearOverlay();
+      if (key === 'done') {
+        if (p.isCover) {
+          if (!ensurePortalSize(p)) return false;
+          drawCoverDone(p);
         } else {
-          turn.drawTs = 0;
+          clearPortalCanvas(p);
         }
-        drawTurn(turn, q, turn.time, ddt);
-      }
-
-      // Содержимое старого экрана не гаснет: аватарка и текст стоят на месте,
-      // а кромка портала проходит по ним снизу вверх и накрывает листом — тот
-      // же эффект, что у нижнего разлома, накрывающего лист подвалом. Клики по
-      // кнопкам старого экрана выключаем не с началом появления портала, а
-      // только когда его рваная кромка уже залезла на кнопку (верхняя точка
-      // кромки в пределах кнопки поднялась выше её нижнего края); на реверсе
-      // возвращаем клики, когда кромка опустилась ниже с запасом — иначе
-      // «дыхание» языков на самой границе мигало бы кликабельностью.
-      if (turn.items && turn.items.length) {
-        const tops = turn.tops;
-        for (let i = 0; i < turn.items.length; i++) {
-          const item = turn.items[i];
-          let blocked = !!turn.itemBlocked[i];
-          const top = edgeVisible && tops ? tops[i] : null;
-          if (!edgeVisible || top == null) {
-            blocked = false;
-          } else {
-            const r = item.getBoundingClientRect();
-            if (r.height <= 0) blocked = false;
-            else if (blocked) blocked = !(top > r.bottom + ITEM_CLEAR_PX);
-            else blocked = top <= r.bottom - ITEM_TOUCH_PX;
-          }
-          turn.itemBlocked[i] = blocked;
-          const pe = blocked ? 'none' : '';
-          if (turn.itemPe[i] !== pe) {
-            turn.itemPe[i] = pe;
-            item.style.pointerEvents = pe;
-          }
-        }
-      }
-
-      // Когда разрыв ушёл за верх: turn прячется, лист показывает тот же фон
-      // и то же содержимое уже без обрезки.
-      if (turn.done !== done) {
-        turn.done = done;
-        turn.el.classList.toggle('is-done', done);
-        for (const s of sheets) {
-          s.revealed = done;
-          s.el.classList.toggle('is-revealed', done);
-        }
-      }
-      if (done) {
-        setRising(false);
-      } else if (edgeVisible) {
-        setRising(true);
-        updateClip(turn.edgeT, sY);
+        p.edgeT = -1e5;
+        p.tops = null;
       } else {
-        setRising(false);
+        clearPortalCanvas(p);
+        p.edgeT = (p.h || view.h) + 400;
+        p.tops = null;
       }
+      p.raggedClip = null;
+      return true;
     }
-
-    // ---------- Нижний разрыв: лист → подвал ----------
-    if (footer && footer.w) {
-      const geom = footGeometry(sY);
-      setFootPin(!!geom && geom.span > 0 && sY - geom.pinY > 0.5);
-      let target = geom && geom.span > 0 ? clamp01((sY - geom.pinY) / geom.span) : 0;
-      // Нижний проход не стартует, пока верхний портал не доиграл (при быстром
-      // прыжке скролла вниз сначала завершается верхний разрыв).
-      if (turn && turn.w && !turnDoneNow) target = 0;
-      if (!footer.ready) {
-        footer.q = target;
-        footer.ready = true;
-      } else if (reduceMotion) {
-        footer.q = target;
-      } else if (footer.q !== target) {
-        const k = 1 - Math.exp(-dt / FOLLOW_TAU);
-        footer.q += (target - footer.q) * k;
-        if (Math.abs(target - footer.q) < 0.0006) footer.q = target;
-        else needMore = true;
-      }
-
-      const qF = footer.q;
-      const doneF = qF >= doneQ();
-      const pF = portalP(qF);
-      const footEdge = pF > 0 && !doneF;
-      if (footEdge && !reduceMotion) {
-        footer.time += dt / 1000;
-        needMore = true;
-      } else if (!footEdge) {
-        footer.time = 0;
-      }
-
-      const frameF = footEdge && !reduceMotion ? String(Math.floor(footer.time * 30)) : '';
-      const keyF = doneF ? 'done' : qF <= 0 ? 'off' : footEdge ? qF.toFixed(4) + '|' + frameF : 'pre';
-      if (footer.lastKey !== keyF) {
-        footer.lastKey = keyF;
-        let ddt = 16.7;
-        if (footEdge && !reduceMotion) {
-          ddt = footer.drawTs ? Math.min(60, Math.max(1, now - footer.drawTs)) : 16.7;
-          footer.drawTs = now;
-        } else {
-          footer.drawTs = 0;
-        }
-        drawFooterFrame(footer, qF, footer.time, ddt);
-      }
-
-      const live = qF > 0;
-      if (footer.live !== live) {
-        footer.live = live;
-        if (footer.el) footer.el.classList.toggle('is-live', live);
-      }
-      if (doneF) {
-        setFootDone(true);
-        setFootRising(false);
-      } else if (footEdge) {
-        setFootDone(false);
-        setFootRising(true);
-      } else {
-        setFootDone(false);
-        setFootRising(false);
-      }
-      updateSheetItems(footer.seamTop, footEdge);
-
-      // Строка подвала проявляется только когда тёмная сторона разлома
-      // накрыла её по всей ширине: самая нижняя точка шва в пределах строки
-      // поднялась выше её верха. На реверсе так же плавно гаснет.
-      if (footer.noteEl) {
-        if (qF <= 0) {
-          footer.noteVal = 0;
-          footer.noteReady = false;
-        } else {
-          let noteTarget = 0;
-          if (doneF) {
-            noteTarget = 1;
-          } else if (footEdge) {
-            const nr = footer.noteEl.getBoundingClientRect();
-            noteTarget = 1 - smoothstep(footer.seamNote, nr.top - 46, nr.top - 16);
-          }
-          if (!footer.noteReady || reduceMotion) {
-            footer.noteVal = noteTarget;
-            footer.noteReady = true;
-          } else if (footer.noteVal !== noteTarget) {
-            const kn = 1 - Math.exp(-dt / FOLLOW_TAU);
-            footer.noteVal += (noteTarget - footer.noteVal) * kn;
-            if (Math.abs(noteTarget - footer.noteVal) < 0.002) footer.noteVal = noteTarget;
-            else needMore = true;
-          }
-        }
-        const no = footer.noteVal <= 0.002 ? '0' : footer.noteVal >= 0.998 ? '1' : footer.noteVal.toFixed(3);
-        if (footer.noteOp !== no) {
-          footer.noteOp = no;
-          footer.noteEl.style.opacity = no;
-        }
-      }
-
-      // Нижний разрыв только что закрылся на реверсе — будим верхний портал,
-      // который всё это время удерживался в done.
-      if (footer.q <= 0 && turn && turn.w && turn.q !== rawTurnTarget) needMore = true;
+    if (!ensurePortalSize(p)) {
+      if (overlay && overlay.owner === p.i) clearOverlay();
+      return false;
     }
-
-    if (needMore) requestTick();
+    if (p.isCover) drawCoverActive(p, q, pr, dt);
+    else drawTurnActive(p, q, pr, dt);
+    return true;
   }
 
+  // ---------- Главный тик: единый курсор скролла и все порталы ----------
   function requestTick() {
     if (rafId) return;
     rafId = requestAnimationFrame(tick);
   }
 
+  function tick(ts) {
+    rafId = 0;
+    const now = typeof ts === 'number' ? ts : performance.now();
+    const dt = Math.min(60, Math.max(1, now - (lastTs || now - 16)));
+    lastTs = now;
+
+    const P = portals.length;
+    const T = view.track || 1;
+    const H = view.pause || 0;
+
+    let raw = rawScroll();
+    if (raw < 0) raw = 0;
+    else if (raw > totalScroll) raw = totalScroll;
+
+    if (!cursorReady) {
+      curScroll = raw;
+      cursorReady = true;
+    }
+    let needMore = false;
+    if (reduceMotion) {
+      curScroll = raw;
+    } else if (curScroll !== raw) {
+      const kf = 1 - Math.exp(-dt / FOLLOW_TAU);
+      curScroll += (raw - curScroll) * kf;
+      if (Math.abs(raw - curScroll) < 0.3) curScroll = raw;
+      else needMore = true;
+    }
+    if (curScroll < 0) curScroll = 0;
+    else if (curScroll > totalScroll) curScroll = totalScroll;
+
+    if (itemsDirty) {
+      itemsDirty = false;
+      for (let i = 0; i < P; i++) {
+        const p = portals[i];
+        if (p.items) rescanPortalItems(p, false);
+      }
+    }
+
+    for (let i = 0; i < P; i++) {
+      const p = portals[i];
+      const s0 = i * (T + H);
+      const q = clamp01((curScroll - s0) / T);
+      const done = q >= doneQ();
+      const pr = portalP(q);
+      const active = pr > 0 && !done;
+      p.q = q; p.p = pr; p.done = done; p.active = active;
+
+      if (active && !p.items) rescanPortalItems(p, true);
+
+      if (active && !reduceMotion) {
+        p.time += dt / 1000;
+      } else if (!active) {
+        p.time = 0;
+      }
+
+      let key;
+      if (pr <= 0) key = 'off';
+      else if (done) key = 'done';
+      else key = reduceMotion ? q.toFixed(4) : (q.toFixed(4) + '|' + Math.floor(p.time * 30));
+
+      if (p.lastKey !== key) {
+        let ddt = 16.7;
+        if (active && !reduceMotion) {
+          ddt = p.drawTs ? Math.min(60, Math.max(1, now - p.drawTs)) : 16.7;
+        }
+        const ok = drawPortal(p, key, q, pr, done, active, ddt);
+        if (ok) {
+          p.lastKey = key;
+          if (active && !reduceMotion) p.drawTs = now;
+          else p.drawTs = 0;
+        }
+      }
+      if (active && !reduceMotion) needMore = true;
+    }
+
+    // Состояния сцен, их классы и обрезка входящих сцен
+    const states = new Array(scenes.length);
+    for (let k = 0; k < scenes.length; k++) {
+      const sc = scenes[k];
+      const st = sceneStateAt(k);
+      if (sc.on !== st.on) {
+        sc.on = st.on;
+        sc.el.classList.toggle('is-on', st.on);
+      }
+      if (sc.revealed !== st.revealed) {
+        sc.revealed = st.revealed;
+        sc.el.classList.toggle('is-revealed', st.revealed);
+      }
+      applySceneClip(sc, k);
+      states[k] = {
+        index: k, el: sc.el,
+        visible: st.visible, revealed: st.revealed,
+        entered: st.entered, left: st.left, on: st.on
+      };
+    }
+    const cur = currentSceneIndex();
+
+    for (let i = 0; i < P; i++) {
+      const p = portals[i];
+      updatePortalItems(p, p.active);
+    }
+
+    let sig = 'c' + cur + ':' + scenes.length;
+    for (let k = 0; k < states.length; k++) {
+      const st = states[k];
+      sig += '|' + (st.visible ? '1' : '0') + (st.revealed ? '1' : '0') + (st.entered ? '1' : '0') + (st.left ? '1' : '0') + (st.on ? '1' : '0');
+    }
+    if (sig !== lastEventSig) {
+      lastEventSig = sig;
+      dispatchChange(cur, states);
+    }
+
+    if (needMore) requestTick();
+  }
+
+  // ---------- Публичный API ----------
+  function isSceneVisible(target) {
+    const n = scenes.length;
+    if (!n) return true;
+    let idx = -1;
+    if (typeof target === 'number') {
+      if (target >= 0 && target < n) idx = Math.floor(target);
+      else return true;
+    } else if (target && target.nodeType === 1) {
+      for (let i = 0; i < n; i++) {
+        if (scenes[i].el === target || scenes[i].el.contains(target)) { idx = i; break; }
+      }
+      if (idx < 0) return true;
+    } else {
+      return true;
+    }
+    const st = sceneStateAt(idx);
+    return st.revealed && !st.left;
+  }
+
+  function scrollToScene(scene, opts) {
+    const k = resolveSceneIndex(scene);
+    if (k < 0) return;
+    const P = Math.max(0, scenes.length - 1);
+    const kk = Math.max(0, Math.min(P, k));
+    const T = view.track || 1, H = view.pause || 0;
+    let y = 0;
+    if (kk <= 0) y = 0;
+    else if (kk >= P) y = totalScroll;
+    else y = (kk - 1) * (T + H) + T;
+    y = Math.max(0, Math.min(totalScroll, y));
+    const smooth = !!(opts && opts.smooth) && !reduceMotion;
+    if (smooth) {
+      try {
+        window.scrollTo({ top: y, left: 0, behavior: 'smooth' });
+        requestTick();
+        return;
+      } catch (e) { /* старые браузеры — мгновенно */ }
+    }
+    withAutoScroll(function () { window.scrollTo(0, y); });
+    curScroll = rawScroll();
+    cursorReady = true;
+    requestTick();
+  }
+
+  function refresh(opts) {
+    opts = opts || {};
+    const hasScene = opts.scene !== undefined && opts.scene !== null;
+    const first = !inited;
+
+    cleanupPortals();
+    scanScenes();
+    measure();
+    prepareScenes();
+    createPortals();
+    layoutTrack();
+    preparePortals();
+    observeScenes();
+
+    if (hasScene) {
+      const k = resolveSceneIndex(opts.scene);
+      if (k >= 0) {
+        const lo = calmRange(k)[0];
+        const hi = calmRange(k)[1];
+        const raw = rawScroll();
+        if (raw < lo - 0.5 || raw > hi + 0.5) {
+          withAutoScroll(function () { window.scrollTo(0, Math.max(0, Math.min(totalScroll, lo))); });
+        }
+      }
+      curScroll = rawScroll();
+      cursorReady = true;
+    } else if (first || !cursorReady) {
+      curScroll = rawScroll();
+      cursorReady = true;
+    } else {
+      if (curScroll < 0) curScroll = 0;
+      else if (curScroll > totalScroll) curScroll = totalScroll;
+    }
+
+    inited = true;
+    lastTs = 0;
+    tick(performance.now());
+  }
+
+  // ---------- Ресайз и reduced-motion ----------
+  function handleResize() {
+    resizeTimer = 0;
+    const w = window.innerWidth || root.clientWidth || 1;
+    if (isHandheld() && w === view.w) return;
+    const cur = currentSceneIndex();
+    bgCache.clear();
+    measure();
+    prepareScenes();
+    layoutTrack();
+    preparePortals();
+    const k = Math.max(0, Math.min(Math.max(0, scenes.length - 1), cur));
+    const lo = calmRange(k)[0];
+    withAutoScroll(function () { window.scrollTo(0, Math.max(0, Math.min(totalScroll, lo))); });
+    curScroll = rawScroll();
+    cursorReady = true;
+    lastTs = 0;
+    tick(performance.now());
+  }
+
   function onResize() {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      const w = window.innerWidth || root.clientWidth || 1;
-      // На телефоне раскладка считается по максимальной высоте (100lvh),
-      // поэтому скрытие/появление панели браузера (меняется только высота
-      // окна) не пересобирает фоны и холсты. Поворот/смена ширины
-      // применяются как обычно.
-      if (isHandheld() && w === view.w) return;
-      bgCache.clear();
-      measure();
-      prepareTurn();
-      prepareSheets();
-      prepareFooter();
-      // Размер окна/листа изменился — пересчитываем pin-точку с нуля.
-      setFootPin(false);
-      tick();
-    }, 120);
+    resizeTimer = setTimeout(handleResize, 120);
   }
 
   function onReduceChange(e) {
     reduceMotion = e.matches;
-    if (turnEngine) turnEngine.reset();
-    if (turn) { turn.lastKey = null; turn.time = 0; turn.drawTs = 0; }
-    if (footerEngine) footerEngine.reset();
-    if (footer) { footer.lastKey = null; footer.time = 0; footer.drawTs = 0; }
-    requestTick();
+    for (let i = 0; i < portals.length; i++) {
+      const p = portals[i];
+      if (p.engine) { try { p.engine.reset(); } catch (err) {} }
+      p.lastKey = null;
+      p.time = 0;
+      p.drawTs = 0;
+    }
+    lastTs = 0;
+    tick(performance.now());
   }
+
+  window.CosmicEdge = {
+    refresh: refresh,
+    currentScene: function () { return currentSceneIndex(); },
+    isSceneVisible: isSceneVisible,
+    scrollToScene: scrollToScene
+  };
+
   if (reduceQuery.addEventListener) reduceQuery.addEventListener('change', onReduceChange);
   else if (reduceQuery.addListener) reduceQuery.addListener(onReduceChange);
-
-  measure();
-  prepareTurn();
-  prepareSheets();
-  prepareFooter();
-  tick();
 
   window.addEventListener('scroll', requestTick, { passive: true });
   window.addEventListener('load', requestTick);
   window.addEventListener('resize', onResize);
-  // Нативный fullscreen не меняет скролл, но #bh-app остаётся внутри
-  // .sheet-body — пересчитываем блокировку кнопок листа под кромкой подвала,
-  // чтобы в полноэкранном режиме они не теряли клики (и возвращали их на выходе).
   document.addEventListener('fullscreenchange', requestTick);
   document.addEventListener('webkitfullscreenchange', requestTick);
-  if (document.readyState === 'complete') scheduleWarmup();
-  else window.addEventListener('load', scheduleWarmup, { once: true });
-  if (window.ResizeObserver) {
-    const ro = new ResizeObserver(() => {
-      sheetsDirty = true;
-      requestTick();
-    });
-    for (const s of sheets) ro.observe(s.el);
-  }
   if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(requestTick).catch(() => {});
+    document.fonts.ready.then(requestTick).catch(function () {});
   }
+
+  refresh({});
 })();
-
-
-

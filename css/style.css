@@ -67,11 +67,10 @@
     radial-gradient(760px 560px at 96% 12%, rgba(34, 211, 238, 0.13), transparent 62%),
     radial-gradient(720px 640px at 50% 112%, rgba(244, 114, 182, 0.11), transparent 62%);
   --slab: #0e121c; /* фон космических «листов» (его же читает js/cosmic-edge.js) */
-  /* Высота экрана и длина «перелистывания» (сколько скролла занимает проход разрыва).
-     js/cosmic-edge.js уточняет обе величины в px. */
+  /* Высота экрана и суммарная длина таймлайна порталов (сколько скролла
+     занимают все проходы и паузы). js/cosmic-edge.js уточняет обе величины в px. */
   --vh: 100vh;
-  --turn-track: 150vh;
-  --foot-track: 150vh;
+  --portal-track: 0px;
   --radius: 16px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --font-body: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -145,9 +144,11 @@ button { font-family: inherit; }
 
 /* ================= Шапка ================= */
 .site-header {
-  position: sticky;
+  position: fixed;
+  left: 0;
+  right: 0;
   top: 0;
-  z-index: 50;
+  z-index: 1000;
   background: rgba(8, 11, 18, 0.68);
   -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
@@ -763,7 +764,17 @@ button { font-family: inherit; }
   font-size: clamp(15px, 1.5vw, 18px);
 }
 
-.works-section { padding-bottom: 90px; }
+/* Лист работ занимает ровно один экран: фильтры сверху, сетка под ними;
+   число строк/работ на лист рассчитывает js/works.js по фактической высоте. */
+.works-section {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-top: 88px;
+  padding-bottom: 32px;
+}
+.works-section .filters { flex: none; }
+.works-section .feed-grid { align-content: start; }
 
 .filters {
   display: flex;
@@ -808,7 +819,7 @@ button { font-family: inherit; }
 .lightbox {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 2000;
   display: grid;
   place-items: center;
   padding: 20px;
@@ -984,6 +995,22 @@ button { font-family: inherit; }
   flex-direction: column;
   gap: 14px;
   width: 100%;
+}
+/* Сцена игры — закреплённый экран: окно симуляции и док должны целиком
+   помещаться по высоте (16:9 окно + док + отступы шапки). */
+.scene--game .game-section {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding-top: 78px;
+  padding-bottom: 22px;
+}
+.scene--game .bh-app {
+  width: min(100%, calc((var(--vh, 100vh) - 170px) * 16 / 9));
+  max-width: 1120px;
+  margin-inline: auto;
 }
 .bh-viewport {
   position: relative;
@@ -1458,15 +1485,22 @@ button { font-family: inherit; }
 .bh-seg button[disabled]:hover { color: var(--muted); }
 .bh-seg button.is-active[disabled] { color: #fff; }
 
-/* Панель настроек */
+/* Панель настроек: окно поверх симуляции внутри #bh-viewport. Высоту сцены
+   не меняет; если содержимое не влезает — прокручивается само. */
 .bh-settings {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 18px;
-  border-radius: 16px;
-  border: 1px solid var(--line);
+  padding: 20px 22px 24px;
+  border: 0;
+  border-radius: 0;
   background: var(--surface);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  cursor: default;
   animation: bh-fade 0.25s ease both;
 }
 .bh-setting-block { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
@@ -1862,7 +1896,7 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-dock-row { gap: 6px; }
   .bh-btn { padding: 8px 12px; font-size: 12.5px; }
   .bh-seg button { padding: 6px 10px; font-size: 12px; }
-  .bh-settings { gap: 14px; padding: 14px; border-radius: 16px; }
+  .bh-settings { gap: 14px; padding: 14px; border-radius: 0; }
   .bh-sliders { grid-template-columns: 1fr; gap: 12px; }
   .bh-app:fullscreen,
   .bh-app:-webkit-full-screen,
@@ -1915,166 +1949,102 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-map-label, .bh-map-pin, .bh-map-hint, .bh-map-close { transition: none; }
 }
 
-/* ================= Космическое «перелистывание страниц» =================
-   .turn — «прилипший» первый экран (герой на главной, заголовок на внутренних
-   страницах). Пока он закреплён на экране, его содержимое стоит на месте, а
-   снизу плавно проявляется портал и снизу вверх поднимается светлое «новое
-   пространство» (лист): кромка проходит по аватарке и тексту и накрывает их,
-   как подвал накрывает лист. canvas.turn-canvas рисует фон листа и рваный разлом
-   пространства без обводки — тёмные языки, свисающие в лист, узкие световые
-   трещины, крошку и отлетающие обломки в обе стороны, свет из прорехи. Тёмный
-   космос сверху — «старый экран».
-   Пока разлом виден, он живёт и без скролла: языки дышат, осколки рождаются,
-   летят и исчезают (idle-анимация). Основной рисовальщик — WebGL-движок
-   js/cloth-tear.js, запасной — 2D-художник в js/cosmic-edge.js.
-   Фон листа (рисунок --slab, туманности, звёзды) принадлежит самому листу:
-   canvas.sheet-bg лежит в координатах .sheet и скроллится вместе с содержимым,
-   а turn-canvas, пока разлом виден, рисует тот же рисунок в тех же координатах
-   листа (без «прилипания» к экрану). Поэтому фон не сползает относительно
-   карточек, а в момент, когда разлом уходит за верх, кадр turn-canvas
-   бесшовно сменяется на .sheet-bg. */
-.turn {
-  position: sticky;
-  top: 0;
-  z-index: 0;
-  height: var(--vh);
-  overflow: hidden;
-}
-.turn.is-done { visibility: hidden; }
+/* ================= Космические порталы между закреплёнными сценами =================
+   Все сцены страницы (.scene: старт, листы, подвал) закреплены на экране
+   (position: fixed) и не двигаются вместе со скроллом. Скролл двигает только
+   курсор единого таймлайна в js/cosmic-edge.js: портал 1.5h → пауза 0.5h → …
+   Слои по z-index (BASE_Z = 10):
+     • сцена k — 10 + 2k (старт 10, лист 12, подвал 14 …);
+     • базовый холст портала i (canvas.portal-canvas) — 10 + 2i + 1: лежит
+       между исходящей сценой i и входящей i+1; рисует только непрозрачный
+       фон (лист для turn, космос для cover) по свою сторону кромки;
+     • общий overlay-холст активного портала (canvas.portal-canvas.portal-overlay) —
+       10 + 2i + 3: поверх входящей сцены, только эффекты кромки (свечение,
+       туманности, тень, крошка, звёзды, искры, обломки). Видимость и z-index
+       задаёт JS; кликов слой не перехватывает.
+   Входящая сцена обрезается clip-path: polygon(...) по точной рваной кромке
+   портала (S = 0 шейдера, в 2D-фолбэке — geo.yAt), а её постоянный фон
+   .scene-bg для светлых сцен показывается после завершения портала. Для тёмных
+   сцен роль фона играет done-кадр cover-портала. */
+main { position: relative; }
 
-.turn-canvas {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-/* Лист — обычная прокручиваемая секция сразу после .turn: пока идёт верхний
-   портал, он поднимается вместе со скроллом, а между порталами его содержимое
-   (заголовок, фильтры, карточки) свободно прокручивается 1:1. Замирает лист
-   только на нижний проход: .is-foot-pin включает position: sticky с
-   отрицательным top = --foot-pin-top (JS ставит view.h - высота листа), т.е.
-   низ листа держится ровно по низу окна, пока скроллится .foot-track (sticky
-   считает композитор, поэтому без дёрганья; пока normal-top выше pin-точки,
-   sticky ничего не сдвигает, так что реверс отпускает непрерывно). Нижний
-   отступ — пустой хвост листа, который срезает разлом перед подвалом. */
-main { position: relative; z-index: 1; }
-.sheet {
-  position: relative;
-  z-index: 1;
-  min-height: var(--vh);
-  padding-bottom: clamp(90px, 13vh, 150px);
-}
-.sheet.is-foot-pin {
-  position: sticky;
-  top: var(--foot-pin-top, 0px);
-}
-.sheet.is-foot-rising {
-  pointer-events: none;
-}
-/* Нижний разлом (зеркало верхнего): лист и его сцена остаются на месте и
-   видны целиком, а холст подвала (footer-edge, поднятый поверх main) сам
-   накрывает их непрозрачной тёмной стороной по рваной кромке. is-foot-rising
-   выключает клики по самой секции, но .sheet-body (is-revealed) остаётся
-   кликабельным; элементы, которые уже накрыты кромкой, точечно отключает JS
-   (cosmic-edge.js). is-foot-done прячет лист под финальным фоном подвала. */
-.sheet.is-foot-done { visibility: hidden; }
-
-/* Спейсер после листа: даёт скролл на проход нижнего разрыва; сам прозрачен,
-   поэтому сквозь него виден закреплённый подвал. */
-.foot-track {
-  height: var(--foot-track, 150vh);
-  pointer-events: none;
-}
-
-/* Сцена занимает весь лист (в координатах документа, а не экрана): canvas.sheet-bg
-   растянут на всю высоту .sheet, поэтому фон и содержимое листа скроллятся как
-   одно целое. Пока идёт перелистывание, сцена скрыта (её заменяет turn-canvas,
-   рисующий тот же фон в координатах листа), а после прохода кромки показывается
-   кадр, совпадающий с последним кадром turn-canvas. */
-.sheet-scene {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  opacity: 0;
-}
-.sheet.is-revealed .sheet-scene { opacity: 1; }
-
-.sheet-bg {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-/* Постоянная мягкая подсветка фона листа: закреплена под содержимым,
-   плавно проявляется после раскрытия листа и остаётся видимой до конца
-   нижнего прохода, чтобы фон не проваливался между порталами. */
-.sheet::after {
-  content: "";
+.scene {
   position: fixed;
   inset: 0;
+  z-index: 10;
+  height: var(--vh, 100vh);
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.scene.is-on { visibility: visible; }
+
+.scene-bg {
+  position: absolute;
+  inset: 0;
   z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
-  background: var(--ambient-glow);
-  opacity: 0;
-  transition: opacity 0.45s ease;
+  visibility: hidden;
 }
-.sheet.is-revealed::after { opacity: 1; }
+.scene.is-revealed .scene-bg { visibility: visible; }
 
-.sheet-body {
-  position: relative;
+.scene-body {
+  position: absolute;
+  inset: 0;
   z-index: 1;
-  padding-top: calc(var(--turn-track) - var(--vh) + 22vh);
-  opacity: 0;
-  transform: translateY(22px);
   pointer-events: none;
-  transition: opacity 0.18s ease, transform 0.3s ease;
 }
-.sheet.is-revealed .sheet-body {
-  opacity: 1;
-  transform: none;
-  pointer-events: auto;
-  transition: opacity 0.55s ease 0.05s, transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) 0.05s;
+.scene.is-on .scene-body { pointer-events: auto; }
+.scene--footer .scene-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: none;
 }
-/* Пока лист поднимается, он не должен перехватывать клики по старому экрану:
-   секция .sheet (z-index 1) наезжает на .turn раньше, чем кромка портала
-   доползает до кнопок. */
-.sheet.is-rising { pointer-events: none; }
-/* Пока идёт разрыв, содержимое листа уже видно поверх turn-canvas, но JS
-   обрезает его сверху по нижней точке кромки (clip-path): карточки и заголовок
-   появляются из-под разрыва сразу, как только он их проходит. Поэтому клики
-   по видимой части листа включаем сразу (clip-path сам отсекает скрытое
-   сверху и не пропускает туда клики), не дожидаясь полного раскрытия. */
-.sheet.is-rising .sheet-body {
-  opacity: 1;
-  transform: none;
-  pointer-events: auto;
-  transition: none;
-  will-change: clip-path;
-}
-.sheet-body > .section { padding-top: 0; padding-bottom: 64px; }
 
-.sheet .works-section { padding-top: 0; padding-bottom: 78px; }
-.sheet .section-tight { padding-top: 0; padding-bottom: 70px; }
+/* Холст портала: полноэкранный слой между соседними сценами (z-index задаёт JS). */
+.portal-canvas {
+  position: fixed;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: var(--vh, 100vh);
+  pointer-events: none;
+}
+
+/* Overlay-слой активного портала: эффекты кромки поверх контента входящей сцены
+   (z-index = 10 + 2i + 3 и visibility задаёт js/cosmic-edge.js). */
+.portal-overlay {
+  pointer-events: none;
+}
+
+/* Спейсер в конце main: единственный потоковый элемент, задаёт длину скролла
+   (сумма порталов и пауз) плюс один экран. */
+.portal-track {
+  height: calc(var(--portal-track, 0px) + var(--vh, 100vh));
+  pointer-events: none;
+}
+
+/* Светлый лист: фон + отступы под фиксированную шапку; содержимое по центру
+   экрана (главная — избранные работы). */
+.scene--sheet .section {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 100%;
+  padding-top: 88px;
+  padding-bottom: 36px;
+}
 
 /* ================= Подвал ================= */
-/* Подвал закреплён на весь экран. Пока разлом не начался, он скрыт; на нижнем
-   проходе (.is-live) подвал поднимается ПОВЕРХ main (z-index: 3 против 1 у
-   main, но ниже шапки 50): canvas.footer-edge лежит над листом и рисует
-   непрозрачный тёмный космос по рваной кромке (светлая сторона холста
-   прозрачна — сквозь неё видны лист и карточки), а строка текста (z-index: 2)
-   плавно проявляется, когда кромка прошла выше неё по всей ширине. */
+/* Подвал — такая же закреплённая сцена, как и остальные (.scene.scene--footer):
+   его накрывает/раскрывает последний портал, а фоном служит либо done-кадр
+   cover-портала (тёмный космос), либо собственный .scene-bg (светлый лист). */
 .site-footer {
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  height: var(--vh);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2083,38 +2053,20 @@ main { position: relative; z-index: 1; }
   font-size: 14px;
   text-align: center;
   pointer-events: none;
-  visibility: hidden;
-}
-.site-footer.is-live { visibility: visible; z-index: 3; }
-
-/* Разрыв пространства между листом и подвалом: перевёрнутый разлом (лист
-   сверху, тёмный космос снизу). Рисует тот же WebGL-движок js/cloth-tear.js
-   (режим cover: тёмная сторона — непрозрачный космос подвала, светлая —
-   прозрачные наложения поверх листа); в 2D-фолбэке — paintCosmic2D + paintTear
-   с dir = -1. */
-.footer-edge {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
 }
 
 .footer-inner {
   position: relative;
-  z-index: 2;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   max-width: min(1120px, 100%);
-  opacity: 0;
 }
 .footer-note { margin: 0; }
 
 /* ================= Админка ================= */
-.admin-main { padding-top: 40px; padding-bottom: 80px; }
+.admin-main { padding-top: 104px; padding-bottom: 80px; }
 .admin-title {
   margin: 14px 0 10px;
   font-family: var(--font-display);
@@ -2529,10 +2481,10 @@ body.crop-open { overflow: hidden; }
   .app-btn { flex: 1 1 150px; padding: 9px 16px 9px 10px; gap: 10px; border-radius: 16px; }
   .app-btn-icon { width: 38px; height: 38px; border-radius: 11px; }
   .section { padding-top: 42px; padding-bottom: 42px; }
-  .sheet-body { padding-top: calc(var(--turn-track) - var(--vh) + 17vh); }
-  .sheet-body > .section { padding-bottom: 48px; }
-  .sheet .works-section { padding-bottom: 60px; }
-  .sheet .section-tight { padding-bottom: 54px; }
+  .scene--sheet .section { padding-top: 76px; padding-bottom: 20px; }
+  .works-section { padding-top: 76px; padding-bottom: 18px; }
+  .scene--game .game-section { padding-top: 70px; padding-bottom: 14px; }
+  .scene--game .bh-app { width: min(100%, calc((var(--vh, 100vh) - 130px) * 4 / 5)); }
   .section-head { flex-direction: column; align-items: flex-start; gap: 10px; }
   .card-title { font-size: 14.5px; }
   .card-info { padding: 12px; }

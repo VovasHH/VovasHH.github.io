@@ -44,23 +44,21 @@
   </header>
 
   <main>
-    <!-- Заголовок «прилипает» к экрану, пока поверх него снизу вверх накатывается лист -->
-    <section class="turn">
-      <div class="container page-head">
-        <span class="eyebrow">симуляция</span>
-        <h1 class="page-title">Играть</h1>
-        <p class="page-lead">Здесь симуляция, а поиграть ты можешь пальчиком в попе</p>
+    <!-- Сцена 0 (тёмная): заголовок. Сцена закреплена на экране; снизу вверх её раскрывает портал -->
+    <section class="scene scene--start">
+      <div class="scene-body">
+        <div class="container page-head">
+          <span class="eyebrow">симуляция</span>
+          <h1 class="page-title">Играть</h1>
+          <p class="page-lead">Здесь симуляция, а поиграть ты можешь пальчиком в попе</p>
+        </div>
       </div>
-      <canvas class="turn-canvas" data-seed="21" aria-hidden="true"></canvas>
     </section>
 
-    <!-- Сцена игры на листе, который накрывает заголовок рваной туманной кромкой -->
-    <section class="sheet" aria-label="Сцена игры">
-      <div class="sheet-scene" aria-hidden="true">
-        <canvas class="sheet-bg" data-seed="21"></canvas>
-      </div>
-      <div class="sheet-body">
-        <section class="container section-tight">
+    <!-- Сцена 1 (светлая): игра — лист, который раскрывается снизу вверх по рваной кромке -->
+    <section class="scene scene--sheet scene--game" data-seed="21" aria-label="Сцена игры">
+      <div class="scene-body">
+        <section class="container game-section">
           <div class="bh-app reveal" id="bh-app">
             <div class="bh-viewport" id="bh-viewport">
               <canvas class="bh-canvas" id="bh-canvas" aria-label="Симуляция чёрной дыры"></canvas>
@@ -137,22 +135,6 @@
 
               <!-- Анимация варп-перехода между симуляцией и картой -->
               <canvas class="bh-warp-canvas" id="bh-warp-canvas" aria-hidden="true" hidden></canvas>
-            </div>
-
-            <div class="bh-dock">
-              <div class="bh-dock-row">
-                <button class="bh-btn" id="bh-play" type="button" disabled>Пауза</button>
-                <div class="bh-seg" id="bh-speed" role="group" aria-label="Скорость времени">
-                  <button type="button" data-speed="1" class="is-active" aria-pressed="true">1×</button>
-                  <button type="button" data-speed="2" aria-pressed="false">2×</button>
-                  <button type="button" data-speed="4" aria-pressed="false">4×</button>
-                  <button type="button" data-speed="8" aria-pressed="false">8×</button>
-                  <button type="button" data-speed="16" aria-pressed="false">16×</button>
-                </div>
-                <button class="bh-btn" id="bh-cam-reset" type="button">Сбросить камеру</button>
-                <button class="bh-btn" id="bh-fullscreen" type="button">Во весь экран</button>
-                <button class="bh-btn" id="bh-settings-toggle" type="button" aria-expanded="false" aria-controls="bh-settings">Настройки</button>
-              </div>
 
               <div class="bh-settings" id="bh-settings" hidden>
                 <div class="bh-setting-block">
@@ -222,18 +204,37 @@
                 </div>
                 <p class="bh-setting-note">Настройки применяются сразу и на лету. Симуляция идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска к исходным значениям — качество рендера, инерция камеры, звук и громкость, скорость и камеру это не затрагивает. «Инерция камеры» задаёт, как долго камера докатывается после отпускания (0 — без докатывания). Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
               </div>
+
+            </div>
+
+            <div class="bh-dock">
+              <div class="bh-dock-row">
+                <button class="bh-btn" id="bh-play" type="button" disabled>Пауза</button>
+                <div class="bh-seg" id="bh-speed" role="group" aria-label="Скорость времени">
+                  <button type="button" data-speed="1" class="is-active" aria-pressed="true">1×</button>
+                  <button type="button" data-speed="2" aria-pressed="false">2×</button>
+                  <button type="button" data-speed="4" aria-pressed="false">4×</button>
+                  <button type="button" data-speed="8" aria-pressed="false">8×</button>
+                  <button type="button" data-speed="16" aria-pressed="false">16×</button>
+                </div>
+                <button class="bh-btn" id="bh-cam-reset" type="button">Сбросить камеру</button>
+                <button class="bh-btn" id="bh-fullscreen" type="button">Во весь экран</button>
+                <button class="bh-btn" id="bh-settings-toggle" type="button" aria-expanded="false" aria-controls="bh-settings">Настройки</button>
+              </div>
             </div>
           </div>
         </section>
       </div>
     </section>
-    <div class="foot-track" aria-hidden="true"></div>
+    <div class="portal-track" aria-hidden="true"></div>
   </main>
 
-  <footer class="site-footer">
-    <canvas class="footer-edge" data-seed="26" aria-hidden="true"></canvas>
-    <div class="footer-inner">
-      <p class="footer-note">© 2026 Vovash</p>
+  <!-- Финальная сцена: подвал. Фон — финальный кадр cosmicBg cover-портала -->
+  <footer class="site-footer scene scene--footer" data-seed="26">
+    <div class="scene-body">
+      <div class="footer-inner">
+        <p class="footer-note">© 2026 Vovash</p>
+      </div>
     </div>
   </footer>
 

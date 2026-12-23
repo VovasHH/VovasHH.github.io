@@ -99,6 +99,8 @@
     lastFrame: null,
     toastTimer: 0,
     hudAccum: 0, audioAccum: 0,
+    manualPaused: false, settingsOpen: false, sceneHidden: false,
+    audioSuspended: false, pausedAudioLast: 0,
     fullscreenPseudo: false, homeParent: null, homeNext: null
   };
   let mapCtrl = null;
@@ -677,33 +679,93 @@
     updateHud(0.2);
     return true;
   }
-  function pauseGame() {
-    if (sim.phase !== 'running' || sim.paused) return false;
-    sim.paused = true;
-    forceFullScale();
-    cancelGesture();
-    resetAudioMotion();
-    state.grace = 0; state.lowTime = 0; state.goodTime = 0;
-    try { audio.suspend(); } catch (e) {}
+  // Пауза симуляции складывается из трёх причин: ручная пауза, открытые
+  // настройки и скрытая порталом сцена. Музыка при этом подчиняется своим
+  // правилам: её глушат ручная пауза, скрытая сцена и фоновая вкладка,
+  // а открытые настройки — нет (симуляция стоит, трек продолжает играть).
+  function simPauseWanted() {
+    return !!(state.manualPaused || state.settingsOpen || state.sceneHidden);
+  }
+  function audioShouldBeSuspended() {
+    return !!(state.manualPaused || state.sceneHidden || document.hidden);
+  }
+  function syncAudioSuspension() {
+    const should = !!(audio.started && audioShouldBeSuspended());
+    if (should === state.audioSuspended) return;
+    state.audioSuspended = should;
+    try {
+      if (should) audio.suspend(); else audio.resume();
+    } catch (e) {}
+    state.audioAccum = 1;
+    state.pausedAudioLast = 0;
+    syncIsland();
+  }
+  function syncPauseState() {
+    if (sim.phase !== 'running') { syncAudioSuspension(); return; }
+    const want = simPauseWanted();
+    if (sim.paused !== want) {
+      sim.paused = want;
+      forceFullScale();
+      resetAudioMotion();
+      state.grace = 0; state.lowTime = 0; state.goodTime = 0;
+      if (want) {
+        cancelGesture();
+      } else {
+        state.audioAccum = 1;
+      }
+      state.pausedAudioLast = 0;
+    }
+    syncAudioSuspension();
     syncControls();
-    state.hudAccum = 1; updateHud(0.2);
+    state.hudAccum = 1;
+    updateHud(0.2);
+  }
+  function pauseGame() {
+    if (sim.phase !== 'running' || state.manualPaused) return false;
+    state.manualPaused = true;
+    syncPauseState();
     return true;
   }
   function resumeGame() {
-    if (sim.phase !== 'running' || !sim.paused) return false;
-    sim.paused = false;
-    forceFullScale();
-    resetAudioMotion();
-    state.grace = 0; state.lowTime = 0; state.goodTime = 0;
-    try { audio.resume(); } catch (e) {}
-    syncControls();
-    state.audioAccum = 1;
-    state.hudAccum = 1; updateHud(0.2);
-    return true;
+    if (sim.phase !== 'running') return false;
+    const was = sim.paused;
+    const hadSettings = state.settingsOpen;
+    const hadManual = state.manualPaused;
+    if (!hadSettings && !hadManual) return false;
+    state.manualPaused = false;
+    if (hadSettings) setSettingsOpen(false);
+    else syncPauseState();
+    return sim.paused !== was;
   }
   function togglePause() {
     if (sim.phase !== 'running') return false;
-    return sim.paused ? resumeGame() : pauseGame();
+    const was = sim.paused;
+    if (was) {
+      const hadSettings = state.settingsOpen;
+      state.manualPaused = false;
+      if (hadSettings) setSettingsOpen(false);
+      else syncPauseState();
+      return sim.paused !== was;
+    }
+    state.manualPaused = true;
+    syncPauseState();
+    return sim.paused !== was;
+  }
+  // Видимость сцены игры: в полноэкранном/псевдополноэкранном режиме она
+  // видна всегда; иначе спрашиваем реестр порталов (раскрыта и не накрыта).
+  function readSceneVisible() {
+    if (isFullscreenActive()) return true;
+    const ce = window.CosmicEdge;
+    if (ce && typeof ce.isSceneVisible === 'function') {
+      try { return ce.isSceneVisible(el.app) !== false; } catch (e) {}
+    }
+    return true;
+  }
+  function syncScenePause() {
+    const hidden = !readSceneVisible();
+    if (hidden === state.sceneHidden) return;
+    state.sceneHidden = hidden;
+    syncPauseState();
   }
   function resetCamera() {
     vTheta = 0; vPhi = 0;
@@ -987,7 +1049,7 @@
       try {
         if (!state.muted && !audio.started && sim.phase !== 'idle') audio.start();
         audio.setMuted(state.muted);
-        if (sim.phase === 'running' && sim.paused) audio.suspend();
+        syncAudioSuspension();
       } catch (e) {}
     }
     syncSoundUI();
@@ -1057,6 +1119,7 @@
     if (!state.muted && audio.supported) {
       try { audio.start(); audio.setMuted(false); audio.sfxUnlock(); } catch (e) {}
     }
+    syncPauseState();
     syncControls();
     syncSettingsUI();
     state.hudAccum = 1;
@@ -1258,7 +1321,7 @@
     if (state.mapOpen) return true;
     const t = e.target;
     if (!t || !t.closest) return false;
-    return !!t.closest('button, a, input, label, select, textarea, .bh-warn, .bh-overlay');
+    return !!t.closest('button, a, input, label, select, textarea, .bh-warn, .bh-overlay, .bh-settings');
   }
   function syncCanvasCursor() {
     if (el.viewport) el.viewport.classList.toggle('is-dragging', !!gesture);
@@ -1307,7 +1370,7 @@
   function onPointerDown(e) {
     if (state.fatal || shouldIgnorePointer(e)) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (audio.started && !(sim.phase === 'running' && sim.paused)) { try { audio.resume(); } catch (err) {} }
+    if (audio.started && !state.audioSuspended && !(sim.phase === 'running' && sim.paused)) { try { audio.resume(); } catch (err) {} }
     try { el.viewport.setPointerCapture(e.pointerId); } catch (err) {}
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
@@ -1398,8 +1461,14 @@
   window.addEventListener('blur', function () { cancelGesture(); });
 
   // ---- Полный экран, панель настроек, привязка элементов управления ----
+  // Настройки — окно поверх симуляции внутри #bh-viewport (высоту сцены не
+  // меняет). Открытые настройки ставят симуляцию на паузу, музыка играет.
   function setSettingsOpen(open) {
-    if (!el.settings) return;
+    open = !!open;
+    if (!el.settings) return false;
+    if (state.settingsOpen === open && el.settings.hidden === !open) return false;
+    state.settingsOpen = open;
+    if (open && el.viewport && el.settings.parentNode !== el.viewport) el.viewport.appendChild(el.settings);
     el.settings.hidden = !open;
     if (open) forceFullScale(); else resetDynWindow();
     if (el.settingsToggle) {
@@ -1407,11 +1476,8 @@
       el.settingsToggle.classList.toggle('is-active', open);
       el.settingsToggle.textContent = open ? 'Скрыть настройки' : 'Настройки';
     }
-    if (open) {
-      setTimeout(function () {
-        try { el.settings.scrollIntoView({ block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' }); } catch (e) {}
-      }, 80);
-    }
+    syncPauseState();
+    return true;
   }
   function isFullscreenActive() {
     const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
@@ -1424,6 +1490,7 @@
       el.fullscreen.setAttribute('aria-pressed', on ? 'true' : 'false');
       el.fullscreen.classList.toggle('is-active', on);
     }
+    syncScenePause();
     markDirty();
     requestAnimationFrame(resizeAll);
     setTimeout(resizeAll, 80);
@@ -1553,7 +1620,7 @@
   });
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
-      if (audio.started) { try { audio.suspend(); } catch (e) {} }
+      syncAudioSuspension();
       setWarpSfx(null);
       try { audio.sfxMap(null); } catch (e) {}
       syncIsland();
@@ -1561,10 +1628,13 @@
       forceFullScale();
       resetFrameClock();
       resetAudioMotion();
-      if (audio.started && sim.phase !== 'idle' && !sim.paused) { try { audio.resume(); } catch (e) {} }
+      syncPauseState();
       syncIsland();
     }
   });
+  // Видимость сцены игры меняет js/cosmic-edge.js (порталы): пока сцена не
+  // раскрыта или уже накрыта, симуляция и музыка стоят; ручная пауза остаётся.
+  window.addEventListener('cosmicedge:change', syncScenePause);
 
   // ---- Публичный API для отладки/тестов ----
   const api = {
@@ -1581,6 +1651,8 @@
         qualityMode: state.qualityMode, resolvedQuality: state.resolvedQuality,
         inertia: state.inertia,
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
+        manualPaused: state.manualPaused, settingsOpen: state.settingsOpen,
+        sceneHidden: state.sceneHidden, audioSuspended: state.audioSuspended,
         fps: state.fps, fpsCap: state.fpsCap, renderScale: state.renderScale, fatal: state.fatal, warnVisible: state.warnVisible,
         rendererKind: state.rendererKind, ready: state.ready, starting: state.starting, desktop: state.desktop,
         mapOpen: state.mapOpen, mapWarp: state.mapWarp, mapHint: state.mapHint,
@@ -1666,13 +1738,23 @@
         resetFrameClock();
         return;
       }
-      // Пауза: рендер, камера, время и звук полностью остановлены. Одиночный
-      // кадр рисуется сразу по явному действию (настройки/камера/ресайз/фуллскрин/качество).
+      // Пауза: рендер, камера и время симуляции стоят; одиночный кадр рисуется
+      // сразу по явному действию (настройки/камера/ресайз/фуллскрин/качество).
+      // Музыка при этом не глушится (например, при открытых настройках), а
+      // продолжает обновляться по реальному времени кадров.
       if (sim.phase === 'running' && sim.paused) {
         resetFrameClock();
         if (state.frameDirty) {
           state.frameDirty = false;
           renderPausedFrame();
+        }
+        if (audio.started && !state.audioSuspended) {
+          if (!state.pausedAudioLast) state.pausedAudioLast = now;
+          const pdt = Math.min(0.25, Math.max(0.001, (now - state.pausedAudioLast) / 1000));
+          state.pausedAudioLast = now;
+          updateAudio(pdt, false);
+        } else {
+          state.pausedAudioLast = 0;
         }
         return;
       }
@@ -1782,6 +1864,7 @@
   syncFpsUI();
   syncInertiaUI();
   syncMapHint();
+  syncScenePause();
   resizeAll();
   state.hudAccum = 1;
   updateHud(0.2);

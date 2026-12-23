@@ -35,9 +35,10 @@
   </header>
 
   <main>
-    <!-- ===== Первый экран: аватарка, описание и кнопки соцсетей (меняются в админке).
-         Секция «прилипает» к экрану, пока поверх неё снизу вверх накатывается лист. ===== -->
-    <section class="turn">
+    <!-- ===== Сцена 0 (тёмная): первый экран — аватарка, описание и кнопки соцсетей
+         (меняются в админке). Сцена закреплена на экране; снизу вверх её раскрывает портал. ===== -->
+    <section class="scene scene--start">
+      <div class="scene-body">
       <div class="hero container">
       <div class="hero-avatar">
         <div class="avatar-frame">
@@ -76,15 +77,13 @@
 
       </div>
       </div>
-      <canvas class="turn-canvas" data-seed="3" aria-hidden="true"></canvas>
+      </div>
     </section>
 
-    <!-- ===== Избранные работы: лист, который накрывает первый экран рваной туманной кромкой ===== -->
-    <section class="sheet" aria-labelledby="featured-title">
-      <div class="sheet-scene" aria-hidden="true">
-        <canvas class="sheet-bg" data-seed="3"></canvas>
-      </div>
-      <div class="sheet-body">
+    <!-- ===== Сцена 1 (светлая): избранные работы — лист, который раскрывается
+         снизу вверх по рваной кромке портала; data-seed — сид фона листа и портала ===== -->
+    <section class="scene scene--sheet" data-seed="3" aria-labelledby="featured-title">
+      <div class="scene-body">
         <div class="section container">
           <div class="section-head reveal">
             <div>
@@ -99,7 +98,9 @@
         </div>
       </div>
     </section>
-    <div class="foot-track" aria-hidden="true"></div>
+
+    <!-- ===== Трек порталов: задаёт общую длину скролла (портал 1.5h → пауза 0.5h → …) ===== -->
+    <div class="portal-track" aria-hidden="true"></div>
   </main>
 
   <!-- ===== Просмотр работы (открывается по клику на карточку) ===== -->
@@ -129,10 +130,12 @@
     </button>
   </div>
 
-  <footer class="site-footer">
-    <canvas class="footer-edge" data-seed="8" aria-hidden="true"></canvas>
-    <div class="footer-inner">
-      <p class="footer-note">© 2026 Vovash</p>
+  <!-- ===== Сцена 2 (тёмная): подвал. Фон — финальный кадр cosmicBg нижнего портала ===== -->
+  <footer class="site-footer scene scene--footer" data-seed="8">
+    <div class="scene-body">
+      <div class="footer-inner">
+        <p class="footer-note">© 2026 Vovash</p>
+      </div>
     </div>
   </footer>
 

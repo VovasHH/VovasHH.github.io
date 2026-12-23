@@ -111,12 +111,17 @@
     'uniform float uDir;',   // +1: лист ниже шва (turn); -1: лист выше шва (footer)
     'uniform sampler2D uStars;', // звёздная плитка 420×420 (как body::after)
     'uniform float uCover;', // 1 — подвал: холст поверх листа, тёмная сторона непрозрачна
+    'uniform float uPass;', // 0 — full, 1 — только непрозрачный фон (base), 2 — только эффекты кромки (overlay)
     'uniform vec3 uSlab;',
     'uniform float uSeed;',
+    // Численно устойчивый хеш (без больших произведений): одинаково точен в
+    // float32 на GPU и double на CPU, поэтому CPU-контур S = 0 (computeEdge)
+    // совпадает с кромкой шейдера. Старый fract(p * 123.34) терял точность
+    // float32 на больших координатах, и шум на GPU расходился с CPU.
     'float hash21(vec2 p) {',
-    '  p = fract(p * vec2(123.34, 345.45));',
-    '  p += dot(p, p + 34.345);',
-    '  return fract(p.x * p.y);',
+    '  vec3 p3 = fract(vec3(p.xyx) * 0.1031);',
+    '  p3 += dot(p3, p3.yzx + 33.33);',
+    '  return fract((p3.x + p3.y) * p3.z);',
     '}',
     'float vnoise(vec2 p) {',
     '  vec2 i = floor(p), f = fract(p);',
@@ -214,6 +219,66 @@
     '  c = mix(c, st.rgb, st.a * 0.6);',
     '  return c;',
     '}',
+    // Фон светлого листа (uBg) в координатах холста; вне листа — цвет --slab.
+    'vec3 sheetBg(vec2 px) {',
+    '  vec2 suv = px / uRes;',
+    '  float by = (px.y - uBgTop) / max(uBgH, 1.0);',
+    '  vec3 col = texture2D(uBg, vec2(suv.x, clamp(by, 0.0, 1.0))).rgb;',
+    '  if (by < 0.0 || by > 1.0) col = uSlab;',
+    '  return col;',
+    '}',
+    // Стандартное наложение premultiplied-слоя на прозрачный холст эффектов.
+    'void ov(inout vec3 c, inout float a, float k, vec3 col) {',
+    '  k = clamp(k, 0.0, 1.0);',
+    '  c = c * (1.0 - k) + col * k;',
+    '  a = a * (1.0 - k) + k;',
+    '}',
+    'vec4 ov4(vec4 top, vec4 dst) {',
+    '  float a = clamp(top.a, 0.0, 1.0);',
+    '  return vec4(top.rgb + dst.rgb * (1.0 - a), clamp(a + dst.a * (1.0 - a), 0.0, 1.0));',
+    '}',
+    // Эффекты на светлой стороне кромки (premultiplied): туманности, широкий
+    // свет, тень, горячая полоса, крошка и искры. Одинаковы для turn и cover;
+    // в overlay-проходе выводятся поверх контента входящей сцены.
+    'vec4 edgeLightFx(float S, float ddS, float fold, float leak) {',
+    '  float d = max(S, 0.0);',
+    '  float dS = max(ddS, 0.0);',
+    '  float cx = clamp(vPx.x / uRes.x, 0.0, 1.0);',
+    '  float energy = smoothstep(0.16, 0.78, fold);',
+    '  float flick = 0.70 + 0.30 * vnoise(vec2(cx * 26.0 + uSeed * 3.1, 5.2));',
+    '  float hotK = (0.30 + 0.70 * energy) * flick;',
+    '  float rim = exp(-d / (2.8 + 2.2 * fold)) * 0.98 * hotK * leak;',
+    '  float band = exp(-d / (uAmp * 0.11 + 14.0)) * 0.38 * (0.50 + 0.50 * energy) * flick * leak;',
+    '  float wide = exp(-dS / (uAmp * 1.45 + 70.0)) * 0.24 * (0.78 + 0.22 * energy) * leak;',
+    '  vec3 lc = mix(vec3(0.62, 0.52, 1.0), vec3(0.42, 0.80, 1.0), smoothstep(0.12, 0.88, cx));',
+    '  lc = mix(lc, vec3(0.96, 0.64, 0.98), 0.28 * vnoise(vec2(cx * 3.2, uSeed * 0.37)));',
+    '  vec3 oC = vec3(0.0);',
+    '  float oA = 0.0;',
+    '  float ga1 = 0.30 * leak * pow(clamp(1.0 - length((vPx - vec2(uRes.x * 0.14, uE + uDir * uAmp * 0.35)) / vec2(max(300.0, uRes.x * 0.34), uAmp * 1.7 + 70.0)), 0.0, 1.0), 1.55);',
+    '  ov(oC, oA, ga1, vec3(0.545, 0.361, 0.965));',
+    '  float ga2 = 0.17 * leak * pow(clamp(1.0 - length((vPx - vec2(uRes.x * 0.84, uE + uDir * uAmp * 0.60)) / vec2(max(260.0, uRes.x * 0.30), uAmp * 1.5 + 60.0)), 0.0, 1.0), 1.55);',
+    '  ov(oC, oA, ga2, vec3(0.133, 0.827, 0.933));',
+    '  float ga3 = 0.11 * leak * pow(clamp(1.0 - length((vPx - vec2(uRes.x * 0.52, uE + uDir * uAmp * 0.70)) / vec2(max(220.0, uRes.x * 0.24), uAmp * 1.4 + 48.0)), 0.0, 1.0), 1.55);',
+    '  ov(oC, oA, ga3, vec3(0.957, 0.447, 0.714));',
+    '  float sh = exp(-(d - 13.0) * (d - 13.0) / 110.0) * 0.07 * uFade * uFadeIn;',
+    '  ov(oC, oA, sh, vec3(0.0));',
+    '  float lit = clamp(band * 0.82 + wide * 0.50, 0.0, 1.0) * 0.78;',
+    '  ov(oC, oA, lit, lc);',
+    '  oC += lc * (band * 0.20 + wide * 0.10);',
+    '  float core = clamp(rim + band * 0.26, 0.0, 1.0);',
+    '  vec3 coreCol = mix(lc, vec3(1.0, 0.985, 1.0), 0.62);',
+    '  ov(oC, oA, core * 0.80, coreCol);',
+    '  oC += vec3(0.92, 0.86, 1.0) * rim * 0.08;',
+    '  float cr = crumb(vPx, 11.0, uSeed * 0.53 + 31.0, 0.20 * exp(-d / (uAmp * 0.42 + 24.0)) * uFade * uFadeIn);',
+    '  cr += 0.7 * crumb(vPx + 37.0, 17.0, uSeed * 0.81 + 47.0, 0.11 * exp(-d / (uAmp * 0.55 + 30.0)) * uFade * uFadeIn);',
+    '  cr = clamp(cr, 0.0, 1.0);',
+    '  ov(oC, oA, cr * 0.72, vec3(0.050, 0.034, 0.125));',
+    '  vec4 lStars = starField(vPx, 0.14 * exp(-d / (uAmp * 0.8 + 40.0)) * uFade * uFadeIn);',
+    '  float lK = lStars.a * 0.85;',
+    '  oC = oC * (1.0 - lK) + lStars.rgb * 0.85;',
+    '  oA = oA * (1.0 - lK) + lK;',
+    '  return vec4(oC, clamp(oA, 0.0, 1.0));',
+    '}',
     'void main() {',
     '  float fold;',
     '  float ySm;',
@@ -232,154 +297,58 @@
     '  rag -= (cre - 0.55) * 5.5;',
     '  float S = dd + rag * (0.72 + 0.34 * fold) * (0.70 + 0.42 * big);',
     // Когда разлом уходит за край (uFade -> 0), весь свет из прорехи гаснет:
-    // тогда в последнем кадре от шейдера остаётся чистый фон листа, и стык с
-    // .sheet-bg после раскрытия получается бесшовным.
+    // тогда в последнем кадре остаётся чистый фон, и стык с .scene-bg бесшовен.
     '  float leak = uLeak * uFade * uFadeIn;',
-    // ----- Нижний разлом (uCover = 1): холст лежит ПОВЕРХ листа. Тёмная
-    // сторона — непрозрачный космос подвала (как фон body), он накрывает
-    // содержимое листа по рваной кромке; светлая сторона прозрачна (сквозь
-    // холст виден сам лист и его карточки), а холст добавляет поверх листа
-    // только свет из прорехи, туманности, крошку и искры у кромки. Так лист
-    // не обрезается прямой линией: его скрывает та же рваная кромка, что и
-    // накрывает, — зеркало верхнего портала.
+    // side = 1 на светлой стороне (лист/входящая светлая сцена для turn,
+    // исходящий лист для cover), 0 — на тёмной стороне (космос).
+    '  float side = smoothstep(-0.55, 0.55, S);',
+    // Эффекты тёмной стороны: зарево из прорехи и звёзды у кромки. Для cover
+    // добавляется dg (плавное появление к тёмной стороне), для turn — нет.
+    '  float extraK = (uCover > 0.5) ? smoothstep(0.1, -0.4, S) : 1.0;',
+    '  float dk = (1.0 - side) * extraK;',
+    '  float depth = max(-S, 0.0);',
+    '  float depthW = max(-ddS, 0.0);',
+    '  float halo = exp(-depthW / (uAmp * 0.62 + 34.0)) * 0.22 * leak * dk;',
+    '  float hot = exp(-depthW / (uAmp * 0.10 + 7.0)) * 0.10 * leak * dk;',
+    '  float hsum = clamp(halo + hot, 0.0, 1.0);',
+    '  vec3 hc = mix(vec3(0.46, 0.40, 0.95), vec3(0.80, 0.88, 1.0), clamp(0.35 + 0.35 * fold, 0.0, 1.0));',
+    '  vec4 dfx = vec4(hc * hsum, hsum);',
+    '  float sdens = (0.005 + 0.14 * exp(-depth / (uAmp * 0.8 + 40.0))) * leak * dk;',
+    '  vec4 dStars = starField(vPx, sdens);',
+    '  dfx.rgb += dStars.rgb * (1.0 - clamp(dfx.a, 0.0, 1.0));',
+    '  dfx.a = clamp(dfx.a + dStars.a * (1.0 - clamp(dfx.a, 0.0, 1.0)), 0.0, 1.0);',
+    // Эффекты светлой стороны, погашенные на тёмной стороне (side).
+    '  vec4 lfx = edgeLightFx(S, ddS, fold, leak) * side;',
+    // Итоговый слой эффектов (premultiplied): светлая сторона поверх тёмной.
+    '  vec4 fx = ov4(lfx, dfx);',
+    '  float fxA = clamp(fx.a, 0.0, 1.0);',
+    // Непрозрачный фон под контентом: лист для turn, космос для cover.
+    '  vec3 baseCol;',
+    '  float baseA;',
     '  if (uCover > 0.5) {',
-    '    float cov = smoothstep(0.55, -0.55, S);',
-    '    float above = 1.0 - cov;',
-    '    vec3 dbase = cosmicBg(vPx);',
-    '    float dg = smoothstep(0.1, -0.4, S);',
-    '    float depth = max(-S, 0.0);',
-    '    float depthW = max(-ddS, 0.0);',
-    '    float halo = exp(-depthW / (uAmp * 0.62 + 34.0)) * 0.22 * leak * dg;',
-    '    float hot = exp(-depthW / (uAmp * 0.10 + 7.0)) * 0.10 * leak * dg;',
-    '    float hsum = clamp(halo + hot, 0.0, 1.0);',
-    '    vec3 hc = mix(vec3(0.46, 0.40, 0.95), vec3(0.80, 0.88, 1.0), clamp(0.35 + 0.35 * fold, 0.0, 1.0));',
-    '    dbase = mix(dbase, hc, hsum);',
-    // Звёзды на тёмной стороне у нижнего разлома: только у кромки и резко реже
-    // вглубь (экспоненциальный спад плотности), в едином стиле с фоном.
-    '    float sdens = (0.005 + 0.14 * exp(-depth / (uAmp * 0.8 + 40.0))) * dg * leak;',
-    '    vec4 dStars = starField(vPx, sdens);',
-    '    dbase = dbase * (1.0 - dStars.a) + dStars.rgb;',
-    // Светлая сторона — только наложения поверх листа (premultiplied oC/oA).
-    '    float d = max(S, 0.0);',
-    '    float energy = smoothstep(0.16, 0.78, fold);',
-    '    float cx = clamp(vPx.x / uRes.x, 0.0, 1.0);',
-    '    float flick = 0.70 + 0.30 * vnoise(vec2(cx * 26.0 + uSeed * 3.1, 5.2));',
-    '    float hotK = (0.30 + 0.70 * energy) * flick;',
-    '    float rim = exp(-d / (2.8 + 2.2 * fold)) * 0.98 * hotK * leak;',
-    '    float band = exp(-d / (uAmp * 0.11 + 14.0)) * 0.38 * (0.50 + 0.50 * energy) * flick * leak;',
-    '    float dS = max(ddS, 0.0);',
-    '    float wide = exp(-dS / (uAmp * 1.45 + 70.0)) * 0.24 * (0.78 + 0.22 * energy) * leak;',
-    '    vec3 lc = mix(vec3(0.62, 0.52, 1.0), vec3(0.42, 0.80, 1.0), smoothstep(0.12, 0.88, cx));',
-    '    lc = mix(lc, vec3(0.96, 0.64, 0.98), 0.28 * vnoise(vec2(cx * 3.2, uSeed * 0.37)));',
-    '    vec3 oC = vec3(0.0);',
-    '    float oA = 0.0;',
-    '    float ga1 = 0.30 * leak * pow(clamp(1.0 - length((vPx - vec2(uRes.x * 0.14, uE + uDir * uAmp * 0.35)) / vec2(max(300.0, uRes.x * 0.34), uAmp * 1.7 + 70.0)), 0.0, 1.0), 1.55);',
-    '    oC = oC * (1.0 - ga1) + vec3(0.545, 0.361, 0.965) * ga1; oA = oA * (1.0 - ga1) + ga1;',
-    '    float ga2 = 0.17 * leak * pow(clamp(1.0 - length((vPx - vec2(uRes.x * 0.84, uE + uDir * uAmp * 0.60)) / vec2(max(260.0, uRes.x * 0.30), uAmp * 1.5 + 60.0)), 0.0, 1.0), 1.55);',
-    '    oC = oC * (1.0 - ga2) + vec3(0.133, 0.827, 0.933) * ga2; oA = oA * (1.0 - ga2) + ga2;',
-    '    float ga3 = 0.11 * leak * pow(clamp(1.0 - length((vPx - vec2(uRes.x * 0.52, uE + uDir * uAmp * 0.70)) / vec2(max(220.0, uRes.x * 0.24), uAmp * 1.4 + 48.0)), 0.0, 1.0), 1.55);',
-    '    oC = oC * (1.0 - ga3) + vec3(0.957, 0.447, 0.714) * ga3; oA = oA * (1.0 - ga3) + ga3;',
-    '    float sh = exp(-(d - 13.0) * (d - 13.0) / 110.0) * 0.07 * uFade * uFadeIn;',
-    '    oC *= 1.0 - sh; oA = oA * (1.0 - sh) + sh;',
-    '    float lit = clamp(band * 0.82 + wide * 0.50, 0.0, 1.0) * 0.78;',
-    '    oC = oC * (1.0 - lit) + lc * lit; oA = oA * (1.0 - lit) + lit;',
-    '    oC += lc * (band * 0.20 + wide * 0.10);',
-    '    float core = clamp(rim + band * 0.26, 0.0, 1.0);',
-    '    vec3 coreCol = mix(lc, vec3(1.0, 0.985, 1.0), 0.62);',
-    '    float coreK = core * 0.80;',
-    '    oC = oC * (1.0 - coreK) + coreCol * coreK; oA = oA * (1.0 - coreK) + coreK;',
-    '    oC += vec3(0.92, 0.86, 1.0) * rim * 0.08;',
-    '    float cr = crumb(vPx, 11.0, uSeed * 0.53 + 31.0, 0.20 * exp(-d / (uAmp * 0.42 + 24.0)) * uFade * uFadeIn);',
-    '    cr += 0.7 * crumb(vPx + 37.0, 17.0, uSeed * 0.81 + 47.0, 0.11 * exp(-d / (uAmp * 0.55 + 30.0)) * uFade * uFadeIn);',
-    '    cr = clamp(cr, 0.0, 1.0);',
-    '    float crK = cr * 0.72;',
-    '    oC = oC * (1.0 - crK) + vec3(0.050, 0.034, 0.125) * crK; oA = oA * (1.0 - crK) + crK;',
-    // Искры на светлой стороне — такие же звёзды, гуще у самой кромки.
-    '    vec4 lStars = starField(vPx, 0.14 * exp(-d / (uAmp * 0.8 + 40.0)) * uFade * uFadeIn);',
-    '    float lK = lStars.a * 0.85;',
-    '    oC = oC * (1.0 - lK) + lStars.rgb * 0.85;',
-    '    oA = clamp(oA + lK * (1.0 - oA), 0.0, 1.0);',
-    // Сборка: непрозрачный космос (cov * fadeIn) + наложения поверх листа.
-    '    float darkA = cov * uFadeIn;',
-    '    float oA2 = clamp(oA * above, 0.0, 1.0);',
-    '    vec3 oC2 = oC * above;',
-    '    vec3 outC = oC2 + dbase * darkA * (1.0 - oA2);',
-    '    float outA = oA2 + darkA * (1.0 - oA2);',
-    '    if (outA <= 0.002) discard;',
-    '    gl_FragColor = vec4(outC, min(outA, 1.0));',
+    '    baseCol = cosmicBg(vPx);',
+    '    baseA = (1.0 - side) * uFadeIn;',
+    '  } else {',
+    '    baseCol = sheetBg(vPx);',
+    '    baseA = side * uFadeIn;',
+    '  }',
+    // uPass = 2: только эффекты (overlay-холст поверх входящей сцены).
+    '  if (uPass > 1.5) {',
+    '    if (fxA <= 0.002 && dot(fx.rgb, fx.rgb) < 1e-8) discard;',
+    '    gl_FragColor = vec4(fx.rgb, fxA);',
     '    return;',
     '  }',
-    // ----- Тёмная сторона: мягкое зарево из прорехи, зерно и пыль.
-    '  if (S < -0.55) {',
-    // Свечение на тёмной стороне привязано только к сглаженной базовой волне
-    // (ddS): это общий свет из прорехи, а не подсветка каждого зубца — иначе
-    // силуэт читается как светящиеся горы с лучами-занавесками.
-    '    float depth = max(-S, 0.0);',
-    '    float depthW = max(-ddS, 0.0);',
-    '    float halo = exp(-depthW / (uAmp * 0.62 + 34.0)) * 0.22 * leak;',
-    '    float hot = exp(-depthW / (uAmp * 0.10 + 7.0)) * 0.10 * leak;',
-    '    float hsum = halo + hot;',
-    '    vec3 hc = mix(vec3(0.46, 0.40, 0.95), vec3(0.80, 0.88, 1.0), clamp(0.35 + 0.35 * fold, 0.0, 1.0));',
-    '    vec3 dcol = hc * hsum;',
-    '    float dalpha = hsum;',
-    // Звёзды у разрыва: гуще всего у кромки, с экспоненциальным спадом вглубь
-    // тёмной стороны. Плотность та же, что у нижнего разлома.
-    '    float sdens = (0.005 + 0.14 * exp(-depth / (uAmp * 0.8 + 40.0))) * leak;',
-    '    vec4 dStars = starField(vPx, sdens);',
-    '    dcol += dStars.rgb;',
-    '    dalpha += dStars.a;',
-    '    dalpha = clamp(dalpha, 0.0, 1.0);',
-    '    if (dalpha <= 0.002) discard;',
-    '    gl_FragColor = vec4(dcol, dalpha);',
+    // uPass = 1: только непрозрачный фон (обычный холст под входящей сценой).
+    '  if (uPass > 0.5) {',
+    '    if (baseA <= 0.002) discard;',
+    '    gl_FragColor = vec4(baseCol * baseA, baseA);',
     '    return;',
     '  }',
-    // ----- Светлая сторона: лист, свет из прорехи, крошка и искры.
-    '  vec2 suv = vPx / uRes;',
-    '  vec3 col;',
-    // Фон листа привязан к самому листу: его верх на экране в uBgTop, высота
-    // uBgH. Так фон и содержимое листа движутся вместе, без «сползания».
-    '  float by = (vPx.y - uBgTop) / max(uBgH, 1.0);',
-    '  col = texture2D(uBg, vec2(suv.x, clamp(by, 0.0, 1.0))).rgb;',
-    '  if (by < 0.0 || by > 1.0) col = uSlab;',
-    // Туманности у разрыва: для перевёрнутого подвала (uDir = -1) они уходят
-    // вверх, в лист, зеркально верхнему переходу.
-    '  col = addGlow(col, vPx, vec2(uRes.x * 0.14, uE + uDir * uAmp * 0.35), vec2(max(300.0, uRes.x * 0.34), uAmp * 1.7 + 70.0), vec3(0.545, 0.361, 0.965), 0.30 * leak);',
-    '  col = addGlow(col, vPx, vec2(uRes.x * 0.84, uE + uDir * uAmp * 0.60), vec2(max(260.0, uRes.x * 0.30), uAmp * 1.5 + 60.0), vec3(0.133, 0.827, 0.933), 0.17 * leak);',
-    '  col = addGlow(col, vPx, vec2(uRes.x * 0.52, uE + uDir * uAmp * 0.70), vec2(max(220.0, uRes.x * 0.24), uAmp * 1.4 + 48.0), vec3(0.957, 0.447, 0.714), 0.11 * leak);',
-    '  float d = max(S, 0.0);',
-    // Свет из прорехи неоднородный: где «энергия» выше (fold + мерцание вдоль
-    // линии), там кромка ярче и горячее, где ниже — свет мягче и холоднее.
-    '  float energy = smoothstep(0.16, 0.78, fold);',
-    '  float cx = clamp(vPx.x / uRes.x, 0.0, 1.0);',
-    '  float flick = 0.70 + 0.30 * vnoise(vec2(cx * 26.0 + uSeed * 3.1, 5.2));',
-    '  float hotK = (0.30 + 0.70 * energy) * flick;',
-    '  float rim = exp(-d / (2.8 + 2.2 * fold)) * 0.98 * hotK * leak;',
-    '  float band = exp(-d / (uAmp * 0.11 + 14.0)) * 0.38 * (0.50 + 0.50 * energy) * flick * leak;',
-    '  float dS = max(ddS, 0.0);',
-    '  float wide = exp(-dS / (uAmp * 1.45 + 70.0)) * 0.24 * (0.78 + 0.22 * energy) * leak;',
-    '  vec3 lc = mix(vec3(0.62, 0.52, 1.0), vec3(0.42, 0.80, 1.0), smoothstep(0.12, 0.88, cx));',
-    '  lc = mix(lc, vec3(0.96, 0.64, 0.98), 0.28 * vnoise(vec2(cx * 3.2, uSeed * 0.37)));',
-    '  float sh = exp(-(d - 13.0) * (d - 13.0) / 110.0) * 0.07 * uFade * uFadeIn;',
-    '  col *= 1.0 - sh;',
-    '  float lit = clamp(band * 0.82 + wide * 0.50, 0.0, 1.0);',
-    '  col = mix(col, lc, lit * 0.78);',
-    '  col += lc * (band * 0.20 + wide * 0.10);',
-    '  float core = clamp(rim + band * 0.26, 0.0, 1.0);',
-    '  vec3 coreCol = mix(lc, vec3(1.0, 0.985, 1.0), 0.62);',
-    '  col = mix(col, coreCol, core * 0.80);',
-    '  col += vec3(0.92, 0.86, 1.0) * rim * 0.08;',
-    // Крошка и искры — только у самой кромки (плотность спадает с расстоянием d)
-    // и гаснут вместе с разломом (uFade), чтобы не «висеть» по всему листу и не
-    // пропадать скачком в момент раскрытия.
-    '  float cr = crumb(vPx, 11.0, uSeed * 0.53 + 31.0, 0.20 * exp(-d / (uAmp * 0.42 + 24.0)) * uFade * uFadeIn);',
-    '  cr += 0.7 * crumb(vPx + 37.0, 17.0, uSeed * 0.81 + 47.0, 0.11 * exp(-d / (uAmp * 0.55 + 30.0)) * uFade * uFadeIn);',
-    '  cr = clamp(cr, 0.0, 1.0);',
-    '  col = mix(col, vec3(0.050, 0.034, 0.125), cr * 0.72);',
-    '  vec4 lStars = starField(vPx, 0.14 * exp(-d / (uAmp * 0.8 + 40.0)) * uFade * uFadeIn);',
-    '  float lK = lStars.a * 0.85;',
-    '  col = col * (1.0 - lK) + lStars.rgb * 0.85;',
-    '  float cov = smoothstep(-0.55, 0.55, S) * uFadeIn;',
-    '  gl_FragColor = vec4(col * cov, cov);',
+    // uPass = 0: полный кадр в один проход (запасной режим без overlay).
+    '  vec3 outC = fx.rgb + baseCol * baseA * (1.0 - fxA);',
+    '  float outA = fxA + baseA * (1.0 - fxA);',
+    '  if (outA <= 0.002) discard;',
+    '  gl_FragColor = vec4(outC, min(outA, 1.0));',
     '}'
   ].join('\n');
 
@@ -420,9 +389,9 @@
     'uniform float uFade;', // гаснут вместе с разломом у края, чтобы не пропасть скачком
     'uniform float uFadeIn;', // плавное проявление портала в начале скролла
     'float hash21(vec2 p) {',
-    '  p = fract(p * vec2(123.34, 345.45));',
-    '  p += dot(p, p + 34.345);',
-    '  return fract(p.x * p.y);',
+    '  vec3 p3 = fract(vec3(p.xyx) * 0.1031);',
+    '  p3 += dot(p3, p3.yzx + 33.33);',
+    '  return fract((p3.x + p3.y) * p3.z);',
     '}',
     'float vnoise(vec2 p) {',
     '  vec2 i = floor(p), f = fract(p);',
@@ -537,6 +506,7 @@
   }
 
   const SEAM_N = 1024;
+  const EDGE_N = 960;
   const SHARD_STRIDE = 9;
   const SHARD_MAXV = 9000;
 
@@ -557,7 +527,7 @@
     let sheetP, shardP;
     try {
       sheetP = makeProgram(gl, VERT_QUAD, FRAG_RIFT, ['aPos'],
-        ['uBg', 'uSeam', 'uRes', 'uSeamN', 'uE', 'uAmp', 'uLeak', 'uTime', 'uBgTop', 'uBgH', 'uFade', 'uFadeIn', 'uDir', 'uStars', 'uCover', 'uSlab', 'uSeed']);
+        ['uBg', 'uSeam', 'uRes', 'uSeamN', 'uE', 'uAmp', 'uLeak', 'uTime', 'uBgTop', 'uBgH', 'uFade', 'uFadeIn', 'uDir', 'uStars', 'uCover', 'uPass', 'uSlab', 'uSeed']);
       shardP = makeProgram(gl, VERT_SHARD, FRAG_SHARD, ['aPos', 'aLocal', 'aCol', 'aShade'],
         ['uRes', 'uMode', 'uSeed', 'uStars', 'uFade', 'uFadeIn']);
     } catch (e) {
@@ -610,6 +580,11 @@
     // Два слота фоновой текстуры: лист перехода (turn) и подвал (foot),
     // чтобы не перезагружать 2D-canvas при чередовании кадров.
     const bgSlots = {};
+    // Заглушка 1×1 для режима cover: фон листа там не нужен (тёмная сторона
+    // рисуется cosmicBg), но текстура uBg всё равно должна быть валидной.
+    const emptyBg = document.createElement('canvas');
+    emptyBg.width = 1;
+    emptyBg.height = 1;
     function ensureBgTex(slot, bg) {
       let st = bgSlots[slot];
       if (!st) {
@@ -621,13 +596,14 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       }
-      if (bg && bg !== st.last) {
+      const src = bg || emptyBg;
+      if (src !== st.last) {
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, st.tex);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bg);
-        st.last = bg;
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+        st.last = src;
       }
       return st.tex;
     }
@@ -850,6 +826,92 @@
       return seamF[i0] + (seamF[i1] - seamF[i0]) * f;
     }
 
+    // =====================================================================
+    //  Точный контур кромки (CPU): граница S = 0 того же шейдера
+    // =====================================================================
+    // Шейдер рисует кромку по полю S = dd + rag * (0.72 + 0.34 * fold) *
+    // (0.70 + 0.42 * big), где rag — 2D-шум от x и y. Для clip-path входящей
+    // сцены нужно то же самое S = 0, поэтому здесь повторены hash21/vnoise и
+    // формула шейдера, а корень ищется по y при каждом x (сверху вниз — первое
+    // вхождение в сторону входящей сцены). Контур плотнее сетки шва (EDGE_N
+    // точек на ширину), без запаса вниз: контент обрезается ровно по кромке.
+    const edgeF = new Float32Array(EDGE_N);
+    function frac1(v) { return v - Math.floor(v); }
+    // Точная копия hash21 из FRAG_RIFT (устойчив к float32-округлениям).
+    function hash21c(px, py) {
+      const a = frac1(px * 0.1031);
+      const b = frac1(py * 0.1031);
+      const d = a * (b + 33.33) + b * (a + 33.33) + a * (a + 33.33);
+      return frac1((a + d + (b + d)) * (a + d));
+    }
+    function vnoise2(px, py) {
+      const ix = Math.floor(px), iy = Math.floor(py);
+      const fx = px - ix, fy = py - iy;
+      const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+      const a = hash21c(ix, iy), b = hash21c(ix + 1, iy);
+      const c = hash21c(ix, iy + 1), d = hash21c(ix + 1, iy + 1);
+      const ab = a + (b - a) * ux;
+      const cd = c + (d - c) * ux;
+      return ab + (cd - ab) * uy;
+    }
+    function edgeSide(x, y, yS, fold, seed, amp, T, dir) {
+      const dd = (y - yS) * dir;
+      const big = Math.exp(-Math.abs(dd) / (amp * 0.85 + 50));
+      const q1x = x * 0.047 + T * 0.045 + seed * 0.173;
+      const q1y = y * 0.050 - T * 0.028 + seed * 0.091;
+      const q2x = x * 0.143 - T * 0.075 + seed * 0.311;
+      const q2y = y * 0.150 + T * 0.040 + seed * 0.137;
+      const q3x = x * 0.41 + T * 0.11 + seed * 0.57;
+      const q3y = y * 0.41 - T * 0.09 + seed * 0.23;
+      let rag = (vnoise2(q1x, q1y) - 0.5) * 11 +
+                (vnoise2(q2x, q2y) - 0.5) * 5.5 +
+                (vnoise2(q3x, q3y) - 0.5) * 2.2;
+      const cn = vnoise2(x * 0.074 - T * 0.023 + seed * 0.41, y * 0.034 + T * 0.015 + seed * 0.73);
+      const cre = 1 - Math.abs(cn * 2 - 1);
+      rag -= (cre - 0.55) * 5.5;
+      const S = dd + rag * (0.72 + 0.34 * fold) * (0.70 + 0.42 * big);
+      return S * dir;
+    }
+    function computeEdge(sc, amp, T, dir) {
+      const w = sc.w, h = sc.h, seed = sc.seed;
+      for (let j = 0; j < EDGE_N; j++) {
+        const x = (j / (EDGE_N - 1)) * w;
+        const t = clamp01(x / w) * (SEAM_N - 1);
+        const i0 = Math.floor(t);
+        const f = t - i0;
+        const i1 = i0 + 1 < SEAM_N ? i0 + 1 : SEAM_N - 1;
+        const y0 = ((seamU8[i0 * 4] << 8) | seamU8[i0 * 4 + 1]) / 65535 * h;
+        const y1 = ((seamU8[i1 * 4] << 8) | seamU8[i1 * 4 + 1]) / 65535 * h;
+        const yS = y0 + (y1 - y0) * f;
+        const fold = (seamU8[i0 * 4 + 2] + (seamU8[i1 * 4 + 2] - seamU8[i0 * 4 + 2]) * f) / 255;
+        // Сверху вниз: ищем первое пересечение в сторону входящей сцены.
+        // Запас ±24 px перекрывает максимальный выброс rag (около ±14 px).
+        let top = yS - 24;
+        let fTop = edgeSide(x, top, yS, fold, seed, amp, T, dir);
+        if (fTop > 0) {
+          top = yS - 44;
+          fTop = edgeSide(x, top, yS, fold, seed, amp, T, dir);
+        }
+        let found = false, lo = top, hi = top;
+        if (fTop <= 0) {
+          let prevY = top;
+          for (let yy = top + 1.5; yy <= yS + 30; yy += 1.5) {
+            const fv = edgeSide(x, yy, yS, fold, seed, amp, T, dir);
+            if (fv >= 0) { lo = prevY; hi = yy; found = true; break; }
+            prevY = yy;
+          }
+        }
+        if (!found) { edgeF[j] = yS; continue; }
+        for (let it = 0; it < 12; it++) {
+          const mid = (lo + hi) * 0.5;
+          if (edgeSide(x, mid, yS, fold, seed, amp, T, dir) < 0) lo = mid;
+          else hi = mid;
+        }
+        edgeF[j] = (lo + hi) * 0.5;
+      }
+      return edgeF;
+    }
+
     function putV(buf, o, x, y, lx, ly, r, g, b, a, shade) {
       buf[o] = x; buf[o + 1] = y;
       buf[o + 2] = lx; buf[o + 3] = ly;
@@ -1044,6 +1106,7 @@
       gl.uniform1f(u.uFadeIn, o.fadeIn);
       gl.uniform1f(u.uDir, o.dir);
       gl.uniform1f(u.uCover, o.cover ? 1 : 0);
+      gl.uniform1f(u.uPass, o.pass || 0);
       gl.uniform3f(u.uSlab, slabV[0], slabV[1], slabV[2]);
       gl.uniform1f(u.uSeed, o.seed);
       setAttribs(1);
@@ -1096,6 +1159,13 @@
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
 
+    // Режим прохода: 'full' — весь кадр в один холст (запасной вариант),
+    // 'base' — только непрозрачный фон под входящей сценой, 'overlay' — только
+    // эффекты кромки и обломки поверх входящей сцены.
+    function passNumber(o) {
+      return o && o.pass === 'overlay' ? 2 : (o && o.pass === 'base' ? 1 : 0);
+    }
+
     // ---------- Кадр перехода (turn) ----------
     function drawTurn(o) {
       const w = o.w, h = o.h, dpr = o.dpr, seed = o.seed || 1;
@@ -1104,6 +1174,7 @@
       }
       const T = o.reduce ? 0 : (o.T || 0);
       const q = o.q, p = o.p, E = o.E, amp = o.amp;
+      const pass = passNumber(o);
       curW = w; curH = h; curSeed = seed;
       // Свет из прорехи и частицы гаснут на последних процентах пути (p 0.94..0.995),
       // когда шов уже уходит за верх: в финальном кадре остаётся чистый фон листа,
@@ -1111,20 +1182,22 @@
       const fade = 1 - smoothstep(p, 0.94, 0.995);
       const fadeIn = o.fadeIn === undefined ? 1 : o.fadeIn;
       computeSeam(S, E, amp, q, p, T);
-      const batch = buildBatch(S, T, fade * fadeIn);
+      const batch = pass === 1 ? null : buildBatch(S, T, fade * fadeIn);
       beginFrame();
       const bgTex = ensureBgTex('turn', o.bg);
       uploadSeam();
       drawSheetPass({
         w: w, h: h, E: E, amp: amp, leak: 1, time: T,
         bgTop: o.bgTop || 0, bgH: o.bgH || h, fade: fade, fadeIn: fadeIn,
-        dir: 1, seed: seed, bgTex: bgTex
+        dir: 1, seed: seed, bgTex: bgTex, pass: pass
       });
-      drawBatch(batch, fade, fadeIn);
-      // Нижняя точка всего, что нарисовано внутри листа: по ней обрезается
-      // содержимое .sheet-body, чтобы карточки не наезжали на разрыв и осколки.
+      if (batch) drawBatch(batch, fade, fadeIn);
+      if (pass === 2) return null;
+      // Нижняя точка всего, что нарисовано внутри листа: запасной вариант
+      // плоской обрезки, если контур кромки почему-то недоступен. Основной
+      // клип JS строит по точному контуру S = 0 (edge).
       let edgeT = seamMaxY + 14;
-      if (batch.darkMaxY + 10 > edgeT) edgeT = batch.darkMaxY + 10;
+      if (batch && batch.darkMaxY + 10 > edgeT) edgeT = batch.darkMaxY + 10;
       // Верхняя точка рваной кромки в заданных x-диапазонах (например, под
       // кнопками старого экрана): по ней JS выключает клики только тогда, когда
       // портал реально дополз до элемента. Диапазоны — в пикселях холста.
@@ -1142,7 +1215,13 @@
           rangeTops[r] = top;
         }
       }
-      return { edgeT: edgeT, rangeTops: rangeTops };
+      // edge/edgeN/edgeW — точный контур кромки (S = 0, включая шум rag) для
+      // clip-path входящей сцены; seam* оставлены как грубый запасной контур.
+      return {
+        edgeT: edgeT, rangeTops: rangeTops,
+        edge: computeEdge(S, amp, T, 1), edgeN: EDGE_N, edgeW: w,
+        seam: seamF, seamN: SEAM_N, seamW: seamW
+      };
     }
 
     // ---------- Разрыв в подвале (лист → тёмный космос, перевёрнут) ----------
@@ -1161,18 +1240,20 @@
       const q = o.q || 0, p = o.p || 0, E = o.E, amp = o.amp;
       const fade = o.fade === undefined ? 1 : o.fade;
       const fadeIn = o.fadeIn === undefined ? 1 : o.fadeIn;
+      const pass = passNumber(o);
       curW = w; curH = h; curSeed = seed;
       computeSeam(FC, E, amp, q, p, T);
-      const batch = buildBatch(FC, T, fade * fadeIn);
+      const batch = pass === 1 ? null : buildBatch(FC, T, fade * fadeIn);
       beginFrame();
       const bgTex = ensureBgTex('foot', o.bg);
       uploadSeam();
       drawSheetPass({
         w: w, h: h, E: E, amp: amp, leak: 1, time: T,
         bgTop: o.bgTop || 0, bgH: o.bgH || h, fade: fade, fadeIn: fadeIn,
-        dir: -1, seed: seed, bgTex: bgTex, cover: 1
+        dir: -1, seed: seed, bgTex: bgTex, cover: 1, pass: pass
       });
-      drawBatch(batch, fade, fadeIn);
+      if (batch) drawBatch(batch, fade, fadeIn);
+      if (pass === 2) return null;
       let noteY = seamMaxY;
       if (typeof o.noteX1 === 'number' && o.noteX1 > o.noteX0) {
         const a = clamp(Math.floor((o.noteX0 / w) * (SEAM_N - 1)), 0, SEAM_N - 1);
@@ -1180,7 +1261,30 @@
         noteY = -1e9;
         for (let i = a; i <= b; i++) if (seamF[i] > noteY) noteY = seamF[i];
       }
-      return { seamTop: seamMinY, seamNote: noteY };
+      // Запасной вариант плоской границы обрезки входящей тёмной сцены (как
+      // edgeT в drawTurn): основной клип строится по контуру шва (seamF).
+      const edgeT = seamMaxY + 14;
+      // Верхняя точка рваной кромки в x-диапазонах интерактивных элементов
+      // исходящей сцены (для точечной блокировки кликов под кромкой).
+      let rangeTops = null;
+      if (o.ranges && o.ranges.length) {
+        rangeTops = new Array(o.ranges.length);
+        const last = SEAM_N - 1;
+        for (let r = 0; r < o.ranges.length; r++) {
+          const rg = o.ranges[r];
+          if (!rg) { rangeTops[r] = null; continue; }
+          const a = clamp(Math.floor((rg[0] / w) * last), 0, last);
+          const b = clamp(Math.ceil((rg[1] / w) * last), 0, last);
+          let top = 1e9;
+          for (let i = a; i <= b; i++) if (seamF[i] < top) top = seamF[i];
+          rangeTops[r] = top;
+        }
+      }
+      return {
+        seamTop: seamMinY, seamNote: noteY, edgeT: edgeT, rangeTops: rangeTops,
+        edge: computeEdge(FC, amp, T, -1), edgeN: EDGE_N, edgeW: w,
+        seam: seamF, seamN: SEAM_N, seamW: seamW
+      };
     }
 
     function reset() {
@@ -1197,6 +1301,15 @@
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
+    let destroyed = false;
+    function destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      try {
+        const ext = gl.getExtension('WEBGL_lose_context');
+        if (ext) ext.loseContext();
+      } catch (e) {}
+    }
 
     return {
       drawTurn: drawTurn,
@@ -1204,6 +1317,7 @@
       clear: clear,
       reset: reset,
       resize: resize,
+      destroy: destroy,
       isWebGL: true
     };
   }
