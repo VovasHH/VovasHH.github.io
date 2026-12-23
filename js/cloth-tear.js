@@ -302,26 +302,68 @@
     // side = 1 на светлой стороне (лист/входящая светлая сцена для turn,
     // исходящий лист для cover), 0 — на тёмной стороне (космос).
     '  float side = smoothstep(-0.55, 0.55, S);',
-    // Эффекты тёмной стороны: зарево из прорехи и звёзды у кромки. Для cover
-    // добавляется dg (плавное появление к тёмной стороне), для turn — нет.
-    '  float extraK = (uCover > 0.5) ? smoothstep(0.1, -0.4, S) : 1.0;',
-    '  float dk = (1.0 - side) * extraK;',
-    '  float depth = max(-S, 0.0);',
-    '  float depthW = max(-ddS, 0.0);',
-    '  float halo = exp(-depthW / (uAmp * 0.62 + 34.0)) * 0.22 * leak * dk;',
-    '  float hot = exp(-depthW / (uAmp * 0.10 + 7.0)) * 0.10 * leak * dk;',
-    '  float hsum = clamp(halo + hot, 0.0, 1.0);',
-    '  vec3 hc = mix(vec3(0.46, 0.40, 0.95), vec3(0.80, 0.88, 1.0), clamp(0.35 + 0.35 * fold, 0.0, 1.0));',
-    '  vec4 dfx = vec4(hc * hsum, hsum);',
-    '  float sdens = (0.005 + 0.14 * exp(-depth / (uAmp * 0.8 + 40.0))) * leak * dk;',
-    '  vec4 dStars = starField(vPx, sdens);',
-    '  dfx.rgb += dStars.rgb * (1.0 - clamp(dfx.a, 0.0, 1.0));',
-    '  dfx.a = clamp(dfx.a + dStars.a * (1.0 - clamp(dfx.a, 0.0, 1.0)), 0.0, 1.0);',
-    // Эффекты светлой стороны, погашенные на тёмной стороне (side).
-    '  vec4 lfx = edgeLightFx(S, ddS, fold, leak) * side;',
-    // Итоговый слой эффектов (premultiplied): светлая сторона поверх тёмной.
-    '  vec4 fx = ov4(lfx, dfx);',
+    // uPass = 1 (base): только непрозрачный фон под входящей сценой. Свет,
+    // крошка, звёзды и тёмное зарево в этом проходе не выводятся, поэтому
+    // не считаем их вовсе (раньше полный шейдер эффектов гонялся впустую).
+    '  if (uPass > 0.5 && uPass < 1.5) {',
+    '    vec3 baseCol;',
+    '    float baseA;',
+    '    if (uCover > 0.5) {',
+    '      baseCol = cosmicBg(vPx);',
+    '      baseA = (1.0 - side) * uFadeIn;',
+    '    } else {',
+    '      baseCol = sheetBg(vPx);',
+    '      baseA = side * uFadeIn;',
+    '    }',
+    '    if (baseA <= 0.002) discard;',
+    '    gl_FragColor = vec4(baseCol * baseA, baseA);',
+    '    return;',
+    '  }',
+    // Эффекты кромки (overlay и полный проход). Вдали от кромки сторона
+    // определена однозначно (S вне полосы ±0.55): на чисто светлой стороне
+    // тёмные эффекты умножены на dk = 0, на чисто тёмной — светлые на side = 0.
+    '  vec4 fx = vec4(0.0);',
+    '  if (S >= 0.55) {',
+    '    fx = edgeLightFx(S, ddS, fold, leak);',
+    '  } else if (S <= -0.55) {',
+    '    float extraK = (uCover > 0.5) ? smoothstep(0.1, -0.4, S) : 1.0;',
+    '    float dk = extraK;',
+    '    float depth = max(-S, 0.0);',
+    '    float depthW = max(-ddS, 0.0);',
+    '    float halo = exp(-depthW / (uAmp * 0.62 + 34.0)) * 0.22 * leak * dk;',
+    '    float hot = exp(-depthW / (uAmp * 0.10 + 7.0)) * 0.10 * leak * dk;',
+    '    float hsum = clamp(halo + hot, 0.0, 1.0);',
+    '    vec3 hc = mix(vec3(0.46, 0.40, 0.95), vec3(0.80, 0.88, 1.0), clamp(0.35 + 0.35 * fold, 0.0, 1.0));',
+    '    fx = vec4(hc * hsum, hsum);',
+    '    float sdens = (0.005 + 0.14 * exp(-depth / (uAmp * 0.8 + 40.0))) * leak * dk;',
+    '    vec4 dStars = starField(vPx, sdens);',
+    '    fx.rgb += dStars.rgb * (1.0 - clamp(fx.a, 0.0, 1.0));',
+    '    fx.a = clamp(fx.a + dStars.a * (1.0 - clamp(fx.a, 0.0, 1.0)), 0.0, 1.0);',
+    '  } else {',
+    // Полоса перехода: смешиваем светлую и тёмную стороны как раньше.
+    '    float extraK = (uCover > 0.5) ? smoothstep(0.1, -0.4, S) : 1.0;',
+    '    float dk = (1.0 - side) * extraK;',
+    '    float depth = max(-S, 0.0);',
+    '    float depthW = max(-ddS, 0.0);',
+    '    float halo = exp(-depthW / (uAmp * 0.62 + 34.0)) * 0.22 * leak * dk;',
+    '    float hot = exp(-depthW / (uAmp * 0.10 + 7.0)) * 0.10 * leak * dk;',
+    '    float hsum = clamp(halo + hot, 0.0, 1.0);',
+    '    vec3 hc = mix(vec3(0.46, 0.40, 0.95), vec3(0.80, 0.88, 1.0), clamp(0.35 + 0.35 * fold, 0.0, 1.0));',
+    '    vec4 dfx = vec4(hc * hsum, hsum);',
+    '    float sdens = (0.005 + 0.14 * exp(-depth / (uAmp * 0.8 + 40.0))) * leak * dk;',
+    '    vec4 dStars = starField(vPx, sdens);',
+    '    dfx.rgb += dStars.rgb * (1.0 - clamp(dfx.a, 0.0, 1.0));',
+    '    dfx.a = clamp(dfx.a + dStars.a * (1.0 - clamp(dfx.a, 0.0, 1.0)), 0.0, 1.0);',
+    '    vec4 lfx = edgeLightFx(S, ddS, fold, leak) * side;',
+    '    fx = ov4(lfx, dfx);',
+    '  }',
     '  float fxA = clamp(fx.a, 0.0, 1.0);',
+    // uPass = 2: только эффекты (overlay-холст поверх входящей сцены).
+    '  if (uPass > 1.5) {',
+    '    if (fxA <= 0.002 && dot(fx.rgb, fx.rgb) < 1e-8) discard;',
+    '    gl_FragColor = vec4(fx.rgb, fxA);',
+    '    return;',
+    '  }',
     // Непрозрачный фон под контентом: лист для turn, космос для cover.
     '  vec3 baseCol;',
     '  float baseA;',
@@ -331,18 +373,6 @@
     '  } else {',
     '    baseCol = sheetBg(vPx);',
     '    baseA = side * uFadeIn;',
-    '  }',
-    // uPass = 2: только эффекты (overlay-холст поверх входящей сцены).
-    '  if (uPass > 1.5) {',
-    '    if (fxA <= 0.002 && dot(fx.rgb, fx.rgb) < 1e-8) discard;',
-    '    gl_FragColor = vec4(fx.rgb, fxA);',
-    '    return;',
-    '  }',
-    // uPass = 1: только непрозрачный фон (обычный холст под входящей сценой).
-    '  if (uPass > 0.5) {',
-    '    if (baseA <= 0.002) discard;',
-    '    gl_FragColor = vec4(baseCol * baseA, baseA);',
-    '    return;',
     '  }',
     // uPass = 0: полный кадр в один проход (запасной режим без overlay).
     '  vec3 outC = fx.rgb + baseCol * baseA * (1.0 - fxA);',
@@ -884,27 +914,32 @@
         const y1 = ((seamU8[i1 * 4] << 8) | seamU8[i1 * 4 + 1]) / 65535 * h;
         const yS = y0 + (y1 - y0) * f;
         const fold = (seamU8[i0 * 4 + 2] + (seamU8[i1 * 4 + 2] - seamU8[i0 * 4 + 2]) * f) / 255;
-        // Сверху вниз: ищем первое пересечение в сторону входящей сцены.
-        // Запас ±24 px перекрывает максимальный выброс rag (около ±14 px).
-        let top = yS - 24;
-        let fTop = edgeSide(x, top, yS, fold, seed, amp, T, dir);
-        if (fTop > 0) {
-          top = yS - 44;
-          fTop = edgeSide(x, top, yS, fold, seed, amp, T, dir);
-        }
-        let found = false, lo = top, hi = top;
-        if (fTop <= 0) {
-          let prevY = top;
-          for (let yy = top + 1.5; yy <= yS + 30; yy += 1.5) {
-            const fv = edgeSide(x, yy, yS, fold, seed, amp, T, dir);
-            if (fv >= 0) { lo = prevY; hi = yy; found = true; break; }
-            prevY = yy;
+        // Корень S = 0 ищем от линии шва в ту сторону, куда уходит знак:
+        // edgeSide отрицательна выше кромки и положительна ниже. Шаг поиска
+        // 3 px (запас ±44 px перекрывает выброс rag), затем 10 бисекций —
+        // точность ~0.003 px. Раньше на каждую точку уходило до 48 вызовов
+        // edgeSide (проход сверху с шагом 1.5 px + 12 бисекций).
+        const at = (yy) => edgeSide(x, yy, yS, fold, seed, amp, T, dir);
+        const fS = at(yS);
+        if (fS === 0) { edgeF[j] = yS; continue; }
+        let lo, hi, found = false;
+        if (fS < 0) {
+          lo = yS;
+          for (let yy = yS + 3; yy <= yS + 44; yy += 3) {
+            if (at(yy) >= 0) { hi = yy; found = true; break; }
+            lo = yy;
+          }
+        } else {
+          hi = yS;
+          for (let yy = yS - 3; yy >= yS - 44; yy -= 3) {
+            if (at(yy) < 0) { lo = yy; found = true; break; }
+            hi = yy;
           }
         }
         if (!found) { edgeF[j] = yS; continue; }
-        for (let it = 0; it < 12; it++) {
+        for (let it = 0; it < 10; it++) {
           const mid = (lo + hi) * 0.5;
-          if (edgeSide(x, mid, yS, fold, seed, amp, T, dir) < 0) lo = mid;
+          if (at(mid) < 0) lo = mid;
           else hi = mid;
         }
         edgeF[j] = (lo + hi) * 0.5;
@@ -1181,7 +1216,14 @@
       // и переход к .sheet-bg происходит без скачка.
       const fade = 1 - smoothstep(p, 0.94, 0.995);
       const fadeIn = o.fadeIn === undefined ? 1 : o.fadeIn;
-      computeSeam(S, E, amp, q, p, T);
+      if (o.seamData) {
+        // overlay-проход берёт шов, уже посчитанный base-проходом этого кадра.
+        seamF.set(o.seamData.f);
+        seamU8.set(o.seamData.u8);
+        seamW = o.seamData.w; seamMinY = o.seamData.minY; seamMaxY = o.seamData.maxY;
+      } else {
+        computeSeam(S, E, amp, q, p, T);
+      }
       const batch = pass === 1 ? null : buildBatch(S, T, fade * fadeIn);
       beginFrame();
       const bgTex = ensureBgTex('turn', o.bg);
@@ -1220,7 +1262,9 @@
       return {
         edgeT: edgeT, rangeTops: rangeTops,
         edge: computeEdge(S, amp, T, 1), edgeN: EDGE_N, edgeW: w,
-        seam: seamF, seamN: SEAM_N, seamW: seamW
+        seam: seamF, seamN: SEAM_N, seamW: seamW,
+        // base-проход отдаёт готовый шов overlay-движку, чтобы не считать его дважды.
+        seamData: pass === 1 ? { f: seamF, u8: seamU8, w: seamW, minY: seamMinY, maxY: seamMaxY } : null
       };
     }
 
@@ -1242,7 +1286,13 @@
       const fadeIn = o.fadeIn === undefined ? 1 : o.fadeIn;
       const pass = passNumber(o);
       curW = w; curH = h; curSeed = seed;
-      computeSeam(FC, E, amp, q, p, T);
+      if (o.seamData) {
+        seamF.set(o.seamData.f);
+        seamU8.set(o.seamData.u8);
+        seamW = o.seamData.w; seamMinY = o.seamData.minY; seamMaxY = o.seamData.maxY;
+      } else {
+        computeSeam(FC, E, amp, q, p, T);
+      }
       const batch = pass === 1 ? null : buildBatch(FC, T, fade * fadeIn);
       beginFrame();
       const bgTex = ensureBgTex('foot', o.bg);
@@ -1283,7 +1333,8 @@
       return {
         seamTop: seamMinY, seamNote: noteY, edgeT: edgeT, rangeTops: rangeTops,
         edge: computeEdge(FC, amp, T, -1), edgeN: EDGE_N, edgeW: w,
-        seam: seamF, seamN: SEAM_N, seamW: seamW
+        seam: seamF, seamN: SEAM_N, seamW: seamW,
+        seamData: pass === 1 ? { f: seamF, u8: seamU8, w: seamW, minY: seamMinY, maxY: seamMaxY } : null
       };
     }
 

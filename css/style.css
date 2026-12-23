@@ -764,17 +764,21 @@ button { font-family: inherit; }
   font-size: clamp(15px, 1.5vw, 18px);
 }
 
-/* Лист работ занимает ровно один экран: фильтры сверху, сетка под ними;
-   число строк/работ на лист рассчитывает js/works.js по фактической высоте. */
+/* Лист работ занимает ровно один экран: блок «фильтры + сетка» стоит по
+   центру экрана (как избранное на главной), число строк/работ на лист
+   рассчитывает js/works.js по высоте экрана, отступам листа и фильтрам. */
 .works-section {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   height: 100%;
   padding-top: 88px;
   padding-bottom: 32px;
 }
 .works-section .filters { flex: none; }
-.works-section .feed-grid { align-content: start; }
+.works-section .feed-grid { flex: none; align-content: start; }
+/* Дополнительные листы без фильтров: одна сетка по центру экрана. */
+.works-section--more { justify-content: center; }
 
 .filters {
   display: flex;

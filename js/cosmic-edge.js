@@ -1017,6 +1017,7 @@
   let cursorReady = false;
   let inited = false;
   let rafId = 0;
+  let idleTimer = 0;
   let lastTs = 0;
   let resizeTimer = 0;
   let lastEventSig = '';
@@ -1344,7 +1345,7 @@
         q: 0, p: 0, done: false, active: false,
         time: 0, lastKey: null, drawTs: 0, drawn2d: false,
         edgeT: view.h + 400, tops: null, raggedClip: null,
-        items: null, itemBlocked: [], itemPe: []
+        items: null, itemBlocked: [], itemPe: [], itemRects: null
       });
     }
     if (P > 0) {
@@ -1377,6 +1378,7 @@
       p.edgeT = view.h + 400;
       p.tops = null;
       p.raggedClip = null;
+      p.itemRects = null;
       p.q = 0; p.p = 0; p.done = false; p.active = false;
     }
     prepareOverlay();
@@ -1429,6 +1431,8 @@
     p.items = next;
     p.itemBlocked = new Array(next.length).fill(false);
     p.itemPe = new Array(next.length).fill('');
+    p.itemRects = null;
+    p.tops = null;
     p.lastKey = null;
     return true;
   }
@@ -1438,8 +1442,12 @@
     if (!n) return null;
     const cr = p.canvas.getBoundingClientRect();
     const ranges = new Array(n);
+    // Прямоугольники элементов снимаются один раз за кадр и переиспользуются
+    // в updatePortalItems (иначе на каждом тике было по два замера на элемент).
+    const rects = new Array(n);
     for (let i = 0; i < n; i++) {
       const r = p.items[i].getBoundingClientRect();
+      rects[i] = r;
       if (r.width <= 0 || r.height <= 0 || r.bottom <= cr.top || r.top >= cr.bottom || r.right <= cr.left || r.left >= cr.right) {
         ranges[i] = null;
         continue;
@@ -1448,6 +1456,7 @@
       const x1 = Math.min(p.w, r.right - cr.left);
       ranges[i] = x1 > x0 ? [x0, x1] : null;
     }
+    p.itemRects = rects;
     return ranges;
   }
 
@@ -1459,6 +1468,7 @@
     const clearPx = p.isCover ? FOOT_CLEAR_PX : ITEM_CLEAR_PX;
     const skipApp = !!getBhApp() && bhFullscreenActive();
     const bh = getBhApp();
+    const cached = aligned ? p.itemRects : null;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       let blocked = !!p.itemBlocked[i];
@@ -1466,7 +1476,7 @@
       if (!active || top == null) {
         blocked = false;
       } else {
-        const r = item.getBoundingClientRect();
+        const r = cached && cached[i] ? cached[i] : item.getBoundingClientRect();
         if (r.width <= 0 || r.height <= 0) blocked = false;
         else if (skipApp && bh && bh.contains(item)) blocked = false;
         else if (blocked) blocked = !(top > r.bottom + clearPx);
@@ -1596,7 +1606,11 @@
       const oe = ensureOverlayEngine();
       const split = !!oe && showOverlay(p);
       const res = engine.drawTurn(split ? Object.assign({}, o, { pass: 'base' }) : o);
-      if (split) oe.drawTurn(Object.assign({}, o, { pass: 'overlay', ranges: null }));
+      if (split) {
+        const ovOpts = Object.assign({}, o, { pass: 'overlay', ranges: null });
+        if (res && res.seamData) ovOpts.seamData = res.seamData;
+        oe.drawTurn(ovOpts);
+      }
       p.edgeT = res && typeof res.edgeT === 'number' && isFinite(res.edgeT) ? res.edgeT : h + 400;
       p.tops = res && res.rangeTops ? res.rangeTops : null;
       p.raggedClip = clipFromResult(res, w, h);
@@ -1695,7 +1709,11 @@
       const oe = ensureOverlayEngine();
       const split = !!oe && showOverlay(p);
       const res = engine.drawFooter(split ? Object.assign({}, o, { pass: 'base' }) : o);
-      if (split) oe.drawFooter(Object.assign({}, o, { pass: 'overlay', ranges: null }));
+      if (split) {
+        const ovOpts = Object.assign({}, o, { pass: 'overlay', ranges: null });
+        if (res && res.seamData) ovOpts.seamData = res.seamData;
+        oe.drawFooter(ovOpts);
+      }
       p.edgeT = res && typeof res.edgeT === 'number' && isFinite(res.edgeT) ? res.edgeT : h + 400;
       p.tops = res && res.rangeTops ? res.rangeTops : null;
       p.raggedClip = clipFromResult(res, w, h);
@@ -1812,12 +1830,14 @@
 
   // ---------- Главный тик: единый курсор скролла и все порталы ----------
   function requestTick() {
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
     if (rafId) return;
     rafId = requestAnimationFrame(tick);
   }
 
   function tick(ts) {
     rafId = 0;
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = 0; }
     const now = typeof ts === 'number' ? ts : performance.now();
     const dt = Math.min(60, Math.max(1, now - (lastTs || now - 16)));
     lastTs = now;
@@ -1835,6 +1855,7 @@
       cursorReady = true;
     }
     let needMore = false;
+    let idleAnim = false;
     if (reduceMotion) {
       curScroll = raw;
     } else if (curScroll !== raw) {
@@ -1888,7 +1909,7 @@
           else p.drawTs = 0;
         }
       }
-      if (active && !reduceMotion) needMore = true;
+      if (active && !reduceMotion) { needMore = true; idleAnim = true; }
     }
 
     // Состояния сцен, их классы и обрезка входящих сцен
@@ -1929,6 +1950,16 @@
     }
 
     if (needMore) requestTick();
+    else if (idleAnim) {
+      // В покое (скролл не движется, инерции нет) активный портал всё равно
+      // рисует ~30 кадров/с. Не крутим requestAnimationFrame на 60 Гц впустую:
+      // следующий тик планируем через 1/30 с, а любой внешний тик (скролл,
+      // resize) сбрасывает таймер и идёт с обычной частотой кадров.
+      idleTimer = setTimeout(function () {
+        idleTimer = 0;
+        if (!rafId) rafId = requestAnimationFrame(tick);
+      }, 32);
+    }
   }
 
   // ---------- Публичный API ----------

@@ -61,8 +61,11 @@
 
   // Сколько работ помещается на один закреплённый лист: колонки берём из
   // вычисленного grid-template-columns (на десктопе 3, на узком экране 2),
-  // высоту карточки — из её пропорции 4/5, а доступную высоту — из реальной
-  // геометрии сетки на листе (верх сетки + нижний отступ секции).
+  // высоту карточки — из её пропорции 4/5, а доступную высоту — из высоты
+  // экрана минус отступы листа и фильтры с их нижним отступом. Блок «фильтры +
+  // сетка» стоит по центру, поэтому фактический верх сетки зависит от числа
+  // строк и для расчёта не годится (иначе при пустой сетке получается
+  // самореференция и заниженное число строк).
   function measurePerSheet() {
     if (!firstSheet || !grid) return 3;
     const wasHidden = grid.hidden;
@@ -76,16 +79,21 @@
     const colW = Math.max(1, (gridWidth - colGap * (cols - 1)) / cols);
     const cardH = colW * 5 / 4;
 
-    const sheetRect = firstSheet.getBoundingClientRect();
-    const gridRect = grid.getBoundingClientRect();
-    const gridTop = gridRect.top - sheetRect.top;
     const ws = grid.closest('.works-section');
     const wsStyle = ws ? window.getComputedStyle(ws) : null;
+    const topPad = wsStyle ? (parseFloat(wsStyle.paddingTop) || 0) : 0;
     const bottomPad = wsStyle ? (parseFloat(wsStyle.paddingBottom) || 0) : 0;
+    let filtersH = 0;
+    if (filtersEl && !filtersEl.hidden && ws && ws.contains(filtersEl)) {
+      const fStyle = window.getComputedStyle(filtersEl);
+      if (fStyle.display !== 'none') {
+        filtersH = filtersEl.offsetHeight + (parseFloat(fStyle.marginTop) || 0) + (parseFloat(fStyle.marginBottom) || 0);
+      }
+    }
     // Берём живой innerHeight, а не clientHeight сцены: при resize CSS-переменная
     // --vh ещё может хранить старую высоту до обработки CosmicEdge.
     const sheetH = window.innerHeight || firstSheet.clientHeight || 1;
-    const avail = sheetH - gridTop - bottomPad;
+    const avail = sheetH - topPad - bottomPad - filtersH;
 
     let rows = Math.floor((avail + rowGap) / (cardH + rowGap));
     if (!isFinite(rows) || rows < 1) rows = 1;
