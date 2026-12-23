@@ -59,13 +59,31 @@
     });
   }
 
+  // Высота раскладки сцен: на телефоне это 100lvh (как в cosmic-edge.js),
+  // поэтому скрытие/появление панели Chrome (меняет только innerHeight) не
+  // считается изменением размера: листы не пересобираются, CosmicEdge не
+  // перезапускается и скролл не прыгает в начало сцены. На компе — innerHeight.
+  function layoutHeight() {
+    const fallback = window.innerHeight || document.documentElement.clientHeight || 1;
+    const handheld = window.matchMedia('(pointer: coarse)').matches && (window.innerWidth || 0) <= 1024;
+    if (!handheld) return fallback;
+    const probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:100vh;visibility:hidden;pointer-events:none;contain:strict;';
+    probe.style.height = '100lvh';
+    (document.body || document.documentElement).appendChild(probe);
+    const h = probe.getBoundingClientRect().height || probe.offsetHeight;
+    probe.remove();
+    return h > 0 ? Math.ceil(h) : fallback;
+  }
+
   // Сколько работ помещается на один закреплённый лист: колонки берём из
   // вычисленного grid-template-columns (на десктопе 3, на узком экране 2),
   // высоту карточки — из её пропорции 4/5, а доступную высоту — из высоты
-  // экрана минус отступы листа и фильтры с их нижним отступом. Блок «фильтры +
-  // сетка» стоит по центру, поэтому фактический верх сетки зависит от числа
-  // строк и для расчёта не годится (иначе при пустой сетке получается
-  // самореференция и заниженное число строк).
+  // раскладки минус отступы листа и фильтры с их нижним отступом. Блок
+  // «фильтры + сетка» стоит по центру, поэтому фактический верх сетки зависит
+  // от числа строк и для расчёта не годится (иначе при пустой сетке
+  // получается самореференция и заниженное число строк).
   function measurePerSheet() {
     if (!firstSheet || !grid) return 3;
     const wasHidden = grid.hidden;
@@ -90,9 +108,10 @@
         filtersH = filtersEl.offsetHeight + (parseFloat(fStyle.marginTop) || 0) + (parseFloat(fStyle.marginBottom) || 0);
       }
     }
-    // Берём живой innerHeight, а не clientHeight сцены: при resize CSS-переменная
-    // --vh ещё может хранить старую высоту до обработки CosmicEdge.
-    const sheetH = window.innerHeight || firstSheet.clientHeight || 1;
+    // Высота раскладки (на телефоне 100lvh, как у сцен), а не innerHeight:
+    // панель Chrome не должна менять число работ на листе. Живой замер, а не
+    // clientHeight сцены: при resize --vh ещё может хранить старую высоту.
+    const sheetH = layoutHeight() || firstSheet.clientHeight || 1;
     const avail = sheetH - topPad - bottomPad - filtersH;
 
     let rows = Math.floor((avail + rowGap) / (cardH + rowGap));
@@ -139,16 +158,20 @@
     return { scene, feed };
   }
 
-  function syncEdge(scene) {
+  function syncEdge(scene, preserve) {
     const ce = window.CosmicEdge;
     if (!ce || typeof ce.refresh !== 'function') return;
-    if (scene === undefined || scene === null) ce.refresh({});
-    else ce.refresh({ scene: scene });
+    const opts = {};
+    if (scene !== undefined && scene !== null) opts.scene = scene;
+    // preserve: после resize остаться на том же месте сцены/портала, а не
+    // прыгать в начало спокойного диапазона.
+    if (preserve) opts.preserve = true;
+    ce.refresh(opts);
   }
 
   // Пересобирает листы под текущий фильтр и размер окна.
   // target — индекс сцены для CosmicEdge.refresh (0 — старт, 1 — первый лист…).
-  function renderPages(target) {
+  function renderPages(target, preserve) {
     clearExtraSheets();
     grid.innerHTML = '';
     grid.hidden = false;
@@ -183,7 +206,7 @@
       Site.initReveal(built.feed);
     }
 
-    syncEdge(target);
+    syncEdge(target, preserve);
   }
 
   function setFilter(key) {
@@ -203,7 +226,7 @@
   // (старт → старт, лист → тот же лист или последний, подвал → подвал).
   // keepScene — сцена, снятая в момент resize до того, как браузер сожмёт
   // scrollY под старую высоту --vh (иначе подвал выглядит как последний лист).
-  function rebuildKeepingScene(keepScene) {
+  function rebuildKeepingScene(keepScene, preserve) {
     if (!state.loaded) return;
     const ce = window.CosmicEdge;
     const cur = keepScene !== undefined && keepScene !== null
@@ -217,7 +240,7 @@
     if (wasStart) target = 0;
     else if (wasFooter) target = nextPages + 1;
     else target = Math.min(cur, nextPages);
-    renderPages(target);
+    renderPages(target, preserve);
   }
 
   // Пересборка листов должна успеть раньше, чем CosmicEdge обработает resize
@@ -228,6 +251,11 @@
   let lastH = 0;
   let pendingScene = null;
   function onResize() {
+    const w0 = window.innerWidth || 0;
+    const h0 = layoutHeight();
+    // Скрытие/появление панели Chrome меняет только innerHeight, а ширина и
+    // 100lvh-раскладка остаются прежними — ничего не пересобираем.
+    if (w0 === lastW && h0 === lastH) return;
     const ce = window.CosmicEdge;
     if (pendingScene === null && ce && typeof ce.currentScene === 'function') {
       pendingScene = ce.currentScene();
@@ -237,11 +265,16 @@
       const keep = pendingScene;
       pendingScene = null;
       const w = window.innerWidth || 0;
-      const h = window.innerHeight || 0;
+      const h = layoutHeight();
       if (w === lastW && h === lastH) return;
       lastW = w;
       lastH = h;
-      rebuildKeepingScene(keep);
+      if (!state.loaded) return;
+      // Число работ на лист не изменилось — сетка переложится сама (CSS Grid),
+      // пересобирать карточки и порталы незачем; CosmicEdge сам обновит
+      // геометрию и сохранит позицию (preserve).
+      if (measurePerSheet() === state.perSheet) return;
+      rebuildKeepingScene(keep, true);
     }, 80);
   }
 
@@ -280,14 +313,14 @@
     buildFilters();
     updateVisible();
     lastW = window.innerWidth || 0;
-    lastH = window.innerHeight || 0;
+    lastH = layoutHeight();
     renderPages(0);
     openFromHash();
   }
 
   window.addEventListener('resize', onResize);
   if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(function () { rebuildKeepingScene(); }).catch(function () {});
+    document.fonts.ready.then(function () { rebuildKeepingScene(undefined, true); }).catch(function () {});
   }
 
   init();

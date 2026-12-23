@@ -25,9 +25,11 @@
 // Пока портал в кадре, он живёт и без скролла (idle-анимация, ~30 fps).
 // prefers-reduced-motion: без инерции и idle-анимации, T = 0.
 //
-// Публичный API: window.CosmicEdge { refresh({ scene }), currentScene(),
+// Публичный API: window.CosmicEdge { refresh({ scene, preserve }), currentScene(),
 // isSceneVisible(elOrIndex), scrollToScene(scene, opts) } и событие
-// `cosmicedge:change` на window при смене состояния сцен.
+// `cosmicedge:change` на window при смене состояния сцен. preserve: true —
+// сохранить текущую позицию (портал/точку спокойной зоны) после пересборки
+// сцен (resize, смена числа листов works), а не прыгать в начало сцены scene.
 (function () {
   'use strict';
 
@@ -1020,6 +1022,12 @@
   let idleTimer = 0;
   let lastTs = 0;
   let resizeTimer = 0;
+  // Якорь последней реальной позиции скролла (обновляется в scroll-обработчике
+  // и после каждой перестройки геометрии) и якорь, снятый в момент resize до
+  // того, как handleResize/refresh пересоберут трек под новую высоту окна.
+  let lastAnchor = null;
+  let pendingAnchor = null;
+  let pendingAnchorValid = false;
   let lastEventSig = '';
   let itemsDirty = false;
   let itemsTimer = 0;
@@ -1175,6 +1183,81 @@
     if (k <= 0) return [0, 0];
     if (k >= P) return [totalScroll, totalScroll];
     return [(k - 1) * (T + H) + T, k * (T + H)];
+  }
+
+  // Якорь позиции скролла при resize: «портал i с прогрессом q» или
+  // «спокойная зона сцены k с долей f» в старой геометрии. Снимается до
+  // measure()/layoutTrack(), чтобы при смене высоты окна или числа листов
+  // works восстановить ту же точку перехода в новой геометрии, а не сбросить
+  // скролл в начало спокойного диапазона.
+  function captureAnchor(y) {
+    const P = Math.max(0, scenes.length - 1);
+    const T = view.track || 1, H = view.pause || 0;
+    if (P <= 0) return null;
+    if (!isFinite(y)) y = 0;
+    y = Math.max(0, Math.min(totalScroll, y));
+    for (let i = 0; i < P; i++) {
+      const start = i * (T + H);
+      // Каждый портал, кроме первого, начинается после паузы (T+H), поэтому
+      // проверяем обе границы: иначе точка из паузы перед порталом i попала бы
+      // в портал i с отрицательным q.
+      if (y >= start && y < start + T) return { portal: true, i: i, q: clamp01((y - start) / T) };
+    }
+    for (let k = 1; k < P; k++) {
+      const lo = (k - 1) * (T + H) + T;
+      const hi = k * (T + H);
+      if (y < hi) return { portal: false, k: k, f: hi > lo ? clamp01((y - lo) / (hi - lo)) : 0 };
+    }
+    return { portal: false, k: P, f: 0 };
+  }
+
+  // Перевод якоря в новую геометрию (после measure()/layoutTrack()).
+  // oldP — прежнее число порталов (сцен минус одна): если листов стало
+  // меньше, портал мог исчезнуть, тогда встаём в спокойную зону последнего
+  // листа; подвал (k >= oldP) остаётся подвалом.
+  function anchorToScroll(a, oldP) {
+    const P = Math.max(0, scenes.length - 1);
+    const T = view.track || 1, H = view.pause || 0;
+    if (P <= 0 || !a) return 0;
+    let y;
+    if (a.portal) {
+      y = a.i < P
+        ? a.i * (T + H) + a.q * T
+        : calmRange(Math.max(0, Math.min(a.i, P - 1)))[0];
+    } else {
+      let k;
+      if (a.k <= 0) k = 0;
+      else if (a.k >= oldP) k = P;
+      else k = Math.min(a.k, P - 1);
+      const lo = calmRange(k)[0];
+      const hi = calmRange(k)[1];
+      y = lo + a.f * (hi - lo);
+    }
+    return Math.max(0, Math.min(totalScroll, y));
+  }
+
+  // Запоминает якорь текущей позиции (для сохранения места при resize).
+  function stashAnchor() {
+    if (!inited) return;
+    const y = rawScroll();
+    const P = Math.max(0, scenes.length - 1);
+    lastAnchor = { a: captureAnchor(y), p: P, y: y };
+  }
+
+  // Якорь для сохранения позиции при resize/пересборке: снятый в onResize
+  // (до возможного сжатия scrollY браузером) или вычисленный по текущему скроллу.
+  function takeResizeAnchor() {
+    let a = null;
+    if (pendingAnchorValid) {
+      a = pendingAnchor;
+    } else {
+      const y = rawScroll();
+      if (lastAnchor && lastAnchor.a && lastAnchor.y > y + 0.5) a = lastAnchor.a;
+      else a = captureAnchor(y);
+    }
+    pendingAnchor = null;
+    pendingAnchorValid = false;
+    return a;
   }
 
   function resolveSceneIndex(scene) {
@@ -2004,6 +2087,7 @@
     withAutoScroll(function () { window.scrollTo(0, y); });
     curScroll = rawScroll();
     cursorReady = true;
+    stashAnchor();
     requestTick();
   }
 
@@ -2011,6 +2095,9 @@
     opts = opts || {};
     const hasScene = opts.scene !== undefined && opts.scene !== null;
     const first = !inited;
+    const preserve = !!opts.preserve && !first;
+    const oldP = Math.max(0, scenes.length - 1);
+    const anchor = preserve ? takeResizeAnchor() : null;
 
     cleanupPortals();
     scanScenes();
@@ -2021,7 +2108,12 @@
     preparePortals();
     observeScenes();
 
-    if (hasScene) {
+    if (anchor) {
+      const y = anchorToScroll(anchor, oldP);
+      withAutoScroll(function () { window.scrollTo(0, y); });
+      curScroll = rawScroll();
+      cursorReady = true;
+    } else if (hasScene) {
       const k = resolveSceneIndex(opts.scene);
       if (k >= 0) {
         const lo = calmRange(k)[0];
@@ -2042,6 +2134,7 @@
     }
 
     inited = true;
+    stashAnchor();
     lastTs = 0;
     tick(performance.now());
   }
@@ -2050,25 +2143,52 @@
   function handleResize() {
     resizeTimer = 0;
     const w = window.innerWidth || root.clientWidth || 1;
-    if (isHandheld() && w === view.w) return;
-    const cur = currentSceneIndex();
+    const h = layoutHeight();
+    // Скрытие/появление панели Chrome на телефоне меняет только innerHeight,
+    // а ширина и высота раскладки (100lvh) остаются прежними — не resize.
+    if (w === view.w && h === view.h) {
+      pendingAnchor = null;
+      pendingAnchorValid = false;
+      return;
+    }
+    const oldP = Math.max(0, scenes.length - 1);
+    const anchor = takeResizeAnchor();
     bgCache.clear();
     measure();
     prepareScenes();
     layoutTrack();
     preparePortals();
-    const k = Math.max(0, Math.min(Math.max(0, scenes.length - 1), cur));
-    const lo = calmRange(k)[0];
-    withAutoScroll(function () { window.scrollTo(0, Math.max(0, Math.min(totalScroll, lo))); });
+    const y = anchorToScroll(anchor, oldP);
+    withAutoScroll(function () { window.scrollTo(0, y); });
     curScroll = rawScroll();
     cursorReady = true;
+    stashAnchor();
     lastTs = 0;
     tick(performance.now());
   }
 
   function onResize() {
+    // Снимаем якорь сразу в обработчике resize: при увеличении окна браузер
+    // может сжать scrollY под старую высоту трека ещё до нашей перестройки
+    // (например, в подвале), а scroll-событие после resize перезапишет
+    // lastAnchor сжатым значением.
+    if (inited && !pendingAnchorValid) {
+      const w = window.innerWidth || root.clientWidth || 1;
+      const h = layoutHeight();
+      if (w !== view.w || h !== view.h) {
+        const y = rawScroll();
+        if (lastAnchor && lastAnchor.a && lastAnchor.y > y + 0.5) pendingAnchor = lastAnchor.a;
+        else pendingAnchor = captureAnchor(y);
+        pendingAnchorValid = true;
+      }
+    }
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(handleResize, 120);
+  }
+
+  function onScroll() {
+    stashAnchor();
+    requestTick();
   }
 
   function onReduceChange(e) {
@@ -2094,7 +2214,7 @@
   if (reduceQuery.addEventListener) reduceQuery.addEventListener('change', onReduceChange);
   else if (reduceQuery.addListener) reduceQuery.addListener(onReduceChange);
 
-  window.addEventListener('scroll', requestTick, { passive: true });
+  window.addEventListener('scroll', onScroll, { passive: true });
   window.addEventListener('load', requestTick);
   window.addEventListener('resize', onResize);
   document.addEventListener('fullscreenchange', requestTick);
