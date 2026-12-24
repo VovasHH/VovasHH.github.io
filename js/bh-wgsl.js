@@ -822,7 +822,10 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
   let vig = 1.0 - smoothstep(0.38, 1.08, vd);
   col *= mix(0.66, 1.0, vig);
 
-  let gn = fract(sin(dot(input.uv * res + vec2f(time * 13.7, time * 7.3), vec2f(12.9898, 78.233))) * 43758.5453) - 0.5;
+  // Устойчивый хеш зерна: sin-хеш при больших time терял точность на GPU
+  // и превращал шум в полосы; seed ограничен, координаты — пиксели канваса.
+  let seed = floor(fract(time * 0.137 + 0.37) * 4096.0);
+  let gn = hash31(vec3f(input.pos.xy, seed)) - 0.5;
   col += vec3f(gn * grain);
   col = mix(col, vec3f(0.93, 0.96, 1.0), clamp((flash - 0.78) * 3.2, 0.0, 1.0));
   return vec4f(clamp(col, vec3f(0.0), vec3f(1.0)), 1.0);

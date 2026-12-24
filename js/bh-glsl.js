@@ -659,7 +659,10 @@ void main() {
   float vd = length(vec2(cc.x * uAspect, cc.y));
   float vig = 1.0 - smoothstep(0.38, 1.08, vd);
   col *= mix(0.66, 1.0, vig);
-  float gn = fract(sin(dot(vUv * uRes + vec2(uTime * 13.7, uTime * 7.3), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+  // Устойчивый хеш зерна: sin-хеш при больших uTime терял точность на GPU
+  // и превращал шум в полосы; seed ограничен, координаты — пиксели канваса.
+  float seed = floor(fract(uTime * 0.137 + 0.37) * 4096.0);
+  float gn = hash31(vec3(gl_FragCoord.xy, seed)) - 0.5;
   col += vec3(gn * uGrain);
   col = mix(col, vec3(0.93, 0.96, 1.0), clamp((uFlash - 0.78) * 3.2, 0.0, 1.0));
   fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
