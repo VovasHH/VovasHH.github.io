@@ -1,6 +1,20 @@
 {
   "posts": [
     {
+      "id": "feyt-edit-my17z5ir",
+      "title": "Фэйт эдит",
+      "description": "",
+      "category": "edits",
+      "type": "video",
+      "src": "content/media/feyt-edit-my17z5ir.mp4",
+      "poster": "content/media/feyt-edit-my17z5ir-poster.webp",
+      "originalSrc": "content/media/feyt-edit-my17z5ir-original.mp4",
+      "tags": [],
+      "date": "2026-12-24",
+      "featured": true,
+      "external": ""
+    },
+    {
       "id": "papaaaa-mxvu8z0s",
       "title": "Папаааа",
       "description": "",
