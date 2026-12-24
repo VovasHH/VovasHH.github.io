@@ -745,8 +745,8 @@
     el.play.disabled = sim.phase !== 'running';
     el.play.textContent = sim.paused ? 'Продолжить' : 'Пауза';
     el.play.setAttribute('aria-pressed', sim.paused ? 'true' : 'false');
-    // На паузе метеорит скорости гаснет в холодный: is-paused на #bh-app.
-    if (el.app) el.app.classList.toggle('is-paused', sim.phase === 'running' && sim.paused);
+    // До запуска и на паузе метеорит скорости холодный (не горит): is-paused на #bh-app.
+    if (el.app) el.app.classList.toggle('is-paused', sim.phase !== 'running' || sim.paused);
     if (el.speed) {
       Array.prototype.forEach.call(el.speed.querySelectorAll('button[data-speed]'), function (b) {
         const on = Number(b.dataset.speed) === sim.timeScale;
@@ -806,9 +806,9 @@
     if (SPEEDS.indexOf(v) < 0) return false;
     const changed = v !== sim.timeScale;
     sim.timeScale = v;
-    // На паузе метеорит не летит и не горит — просто переезжает к новому
-    // пункту; при обычной работе уходит в полёт с вытянутым хвостом.
-    if (changed) speedMovePending = (sim.phase === 'running' && sim.paused) ? 1 : 2;
+    // До запуска и на паузе метеорит не летит и не горит — просто переезжает к
+    // новому пункту; при обычной работе уходит в полёт с вытянутым хвостом.
+    if (changed) speedMovePending = (sim.phase !== 'running' || sim.paused) ? 1 : 2;
     syncControls();
     state.hudAccum = 1;
     updateHud(0.2);
@@ -1270,6 +1270,8 @@
     }
     syncPauseState();
     syncControls();
+    // Из холодного состояния до старта метеорит разгорается так же, как после паузы.
+    if (sim.phase === 'running' && !sim.paused) relightSpeed();
     syncSettingsUI();
     state.hudAccum = 1;
     resetAudioMotion();
