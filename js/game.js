@@ -13,6 +13,7 @@
   const el = {
     app: $('bh-app'), viewport: $('bh-viewport'),
     phase: $('bh-phase'), renderer: $('bh-renderer'), fps: $('bh-fps'), sound: $('bh-sound'),
+    soundLabel: document.querySelector('#bh-sound .bh-sound-label'),
     island: $('bh-island'), islandLink: $('bh-island-link'),
     islandPrev: $('bh-island-prev'), islandNext: $('bh-island-next'),
     islandTitle: document.querySelector('#bh-island .bh-island-title'),
@@ -35,6 +36,7 @@
     sliders: {}
   };
   let renderCanvas = $('bh-canvas');
+  const speedThumb = el.speed ? el.speed.querySelector('.bh-seg-thumb') : null;
 
   if (!el.app || !el.viewport || !renderCanvas) return;
   if (!window.BHSim || !window.BHMusic || !window.BHWebGPU || !window.BHWebGL) return;
@@ -164,6 +166,8 @@
     return kind + ' · ' + mode + ': ' + details + '. Настройки сами не меняются — при просадке FPS появится предупреждение.';
   }
   function syncQualityUI() {
+    // Качество рендера на #bh-app: от него зависит число искр у метеорита скорости.
+    if (el.app) el.app.dataset.quality = state.resolvedQuality;
     if (el.quality) {
       Array.prototype.forEach.call(el.quality.querySelectorAll('button[data-quality]'), function (b) {
         const on = b.dataset.quality === state.qualityMode;
@@ -343,6 +347,17 @@
     ro.observe(el.viewport);
   }
   window.addEventListener('resize', function () { resizeAll(); });
+  // Ширина кнопок скорости меняется от шрифтов и брейкпоинтов — подложку
+  // переставляем без анимации, чтобы она не «уезжала» при ресайзе.
+  if (speedThumb && el.speed) {
+    if (typeof ResizeObserver === 'function') {
+      const speedRO = new ResizeObserver(function () { placeSpeedThumb(true); });
+      speedRO.observe(el.speed);
+    }
+    if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
+      document.fonts.ready.then(function () { placeSpeedThumb(true); });
+    }
+  }
 
   // ---- Уведомления ----
   function toast(text, ms) {
@@ -489,8 +504,10 @@
     }
     return { tag: 'ожидание', dp: 'idle' };
   }
-  // Островок с треком в поле: виден, только когда симуляция идёт, звук включён
-  // и трек действительно играет. В паузе/при выключенном звуке сворачивается.
+  // Островок с треком в поле: виден, только когда симуляция идёт, звук включён,
+  // громкость музыки больше нуля и трек действительно играет. В паузе, при
+  // выключенном звуке или ползунке музыки на минимуме сворачивается — вместе
+  // с ним замирает и анимация плеера (пластинка, эквалайзер).
   // Название, ссылка и кнопки ‹ › следуют за текущим треком плейлиста.
   let islandTrackKey = '';
   function syncIslandTrack() {
@@ -515,7 +532,7 @@
     if (!el.island) return;
     syncIslandTrack();
     const on = sim.phase === 'running' && !sim.paused && !state.muted && !state.fatal &&
-      audio.started && audio.state === 'running' && !!audio.playing;
+      state.musicVolume > 0 && audio.started && audio.state === 'running' && !!audio.playing;
     if (on === state.islandOn) return;
     state.islandOn = on;
     el.island.classList.toggle('is-on', on);
@@ -616,17 +633,131 @@
       });
     }
   }
+  // Подложка активной скорости в #bh-speed («Starship»): ставит метеорит точно
+  // под активную кнопку. snap = true — без анимации (первый показ, ресайз,
+  // шрифты); fly = true — полёт с вытягиванием хвоста (смена скорости).
+  // На паузе и при prefers-reduced-motion метеорит просто переезжает/встаёт.
+  // --k (0 у 1× … 1 у 16×) задаёт длину хвоста, размер огня и скорость искр.
+  const SPEED_FLIGHT_MS = { 1: 540, 2: 470, 4: 390, 8: 320, 16: 260 };
+  const SPEED_RELIGHT_MS = 760;
+  let speedCur = { x: 0, w: 0 };
+  let speedRelightTimer = 0;
+  let speedFlight = null;
+  // Отложенное движение метеорита из setSpeed(): 2 — полёт, 1 — плавный
+  // переезд без полёта (на паузе), 0 — без изменений (снап).
+  let speedMovePending = 0;
+  function speedK(n) {
+    const i = SPEEDS.indexOf(n);
+    return i < 0 ? 0 : i / (SPEEDS.length - 1);
+  }
+  function stopSpeedRelight() {
+    clearTimeout(speedRelightTimer);
+    if (speedThumb) speedThumb.classList.remove('is-relight');
+  }
+  // Снятие паузы: метеорит стоит на месте, огонь возвращается с разгоном —
+  // хвост вытягивается, вспыхивает и опадает (0.76 с; при reduce — сразу).
+  function relightSpeed() {
+    if (!speedThumb) return;
+    stopSpeedRelight();
+    if (prefersReducedMotion()) return;
+    void speedThumb.offsetWidth;
+    speedThumb.classList.add('is-relight');
+    speedRelightTimer = setTimeout(function () {
+      if (speedThumb) speedThumb.classList.remove('is-relight');
+    }, SPEED_RELIGHT_MS + 40);
+  }
+  function applySpeedVars(x, w, k) {
+    speedThumb.style.setProperty('--thumb-x', x.toFixed(2) + 'px');
+    speedThumb.style.setProperty('--thumb-w', w.toFixed(2) + 'px');
+    speedThumb.style.setProperty('--k', k.toFixed(3));
+    speedThumb.style.setProperty('--spark-dur', (0.95 - 0.55 * k).toFixed(2) + 's');
+  }
+  function placeSpeedThumb(snap, fly) {
+    if (!speedThumb || !el.speed) return;
+    const active = el.speed.querySelector('button[data-speed].is-active');
+    if (!active) return;
+    const sp = Number(active.dataset.speed) || 1;
+    const k = speedK(sp);
+    // Хвост старше у высоких скоростей и выступает влево за кнопку: голова
+    // метеорита остаётся у правого края активного пункта.
+    const extra = Math.round(k * 24);
+    const gr = el.speed.getBoundingClientRect();
+    const br = active.getBoundingClientRect();
+    if (gr.width < 1 || br.width < 1) return;
+    const x = br.left - gr.left - el.speed.clientLeft - extra;
+    const w = br.width + extra;
+    const hasPrev = speedCur.w > 0;
+    const prevX = speedCur.x, prevW = speedCur.w;
+    const moved = !hasPrev || Math.abs(x - speedCur.x) > 0.01 || Math.abs(w - speedCur.w) > 0.01;
+    if (moved || !snap) stopSpeedRelight();
+    if (speedFlight) {
+      const old = speedFlight;
+      speedFlight = null;
+      try { if (old.anim) old.anim.cancel(); } catch (e) {}
+      speedThumb.classList.remove('is-flying');
+      speedThumb.classList.remove('is-snap');
+    }
+    if (fly && !snap && hasPrev && !prefersReducedMotion()) {
+      // Полёт: разгон, вытягивание хвоста (scaleX вокруг головы), лёгкий
+      // проскок мимо цели и торможение в выбранном пункте.
+      speedThumb.classList.add('is-snap');
+      applySpeedVars(x, w, k);
+      void speedThumb.offsetWidth;
+      const dur = SPEED_FLIGHT_MS[sp] || 380;
+      const dir = x >= prevX ? 1 : -1;
+      const over = dir * 7;
+      const midX = prevX + (x - prevX) * 0.58;
+      const midW = prevW + (w - prevW) * 0.6;
+      let anim = null;
+      speedThumb.classList.add('is-flying');
+      try {
+        anim = speedThumb.animate([
+          { transform: 'translateX(' + prevX.toFixed(2) + 'px) scaleX(1)', width: prevW.toFixed(2) + 'px', offset: 0 },
+          { transform: 'translateX(' + midX.toFixed(2) + 'px) scaleX(1.16)', width: midW.toFixed(2) + 'px', offset: 0.5 },
+          { transform: 'translateX(' + (x + over).toFixed(2) + 'px) scaleX(1.05)', width: w.toFixed(2) + 'px', offset: 0.82 },
+          { transform: 'translateX(' + x.toFixed(2) + 'px) scaleX(1)', width: w.toFixed(2) + 'px', offset: 1 }
+        ], { duration: dur, easing: 'cubic-bezier(0.3, 0.7, 0.3, 1)' });
+      } catch (e) { anim = null; }
+      const token = { anim: anim };
+      speedFlight = token;
+      const done = function () {
+        if (speedFlight !== token) return;
+        speedFlight = null;
+        speedThumb.classList.remove('is-flying');
+        speedThumb.classList.remove('is-snap');
+      };
+      if (anim) { anim.onfinish = done; anim.oncancel = done; }
+      else setTimeout(done, 0);
+      setTimeout(done, dur + 80);
+    } else if (snap || !hasPrev) {
+      speedThumb.classList.add('is-snap');
+      applySpeedVars(x, w, k);
+      void speedThumb.offsetWidth;
+      speedThumb.classList.remove('is-snap');
+    } else {
+      applySpeedVars(x, w, k);
+    }
+    speedCur.x = x; speedCur.w = w;
+    speedThumb.classList.add('is-ready');
+  }
   function syncControls() {
     if (!el.play) return;
     el.play.disabled = sim.phase !== 'running';
     el.play.textContent = sim.paused ? 'Продолжить' : 'Пауза';
     el.play.setAttribute('aria-pressed', sim.paused ? 'true' : 'false');
+    // На паузе метеорит скорости гаснет в холодный: is-paused на #bh-app.
+    if (el.app) el.app.classList.toggle('is-paused', sim.phase === 'running' && sim.paused);
     if (el.speed) {
       Array.prototype.forEach.call(el.speed.querySelectorAll('button[data-speed]'), function (b) {
         const on = Number(b.dataset.speed) === sim.timeScale;
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
+      const pending = speedMovePending;
+      speedMovePending = 0;
+      if (pending === 2) placeSpeedThumb(false, true);
+      else if (pending === 1) placeSpeedThumb(false, false);
+      else placeSpeedThumb(true, false);
     }
     if (typeof syncCanvasCursor === 'function') syncCanvasCursor();
     syncIsland();
@@ -673,7 +804,11 @@
   function setSpeed(n) {
     const v = Number(n);
     if (SPEEDS.indexOf(v) < 0) return false;
+    const changed = v !== sim.timeScale;
     sim.timeScale = v;
+    // На паузе метеорит не летит и не горит — просто переезжает к новому
+    // пункту; при обычной работе уходит в полёт с вытянутым хвостом.
+    if (changed) speedMovePending = (sim.phase === 'running' && sim.paused) ? 1 : 2;
     syncControls();
     state.hudAccum = 1;
     updateHud(0.2);
@@ -703,6 +838,7 @@
   function syncPauseState() {
     if (sim.phase !== 'running') { syncAudioSuspension(); return; }
     const want = simPauseWanted();
+    const wasPaused = sim.paused;
     if (sim.paused !== want) {
       sim.paused = want;
       forceFullScale();
@@ -717,6 +853,10 @@
     }
     syncAudioSuspension();
     syncControls();
+    // Снятие паузы (кнопка, закрытие настроек, возврат с карты): огонь
+    // метеорита возвращается с коротким разгоном. Запускаем после
+    // syncControls(), потому что placeSpeedThumb() сбрасывает прошлый relight.
+    if (wasPaused && !sim.paused) relightSpeed();
     state.hudAccum = 1;
     updateHud(0.2);
   }
@@ -1037,10 +1177,17 @@
   function syncSoundUI() {
     if (!el.sound) return;
     const supported = audio.supported;
+    const on = !state.muted && supported;
+    const label = !supported ? 'Звук недоступен' : (state.muted ? 'Звук: выкл' : 'Звук: вкл');
     el.sound.disabled = !supported;
-    el.sound.textContent = !supported ? 'Звук недоступен' : (state.muted ? 'Звук: выкл' : 'Звук: вкл');
-    el.sound.setAttribute('aria-pressed', (!state.muted && supported) ? 'true' : 'false');
-    el.sound.classList.toggle('is-off', state.muted || !supported);
+    // Внутри кнопки — иконки динамика и подпись: пишем только в подпись,
+    // иначе textContent стёр бы SVG.
+    if (el.soundLabel) el.soundLabel.textContent = label;
+    else el.sound.textContent = label;
+    el.sound.title = !supported ? 'Звук недоступен' : (state.muted ? 'Включить звук' : 'Выключить звук');
+    el.sound.setAttribute('aria-pressed', on ? 'true' : 'false');
+    el.sound.classList.toggle('is-off', !on);
+    el.sound.classList.toggle('is-active', on);
     syncIsland();
   }
   function setMuted(m) {
@@ -1075,6 +1222,8 @@
     state.musicVolume = clamp(n, 0, 1);
     try { audio.setMusicVolume(state.musicVolume); } catch (e) {}
     syncVolumeUI();
+    // Ползунок музыки на минимуме прячет плеер-островок (и его анимацию).
+    syncIsland();
     return true;
   }
   function setEffectsVolume(v) {
