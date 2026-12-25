@@ -1,6 +1,20 @@
 {
   "posts": [
     {
+      "id": "fate-my28awsl",
+      "title": "Fate",
+      "description": "",
+      "category": "edits",
+      "type": "video",
+      "src": "content/media/fate-my28awsl.mp4",
+      "poster": "content/media/fate-my28awsl-poster.webp",
+      "originalSrc": "",
+      "tags": [],
+      "date": "2026-12-25",
+      "featured": false,
+      "external": ""
+    },
+    {
       "id": "feyt-edit-my17z5ir",
       "title": "Фэйт эдит",
       "description": "",
