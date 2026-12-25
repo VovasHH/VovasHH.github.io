@@ -1,6 +1,20 @@
 {
   "posts": [
     {
+      "id": "fate-my28c9xy",
+      "title": "Fate",
+      "description": "",
+      "category": "edits",
+      "type": "video",
+      "src": "content/media/fate-my28c9xy.mp4",
+      "poster": "content/media/fate-my28c9xy-poster.webp",
+      "originalSrc": "content/media/fate-my28c9xy-original.mp4",
+      "tags": [],
+      "date": "2026-12-25",
+      "featured": false,
+      "external": ""
+    },
+    {
       "id": "fate-my28awsl",
       "title": "Fate",
       "description": "",
