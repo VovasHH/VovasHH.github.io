@@ -6,7 +6,7 @@
 (function () {
   'use strict';
 
-  const COMMON = String.raw`
+  const COMMON_HEAD = String.raw`
 struct Globals {
   camPos: vec4f,   // xyz, tanHalfFov
   camRight: vec4f, // xyz, aspect
@@ -29,18 +29,6 @@ struct VOut {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
 };
-
-fn hash31(p: vec3f) -> f32 {
-  var q = fract(p * 0.1031);
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.x + q.y) * q.z);
-}
-
-fn hash33(p: vec3f) -> vec3f {
-  var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
-  q += dot(q, q.yxz + 33.33);
-  return fract((q.xxy + q.yzz) * q.zyx);
-}
 
 // Value-noise по 3D-текстуре: та же формула с smoothstep-весами, что и по
 // восьми hash31, но вместо арифметики углов — одна выборка текстуры. Координата
@@ -65,6 +53,24 @@ fn fbm(p0: vec3f, oct: i32) -> f32 {
     amp *= 0.52;
   }
   return sum;
+}
+
+`;
+
+  // Аналитическое небо (общее для сцены и запекания кубокарты): hash31/hash33,
+  // аналитический value-noise/fbm, звёзды, галактики и skyProc. Один экземпляр
+  // текста на оба шейдерных модуля (сцена и BAKE), чтобы копии не расходились.
+  const SKY_A = String.raw`
+fn hash31(p: vec3f) -> f32 {
+  var q = fract(p * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+fn hash33(p: vec3f) -> vec3f {
+  var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yxz + 33.33);
+  return fract((q.xxy + q.yzz) * q.zyx);
 }
 
 // Аналитический value-noise (как в main) и fbm для неба: рисунок облаков и
@@ -103,7 +109,9 @@ fn fbmA(p0: vec3f, oct: i32) -> f32 {
   }
   return sum;
 }
+`;
 
+  const COMMON_A = String.raw`
 fn aces(x: vec3f) -> vec3f {
   let a = x * (2.51 * x + 0.03);
   let b = x * (2.43 * x + 0.59) + 0.14;
@@ -202,7 +210,9 @@ fn photonRing(p0: vec3f, v0: vec3f, h2: f32, spin: f32, bright: f32,
   }
   return col * emis * shape;
 }
+`;
 
+  const SKY_B = String.raw`
 // Звёзды в ячейках сетки: у каждой звезды своя яркость (степенное
 // распределение — много слабых, мало ярких), радиус, цвет по температуре
 // (голубовато-белые → белые → жёлтые → оранжевые → красноватые) и мягкий
@@ -352,7 +362,9 @@ fn skyProc(dir: vec3f, oct: i32, detail: f32) -> vec3f {
   col += vec3f(0.95, 0.86, 0.76) * galaxyGlow(dir, ga2, vec3f(0.3, 1.0, 0.0), 0.42, 0.013, -0.50) * 0.040;
   return col;
 }
+`;
 
+  const COMMON_B = String.raw`
 // Турбулентность диска живёт ограниченное время. Два поколения со сдвигом по
 // фазе плавно сменяют друг друга, поэтому дифференциальное кеплеровское
 // вращение не накапливает закрутку: «пышные» волокна и сгустки сохраняются на
@@ -672,6 +684,10 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
 }
 `;
 
+  // SKY общий для сцены (COMMON) и запекания кубокарты (BAKE).
+  const SKY = SKY_A + SKY_B;
+  const COMMON = COMMON_HEAD + SKY + COMMON_A + COMMON_B;
+
   const VS = String.raw`
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> VOut {
   let x = f32((vi << 1u) & 2u) * 2.0 - 1.0;
@@ -905,205 +921,9 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
 }
 `;
 
-  const BAKE = String.raw`// Аналитический шум и небо из main (запекание кубокарты).
-fn hash31(p: vec3f) -> f32 {
-  var q = fract(p * 0.1031);
-  q += dot(q, q.yzx + 33.33);
-  return fract((q.x + q.y) * q.z);
-}
-
-fn hash33(p: vec3f) -> vec3f {
-  var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
-  q += dot(q, q.yxz + 33.33);
-  return fract((q.xxy + q.yzz) * q.zyx);
-}
-
-fn vnoise(p: vec3f) -> f32 {
-  let i = floor(p);
-  let f = fract(p);
-  let u = f * f * (3.0 - 2.0 * f);
-  let n000 = hash31(i + vec3f(0.0, 0.0, 0.0));
-  let n100 = hash31(i + vec3f(1.0, 0.0, 0.0));
-  let n010 = hash31(i + vec3f(0.0, 1.0, 0.0));
-  let n110 = hash31(i + vec3f(1.0, 1.0, 0.0));
-  let n001 = hash31(i + vec3f(0.0, 0.0, 1.0));
-  let n101 = hash31(i + vec3f(1.0, 0.0, 1.0));
-  let n011 = hash31(i + vec3f(0.0, 1.0, 1.0));
-  let n111 = hash31(i + vec3f(1.0, 1.0, 1.0));
-  let nx00 = mix(n000, n100, u.x);
-  let nx10 = mix(n010, n110, u.x);
-  let nx01 = mix(n001, n101, u.x);
-  let nx11 = mix(n011, n111, u.x);
-  let nxy0 = mix(nx00, nx10, u.y);
-  let nxy1 = mix(nx01, nx11, u.y);
-  return mix(nxy0, nxy1, u.z);
-}
-
-fn fbm(p0: vec3f, oct: i32) -> f32 {
-  var p = p0;
-  var amp = 0.5;
-  var sum = 0.0;
-  let o = clamp(oct, 1, 6);
-  for (var i = 0; i < 6; i = i + 1) {
-    if (i >= o) { break; }
-    sum += amp * vnoise(p);
-    p = p * 2.03 + vec3f(17.3, 9.1, 33.7);
-    amp *= 0.52;
-  }
-  return sum;
-}
-
-// Звёзды в ячейках сетки: у каждой звезды своя яркость (степенное
-// распределение — много слабых, мало ярких), радиус, цвет по температуре
-// (голубовато-белые → белые → жёлтые → оранжевые → красноватые) и мягкий
-// ореол у редких ярких «героев».
-fn starField(uv: vec2f, density: f32, seed: f32, sizeK: f32) -> vec3f {
-  let base = floor(uv);
-  let fuv = fract(uv);
-  var acc = vec3f(0.0);
-  for (var j = -1; j <= 1; j = j + 1) {
-    for (var k = -1; k <= 1; k = k + 1) {
-      let cell = base + vec2f(f32(k), f32(j));
-      let h = hash33(vec3f(cell, seed));
-      if (h.x > density) { continue; }
-      let center = vec2f(f32(k) + 0.5, f32(j) + 0.5) + (vec2f(h.y, h.z) - 0.5) * 0.66;
-      let d = length(fuv - center);
-      let rad = (0.013 + 0.027 * h.y * h.y) * sizeK;
-      let dd = d * d;
-      let rr = rad * rad;
-      let core = exp(-dd / rr);
-      let hero = smoothstep(0.84, 0.995, h.z);
-      let hz2 = h.z * h.z;
-      let bright = hz2 * h.z * 2.8 + 0.12;
-      let glow = 0.055 * exp(-dd / (rr * 5.0));
-      let t = fract(h.y * 5.17 + h.z * 3.71 + seed * 0.137);
-      var tint = mix(vec3f(0.64, 0.77, 1.00), vec3f(0.93, 0.95, 1.00), smoothstep(0.00, 0.28, t));
-      tint = mix(tint, vec3f(1.00, 0.92, 0.78), smoothstep(0.28, 0.58, t));
-      tint = mix(tint, vec3f(1.00, 0.74, 0.52), smoothstep(0.58, 0.84, t));
-      tint = mix(tint, vec3f(1.00, 0.58, 0.40), smoothstep(0.84, 1.00, t));
-      acc += tint * (core * (0.76 + 0.24 * core) + glow * (1.0 + 1.6 * hero)) * bright;
-      acc += tint * hero * 0.30 * exp(-dd / (rr * 22.0));
-    }
-  }
-  return acc;
-}
-
-fn starLayer(starUV: vec2f, scale: f32, density: f32, seed: f32, sizeK: f32) -> vec3f {
-  return starField(starUV * scale, density, seed, sizeK);
-}
-
-// Далёкая галактика: крошечный наклонный эллипс со слабым ядром в стороне от
-// центра c; axis задаёт плоскость диска (перпендикулярен c), ratio — сжатие.
-fn galaxyGlow(dir: vec3f, c: vec3f, axis: vec3f, ratio: f32, size: f32, tilt: f32) -> f32 {
-  let t1 = normalize(cross(axis, c));
-  let t2 = cross(c, t1);
-  let f0 = dot(dir, c);
-  let ok = step(0.05, f0);
-  let f = max(f0, 0.05);
-  var uv = vec2f(dot(dir, t1), dot(dir, t2)) / f;
-  let ct = cos(tilt);
-  let st = sin(tilt);
-  uv = vec2f(uv.x * ct - uv.y * st, uv.x * st + uv.y * ct);
-  let rr = (uv.x * uv.x) / (size * size) + (uv.y * uv.y) / (size * size * ratio * ratio);
-  return ok * (exp(-rr * 2.2) + 0.9 * exp(-rr * 12.0));
-}
-
-// Процедурное небо: тёмный холодный фон, наклонная полоса Млечного Пути с
-// облаками, тёплым балджем в центре Галактики, тёмными пылевыми разломами,
-// розовыми областями HII, слоями звёзд по цвету/яркости, парой шаровых
-// скоплений и далёких галактик. Всё в мировых координатах: небо закреплено в
-// мире и плавно плывёт при вращении камеры вокруг ЧД. oct/detail управляют
-// числом октав шума и мелких слоёв (на слабых устройствах дешевле).
-fn skyProc(dir: vec3f, oct: i32, detail: f32) -> vec3f {
-  var col = vec3f(0.00055, 0.00075, 0.0020);
-  // Координаты звёздных слоёв общие для всех слоёв: один atan2/asin/cos.
-  let starLon = atan2(dir.x, dir.z);
-  let starLat = asin(clamp(dir.y, -1.0, 1.0));
-  let starUV = vec2f(starLon * max(cos(starLat), 0.14), starLat);
-  // Галактический базис: gc — направление на центр Галактики (в кадре по
-  // умолчанию левее и выше ЧД), gn — полюс, gx — вдоль плоскости диска.
-  let gc = normalize(vec3f(-0.674, -0.094, -0.733));
-  let gn = normalize(vec3f(0.34, 0.84, -0.42));
-  let gx = normalize(cross(gn, gc));
-  let h = clamp(dot(dir, gn), -1.0, 1.0);
-  let lat2 = h * h;
-  let dc = dot(dir, gc);
-  let dx = dot(dir, gx);
-  let lon = atan2(dx, dc);
-  let latb = asin(h);
-  let gp = vec3f(dc, h, dx);
-  let disc = exp(-lat2 / 0.020);
-  let halo = exp(-lat2 / 0.085);
-  // Балдж в центре Галактики (l = 0, b = 0), вытянут вдоль плоскости:
-  // компактное яркое ядро (~3°), тёплый балдж (~8°) и слабое широкое гало.
-  let bx = lon * sqrt(max(1.0 - lat2, 0.0)) * 0.82;
-  let by = latb * 1.25;
-  let bd2 = bx * bx + by * by;
-  let bulge = exp(-bd2 / (2.0 * 0.125 * 0.125));
-  let bcore = exp(-bd2 / (2.0 * 0.048 * 0.048));
-  let bwide = exp(-bd2 / (2.0 * 0.34 * 0.34));
-  // Анизотропный шум: по широте сжатее, чем вдоль плоскости, — облака и
-  // пылевые прожилки вытягиваются вдоль галактического диска.
-  let q1 = vec3f(gp.x, gp.y * 1.9, gp.z);
-  let q2 = vec3f(gp.x, gp.y * 2.8, gp.z);
-  let n1 = fbm(q1 * 2.5 + vec3f(3.1, 1.7, 0.4), oct);
-  let n2 = fbm(q1 * 5.3 + vec3f(0.0, 5.2, 1.3), max(oct - 1, 1));
-  let n3 = fbm(q2 * 6.6 + vec3f(1.9, 0.3, 4.1), max(oct - 2, 2));
-  let rift = smoothstep(0.43, 0.63, n3) * exp(-lat2 / 0.013);
-  let riftCore = smoothstep(0.40, 0.62, 0.55 * n2 + 0.45 * n3) * exp(-lat2 / 0.007);
-  var riftFine = 0.0;
-  if (detail > 0.5) {
-    let n4 = fbm(q2 * 12.4 + vec3f(4.3, 2.1, 7.7), max(oct - 3, 2));
-    riftFine = smoothstep(0.46, 0.66, n4) * exp(-lat2 / 0.008);
-  }
-  let dustK = (1.0 - 0.86 * rift) * (1.0 - 0.42 * riftCore) * (1.0 - 0.62 * riftFine);
-  let dust2 = (1.0 - 0.70 * rift) * (1.0 - 0.62 * riftFine);
-  // Облака Млечного Пути: холодные снаружи, тёплые и плотнее к балджу.
-  let clouds = smoothstep(0.26, 0.78, 0.60 * n1 + 0.40 * n2);
-  let cloud = disc * (0.22 + 0.95 * clouds);
-  let warm = clamp(bcore * 1.20 + bulge * 0.35 + 0.18 * n2, 0.0, 1.0);
-  let mwCol = mix(vec3f(0.14, 0.19, 0.36), vec3f(0.60, 0.48, 0.33), warm);
-  col += mwCol * cloud * dustK * (0.32 + 0.18 * bulge);
-  col += vec3f(0.06, 0.09, 0.19) * halo * (0.25 + 0.75 * n1) * 0.16;
-  // Тёплый балдж/ядро с неоднородной фактурой и пылевыми полосами поверх.
-  let tex = 0.55 + 0.75 * (0.55 * n1 + 0.45 * n2);
-  var bulgeCol = vec3f(1.50, 0.84, 0.42) * (bulge * 0.30 + bcore * 0.58 + bwide * 0.022) * tex;
-  bulgeCol *= (1.0 - 0.72 * rift) * (1.0 - 0.50 * riftCore) * (1.0 - 0.45 * riftFine);
-  col += bulgeCol;
-  // Розоватая дымка областей HII вдоль диска.
-  let hii = smoothstep(0.55, 0.70, 0.55 * n2 + 0.45 * n3) * smoothstep(0.30, 0.72, n1) * disc * dust2;
-  col += vec3f(0.85, 0.28, 0.30) * hii * (0.060 + 0.040 * bulge);
-  // Тёплая пылевая подсветка у плоскости.
-  col += vec3f(0.26, 0.14, 0.22) * exp(-lat2 / 0.012) * smoothstep(0.42, 0.85, n2) * dust2 * 0.075;
-  // Звёзды: россыпь по всему небу + сгущение к диску (и меньше в пылевых
-  // разломах), разные масштабы, яркости и цвета.
-  let starBand = disc * (1.0 - 0.60 * rift) * (1.0 - 0.35 * riftCore);
-  col += starLayer(starUV, 9.0, 0.19, 1.0, 0.92) * 1.18;
-  col += starLayer(starUV, 23.0, 0.13, 7.0, 1.10) * 0.86;
-  col += starLayer(starUV, 51.0, 0.075, 13.0, 1.32) * 0.58;
-  col += starLayer(starUV, 37.0, 0.15, 29.0, 1.12) * (0.10 + 3.1 * starBand) * 0.62;
-  if (detail > 0.5) {
-    col += starLayer(starUV, 71.0, 0.10, 41.0, 1.12) * (0.12 + 2.2 * starBand) * 0.46;
-  }
-  // Пара шаровых скоплений в гало Галактики.
-  let d1 = acos(clamp(dot(dir, normalize(vec3f(0.054, 0.140, -0.988))), -1.0, 1.0));
-  let d2 = acos(clamp(dot(dir, normalize(vec3f(-0.713, -0.520, -0.478))), -1.0, 1.0));
-  let u1 = d1 / 0.0055;
-  let v1 = d1 / 0.0150;
-  let u2 = d2 / 0.0065;
-  let v2 = d2 / 0.0180;
-  let gran = 0.55 + 0.45 * (0.55 * n2 + 0.45 * n3);
-  col += vec3f(0.95, 0.86, 0.70) * (exp(-u1 * u1) * 0.090 + exp(-v1 * v1) * 0.022 +
-                                  exp(-u2 * u2) * 0.075 + exp(-v2 * v2) * 0.018) * gran;
-  // Две далёкие слабые галактики в тёмных углах кадра по умолчанию.
-  let ga1 = normalize(vec3f(0.164, -0.435, -0.883));
-  let ga2 = normalize(vec3f(0.206, -0.114, -0.973));
-  col += vec3f(0.80, 0.84, 1.00) * galaxyGlow(dir, ga1, vec3f(0.0, 1.0, 0.2), 0.36, 0.020, 0.85) * 0.050;
-  col += vec3f(0.95, 0.86, 0.76) * galaxyGlow(dir, ga2, vec3f(0.3, 1.0, 0.0), 0.42, 0.013, -0.50) * 0.040;
-  return col;
-}
-// Запекание неба: 6 граней HDR-кубокарты (RGBA16F). Uniform: (oct, detail, face, 0).
-// Выбор грани и направление — по правилам кубической карты (OpenGL/WebGPU).
+  // Запекание неба в 6 граней HDR-кубокарты (RGBA16F). Uniform: (oct, detail, face, 0).
+  // Небо берётся из общего чанка SKY — того же, что в шейдере сцены.
+  const BAKE = SKY + String.raw`
 @group(0) @binding(0) var<uniform> B: vec4f;
 
 struct BakeOut {
