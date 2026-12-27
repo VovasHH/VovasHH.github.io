@@ -70,10 +70,31 @@
   // Инерция камеры: после отпускания цель продолжает вращаться с трением, а
   // плавный вид догоняет её с задержкой — камера ощущается тяжёлой и не
   // встаёт колом в момент отпускания.
-  const FOLLOW = 17.0;        // скорость подтягивания вида, 1/с
   const FOLLOW_DIST = 9.0;    // плавность зума, 1/с
-  const FRICTION_BASE = 3.6;  // базовое трение инерции, 1/с (e-fold ~0.28 с)
-  const MAX_VTHETA = 3.2, MAX_VPHI = 2.2; // предельные угловые скорости, рад/с
+  // Общая механика вращения ЧД и карты. Пределы наклона задаёт сама сцена.
+  const rotation = {
+    yaw: dx => -dx * 0.006,
+    pitch: dy => dy * 0.0045,
+    follow: dt => 1 - Math.exp(-dt * 17),
+    decay: (dt, k) => Math.exp(-dt * (k > 0.001 ? 3.6 / k : 1000)),
+    sample(g, t, theta, phi) {
+      g.samples.push({ t, theta, phi });
+      while (g.samples.length > 2 && t - g.samples[0].t > 140) g.samples.shift();
+    },
+    // Угловая скорость за последние ~140 мс. Пауза перед отпусканием гасит бросок.
+    release(samples, now) {
+      if (samples.length < 2) return null;
+      const last = samples[samples.length - 1];
+      if (now - last.t >= 110) return null;
+      const first = samples.find(s => last.t - s.t >= 24) || samples[0];
+      const span = (last.t - first.t) / 1000;
+      if (span < 0.008) return null;
+      return {
+        theta: clamp((last.theta - first.theta) / span, -3.2, 3.2),
+        phi: clamp((last.phi - first.phi) / span, -2.2, 2.2)
+      };
+    }
+  };
   const camT = { theta: CAM_DEFAULT.theta, phi: CAM_DEFAULT.phi, dist: CAM_DEFAULT.dist };
   const cam = { theta: CAM_DEFAULT.theta, phi: CAM_DEFAULT.phi, dist: CAM_DEFAULT.dist };
   let vTheta = 0, vPhi = 0; // угловая скорость цели камеры после отпускания
@@ -1037,7 +1058,8 @@
         try {
           // Размер кадра — как у вьюпорта карты (stage), чтобы на Z→1 кадр
           // совпал с обычным видом карты.
-          const v = { zoom: zoom, ax: ax, ay: ay, tx: px, ty: py, rot: rot, tilt: tilt };
+          const v = { zoom: zoom, ax: ax, ay: ay, tx: px, ty: py, rot: rot, tilt: tilt,
+            pitch: anchor.pitch, distance: anchor.distance };
           if (w > 1 && h > 1) { v.w = w; v.h = h; }
           return ctrl.renderView(v);
         } catch (e) { return null; }
@@ -1379,16 +1401,14 @@
       camT.theta += vTheta * dt;
       camT.phi = stepPhi(camT.phi, vPhi * dt);
       if (camT.phi <= CAM_PHI_MIN || camT.phi >= CAM_PHI_MAX) vPhi = 0;
-      const k = inertiaK();
-      const friction = k > 0.001 ? FRICTION_BASE / k : 1000;
-      const decay = Math.exp(-dt * friction);
+      const decay = rotation.decay(dt, inertiaK());
       vTheta *= decay;
       vPhi *= decay;
       if (Math.abs(vTheta) < 0.002) vTheta = 0;
       if (Math.abs(vPhi) < 0.002) vPhi = 0;
       if (Math.abs(camT.theta) > 2000) { camT.theta %= TAU; cam.theta %= TAU; }
     }
-    const follow = 1 - Math.exp(-dt * FOLLOW);
+    const follow = rotation.follow(dt);
     const followDist = 1 - Math.exp(-dt * FOLLOW_DIST);
     cam.theta += (camT.theta - cam.theta) * follow;
     cam.phi += (camT.phi - cam.phi) * follow;
@@ -1495,7 +1515,7 @@
     vTheta = 0; vPhi = 0;
     gesture = {
       type: 'camera', id: id, lastX: x, lastY: y,
-      samples: [{ t: now, theta: camT.theta, phi: camT.phi }], lastT: now
+      samples: [{ t: now, theta: camT.theta, phi: camT.phi }]
     };
   }
   // Отпускание: средняя скорость цели за последние ~140 мс раскручивает
@@ -1505,18 +1525,10 @@
     if (!g || cancelled) return;
     if (sim.phase === 'running' && sim.paused) return;
     if (inertiaK() <= 0.001) return;
-    const samples = g.samples || [];
-    if (samples.length < 2) return;
-    const last = samples[samples.length - 1];
-    if (now - g.lastT >= 110) return;
-    let first = samples[0];
-    for (let i = 0; i < samples.length - 1; i++) {
-      if (last.t - samples[i].t >= 24) { first = samples[i]; break; }
-    }
-    const span = (last.t - first.t) / 1000;
-    if (span < 0.008) return;
-    vTheta = clamp((last.theta - first.theta) / span, -MAX_VTHETA, MAX_VTHETA);
-    vPhi = clamp((last.phi - first.phi) / span, -MAX_VPHI, MAX_VPHI);
+    const velocity = rotation.release(g.samples, now);
+    if (!velocity) return;
+    vTheta = velocity.theta;
+    vPhi = velocity.phi;
     if (camT.phi <= CAM_PHI_MIN && vPhi < 0) vPhi = 0;
     if (camT.phi >= CAM_PHI_MAX && vPhi > 0) vPhi = 0;
   }
@@ -1553,16 +1565,14 @@
     if (gesture && gesture.id === e.pointerId && gesture.type === 'camera') {
       const dx = e.clientX - gesture.lastX, dy = e.clientY - gesture.lastY;
       gesture.lastX = e.clientX; gesture.lastY = e.clientY;
-      camT.theta -= dx * 0.006;
-      camT.phi = stepPhi(camT.phi, dy * 0.0045);
+      camT.theta += rotation.yaw(dx);
+      camT.phi = stepPhi(camT.phi, rotation.pitch(dy));
       const now = performance.now();
       if (Math.abs(camT.theta) > 2000) {
         camT.theta %= TAU; cam.theta %= TAU;
         gesture.samples.length = 0;
       }
-      gesture.samples.push({ t: now, theta: camT.theta, phi: camT.phi });
-      while (gesture.samples.length > 2 && now - gesture.samples[0].t > 140) gesture.samples.shift();
-      gesture.lastT = now;
+      rotation.sample(gesture, now, camT.theta, camT.phi);
       markDirty();
     }
   }
@@ -2000,6 +2010,7 @@
       quality: function () { return state.resolvedQuality; },
       fpsCap: function () { return state.fpsCap; },
       coarse: coarseDevice,
+      rotation: rotation,
       inertia: function () { return state.inertia; },
       force2d: params.get('map') === '2d',
       onMotion: function (m) { try { audio.sfxMap(m); } catch (e) {} },

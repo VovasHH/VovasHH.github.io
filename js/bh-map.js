@@ -7,16 +7,17 @@
 // по инерции (тот же ползунок, что у камеры), вид плавно догоняет её. Параллакса
 // от указателя нет: маркеры «Чёрная дыра — вы здесь» и «Солнечная система» —
 // DOM-кнопки на проекции диска и двигаются только с вращением/наклоном.
-// Авто-вращение медленное, замирает на hover / focus / drag и при
-// prefers-reduced-motion.
+// После поворота или зума вид удерживается до сброса. Колесо и щипок
+// меняют дистанцию камеры независимо от наклона.
 // Контекст отрисовки создаётся лениво при первом prepare()/open(), а не при загрузке.
 (function () {
   'use strict';
 
   const TAU = Math.PI * 2;
-  const BASE_TILT = 0.42;      // наклон диска (сжатие по вертикали)
-  const MIN_TILT = 0.2;
-  const MAX_TILT = 0.7;
+  const BASE_TILT = 0.47;      // синус угла подъёма камеры над диском
+  const BASE_PITCH = Math.asin(BASE_TILT);
+  const BASE_DIST = 2.85, MIN_DIST = 1.28, MAX_DIST = 6.6; // в радиусах диска
+  const ROLL = -0.12;
   const ROT_SPEED = 0.045;     // рад/с: медленное авто-вращение спирали
   const SUN_R = 0.62;          // радиус орбиты Солнца в долях радиуса диска
   const BH_R = 0.46;           // радиус ЧД в другом спиральном рукаве (не в центре)
@@ -25,11 +26,6 @@
   const ARM_R0 = 0.1;
   const MINOR_R0 = 0.2;
   const BAR_ANGLE = ARM_BASE + 0.95;
-  // Камера галактики как у ЧД: после отпускания цель катится с трением, а вид
-  // плавно догоняет её (те же константы, что у камеры в js/game.js).
-  const FOLLOW = 17.0;         // скорость подтягивания вида, 1/с
-  const FRICTION_BASE = 3.6;   // базовое трение инерции, 1/с
-  const MAX_VROT = 4.0, MAX_VTILT = 2.5; // предельные угловые скорости, рад/с
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function mulberry32(a) {
@@ -237,7 +233,7 @@
     bh: { angle: BH_ANGLE, r: BH_R },
     sun: { angle: SUN_ANGLE, r: SUN_R }
   };
-  const INFO_DEFAULT = 'Тяни карту, чтобы вращать и наклонять Галактику. Наведи на маркер или нажми на него — вращение остановится.';
+  const INFO_DEFAULT = 'Тяни карту для вращения. Колесо или щипок меняют расстояние до Галактики.';
   const INFO_MARKER = {
     bh: 'Чёрная дыра — вы здесь. Симуляция идёт у этой чёрной дыры в одном из спиральных рукавов Галактики, в стороне от центра.',
     sun: 'Солнечная система. Наш дом на окраине спирального рукава — примерно в 26 тыс. световых лет от центра.'
@@ -245,10 +241,12 @@
 
   function create(opts) {
     opts = opts || {};
+    const rotation = opts.rotation; // общая с ЧД механика из game.js
     const root = opts.root || document.getElementById('bh-map');
     const stage = opts.stage || document.getElementById('bh-map-stage');
     let canvas = opts.canvas || document.getElementById('bh-map-canvas');
     const closeBtn = opts.closeBtn || document.getElementById('bh-map-close');
+    const resetBtn = root && root.querySelector('#bh-map-reset');
     const markers = {
       bh: opts.bh || document.getElementById('bh-map-bh'),
       sun: opts.sun || document.getElementById('bh-map-sun')
@@ -427,14 +425,35 @@
     let budgetPrevAt = 0;
     let lastRafAt = 0, rafPeriod = 0;
     let W = 2, H = 2, DPR = 1, cx = 1, cy = 1, R = 100, S = 1;
-    let rot = 0, rotT = 0, tilt = BASE_TILT, tiltTarget = BASE_TILT;
+    let rot = 0, rotT = 0, pitch = BASE_PITCH, pitchT = BASE_PITCH;
+    let distance = BASE_DIST, distanceT = BASE_DIST, manual = false;
+    const pointers = new Map();
+    let pinch = null;
     let vRot = 0, vTilt = 0;   // угловые скорости цели после отпускания
     let hover = false, dragging = false, focusMarker = false, forceDraw = true;
-    let drag = null;       // { id, x, y, lt, lastT, samples }
+    let drag = null;       // { id, x, y, samples }
     let active = '';       // выбранный маркер: '' | 'bh' | 'sun'
     let infoKey = '';      // какой текст сейчас в подписи
     const markerLast = { bh: '', sun: '' };
     const labelAbove = { bh: false, sun: false };
+    const labels = {
+      bh: markers.bh && markers.bh.querySelector('.bh-map-label'),
+      sun: markers.sun && markers.sun.querySelector('.bh-map-label')
+    };
+    const labelMargin = { bh: 0, sun: 0 };
+    let labelTop = 0, labelBottom = 0;
+    // Считываем размеры только на открытии и при смене размера окна.
+    // Во время подготовки варпа карта скрыта и размеров подписей ещё нет.
+    function measureLabels() {
+      if (root.hidden) return;
+      const bottom = closeBtn ? closeBtn.offsetTop + closeBtn.offsetHeight : 0;
+      const clearance = 23 + Math.max(labels.bh?.offsetHeight || 0, labels.sun?.offsetHeight || 0);
+      labelTop = bottom + clearance;
+      labelBottom = stage.clientHeight - (infoEl?.offsetHeight || 0) - 12 - clearance;
+      for (const kind of ['bh', 'sun']) {
+        labelMargin[kind] = (labels[kind]?.offsetWidth || 0) / 2 + 5;
+      }
+    }
     function inertiaK() {
       let v = opts.inertia;
       if (typeof v === 'function') { try { v = v(); } catch (e) { v = 1; } }
@@ -468,7 +487,10 @@
       const coarse = currentCoarse();
       const changed = w !== W || h !== H || dpr !== DPR || q !== lastQuality || coarse !== lastCoarse || !backend;
       // Смена размера/качества/DPI сбрасывает адаптивный множитель бюджета.
-      if (changed) resetBudgetAdapt();
+      if (changed) {
+        resetBudgetAdapt();
+        measureLabels();
+      }
       if (!changed && (backendKind !== 'gl' || budgetScale === lastBudgetScale)) return;
       W = w; H = h; DPR = dpr; lastQuality = q; lastCoarse = coarse;
       cx = w / 2; cy = h / 2;
@@ -499,8 +521,10 @@
       const cosR = Math.cos(rot), sinR = Math.sin(rot);
       const Xc = zv ? zv.ax * cosR - zv.ay * sinR : 0;
       const Yc = zv ? zv.ax * sinR + zv.ay * cosR : 0;
-      const rad = R * Z;
+      const rad = R * Z * BASE_DIST / distance;
+      const tilt = Math.sin(pitch);
       return {
+        tilt,
         ox: zv ? zv.tx - Xc * rad : cx,
         oy: zv ? zv.ty - Yc * rad * tilt : cy,
         rad: rad,
@@ -515,7 +539,7 @@
         const Y = p.x0 * sinA + p.y0 * cosA;
         p.X = X; p.Y = Y;
         p.sx = cam.ox + X * cam.rad;
-        p.sy = cam.oy + Y * cam.rad * tilt;
+        p.sy = cam.oy + Y * cam.rad * cam.tilt;
       }
     }
     function drawStars(pass, cam) {
@@ -546,47 +570,76 @@
       }
       ctx.globalAlpha = 1;
     }
-    function placeMarker(kind, x, y) {
+    function placeMarker(kind, point, other, above) {
       const btn = markers[kind];
       if (!btn) return;
-      const sx = Math.round(x * 10) / 10, sy = Math.round(y * 10) / 10;
-      const key = sx + ',' + sy;
+      const sx = Math.round(point.x * 10) / 10, sy = Math.round(point.y * 10) / 10;
+      const outside = sx < 6 || sx > W - 6 || sy < 6 || sy > H - 6;
+      if (btn.hidden !== outside) btn.hidden = outside;
+      if (outside) return;
+      const close = Math.hypot(sx - other.x, sy - other.y) < 44;
+      const crowded = above ? sy < labelTop : sy > labelBottom;
+      const margin = labelMargin[kind];
+      // На коротких экранах переносим подпись к боковой стороне пина,
+      // если сверху кнопка возврата или снизу текст описания.
+      const side = crowded && Math.abs(sy - other.y) > 40 && Math.max(sx, W - sx) >= 2 * margin + 6;
+      const key = sx + ',' + sy + ',' + above + ',' + side + ',' + close;
       if (markerLast[kind] === key) return;
       markerLast[kind] = key;
       btn.style.left = sx + 'px';
       btn.style.top = sy + 'px';
+      btn.classList.toggle('is-close', close);
+      setLabelAbove(kind, above);
+      if (labels[kind]) {
+        const shift = side ? (sx < W / 2 ? 1 : -1) * (margin + 9) : clamp(sx, margin, W - margin) - sx;
+        labels[kind].style.marginLeft = shift ? shift + 'px' : '';
+        labels[kind].style.top = side ? '50%' : '';
+        labels[kind].style.bottom = side ? 'auto' : '';
+        labels[kind].style.transform = side ? 'translate(-50%, -50%)' : '';
+      }
     }
 
-    function placeMarkers() {
-      // Маркеры: ЧД — в одном из спиральных рукавов, Солнце — на окраине
-      // другого рукава; обе точки жёстко привязаны к диску и двигаются только
-      // вместе с его вращением и наклоном.
-      const bhA = BH_ANGLE + rot;
-      const bX = BH_R * Math.cos(bhA), bY = BH_R * Math.sin(bhA);
-      const sunA = SUN_ANGLE + rot;
-      const sX = SUN_R * Math.cos(sunA), sY = SUN_R * Math.sin(sunA);
-      placeMarker('bh', cx + bX * R, cy + bY * R * tilt);
-      placeMarker('sun', cx + sX * R, cy + sY * R * tilt);
-      // Подписи всегда с противоположных сторон пинов и не перекрывают друг друга.
-      const sunAbove = sY < 0;
-      setLabelAbove('bh', !sunAbove);
-      setLabelAbove('sun', sunAbove);
-    }
-
-    // WebGL2-галактика: 3D-частицы проецируются ортографической камерой точно
-    // так же, как 2D-слои (наклон диска = sin угла подъёма), поэтому DOM-маркеры
-    // остаются на своих местах в обоих режимах.
-    function drawGL() {
-      const cam = {
-        rot: rot,
-        cosRot: Math.cos(rot), sinRot: Math.sin(rot),
-        tilt: tilt, cosTilt: Math.sqrt(Math.max(0, 1 - tilt * tilt)),
-        W: W, H: H, R: R, pxg: 0, pyg: 0
+    // Одна камера для звёзд, маркеров и варпа. В Canvas 2D сохраняем
+    // ортографическую проекцию и прежний размер диска.
+    function camera(w, h, elevation, rotation, dist) {
+      const gl = backendKind === 'gl';
+      const radius = gl ? Math.min(w * 0.385, h * 0.65) : Math.max(40, Math.min(w * 0.42, h * 0.46));
+      return {
+        W: w, H: h, R: radius * BASE_DIST / dist, rot: rotation, cosRot: Math.cos(rotation), sinRot: Math.sin(rotation),
+        tilt: Math.sin(elevation), cosTilt: Math.cos(elevation), perspective: gl ? 1 / dist : 0,
+        rollX: gl ? Math.cos(ROLL) : 1, rollY: gl ? Math.sin(ROLL) : 0,
+        // На узкой карте кнопка возврата занимает вторую строку заголовка.
+        ox: w / 2, oy: h / 2 + (gl && w < 440 && h > w ? 16 : 0)
       };
-      if (zoomView) {
+    }
+
+    // Координаты в CSS-пикселях, Y вниз. Для точек в плоскости z=0
+    // знаменатель перспективы тот же, что в вершинном шейдере VS_POINT.
+    function projectDisc(c, x, y) {
+      const X = x * c.cosRot - y * c.sinRot;
+      const Y = x * c.sinRot + y * c.cosRot;
+      const scale = c.R / (1 - c.perspective * Y * c.cosTilt);
+      return {
+        x: c.ox + (X * c.rollX - Y * c.tilt * c.rollY) * scale,
+        y: c.oy + (X * c.rollY + Y * c.tilt * c.rollX) * scale
+      };
+    }
+
+    function placeMarkers(cam) {
+      const c = cam || camera(W, H, pitch, rot, distance);
+      const bh = projectDisc(c, BH_R * Math.cos(BH_ANGLE), BH_R * Math.sin(BH_ANGLE));
+      const sun = projectDisc(c, SUN_R * Math.cos(SUN_ANGLE), SUN_R * Math.sin(SUN_ANGLE));
+      placeMarker('bh', bh, sun, bh.y <= sun.y);
+      placeMarker('sun', sun, bh, sun.y < bh.y);
+    }
+
+    function drawGL() {
+      const cam = camera(W, H, pitch, rot, distance);
+      if (zoomView && zoomView.anchored) {
         cam.zoom = zoomView.zoom;
-        cam.ax = zoomView.ax; cam.ay = zoomView.ay;
-        cam.tx = zoomView.tx; cam.ty = zoomView.ty;
+        const anchor = projectDisc(cam, zoomView.ax, zoomView.ay);
+        cam.ox = zoomView.tx - (anchor.x - cam.ox) * zoomView.zoom;
+        cam.oy = zoomView.ty - (anchor.y - cam.oy) * zoomView.zoom;
       }
       let ok = false;
       try { ok = backend.draw(cam); } catch (e) { ok = false; }
@@ -597,7 +650,7 @@
         if (ctx) draw2d();
         return;
       }
-      if (!zoomView) placeMarkers();
+      if (!zoomView) placeMarkers(cam);
     }
 
     function draw() {
@@ -612,6 +665,7 @@
       ctx.globalAlpha = 1;
       const cosR = Math.cos(rot), sinR = Math.sin(rot);
       const cam = camVals();
+      const tilt = cam.tilt;
 
       // Дальний фон: звёзды экрана.
       const bg = galaxy.bg;
@@ -759,10 +813,48 @@
       if (stage.classList) stage.classList.toggle('is-dragging', on);
     }
     function cancelDrag() {
+      const ids = Array.from(pointers.keys());
+      pointers.clear();
+      pinch = null;
+      for (const id of ids) {
+        try { stage.releasePointerCapture(id); } catch (e) {}
+      }
       drag = null; dragging = false; vRot = 0; vTilt = 0;
       setDraggingClass(false);
       hover = false;
       forceDraw = true;
+    }
+    function resetCamera() {
+      cancelDrag();
+      manual = false;
+      active = '';
+      syncMarkerUI();
+      setInfo('');
+      rotT = 0; pitchT = BASE_PITCH; distanceT = BASE_DIST;
+      // Ближайший эквивалент угла: сброс не прокручивает прошлые обороты.
+      rot -= TAU * Math.round(rot / TAU);
+      pitch -= TAU * Math.round((pitch - BASE_PITCH) / TAU);
+      if (reduceMotion) { rot = rotT; pitch = pitchT; distance = distanceT; }
+    }
+    if (resetBtn) resetBtn.addEventListener('click', resetCamera);
+    function changeDistance(value) {
+      distanceT = clamp(value, MIN_DIST, MAX_DIST);
+      manual = true;
+      forceDraw = true;
+    }
+    stage.addEventListener('wheel', function (e) {
+      if (!isOpen || !e.deltaY) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 18 : e.deltaMode === 2 ? H : 1;
+      changeDistance(distanceT * Math.exp(clamp(e.deltaY * unit, -180, 180) * 0.0016));
+    }, { passive: false });
+    function fingerSpan() {
+      const [a, b] = pointers.values();
+      return Math.max(4, Math.hypot(a.x - b.x, a.y - b.y));
+    }
+    function beginDrag(id, p) {
+      const now = performance.now();
+      drag = { id, x: p.x, y: p.y, samples: [{ t: now, theta: rotT, phi: pitchT }] };
     }
     stage.addEventListener('pointerenter', function (e) {
       if (!isOpen) return;
@@ -778,13 +870,13 @@
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       const t = e.target;
       if (t && t.closest && t.closest('button, a')) return;
-      const now = performance.now();
-      // Новая сессия вращения одним указателем: история движения для броска
-      // начинается с текущей цели, прежний разгон гасится.
-      drag = {
-        id: e.pointerId, x: e.clientX, y: e.clientY, lt: now, lastT: now,
-        samples: [{ t: now, rot: rotT, tilt: tiltTarget }]
-      };
+      if (pointers.size >= 2) return;
+      const p = { x: e.clientX, y: e.clientY };
+      pointers.set(e.pointerId, p);
+      if (pointers.size === 2) {
+        drag = null;
+        pinch = { span: fingerSpan(), distance: distanceT };
+      } else beginDrag(e.pointerId, p);
       dragging = true;
       vRot = 0; vTilt = 0;
       setDraggingClass(true);
@@ -792,23 +884,32 @@
       e.preventDefault();
     });
     stage.addEventListener('pointermove', function (e) {
-      if (!isOpen) return;
+      if (!isOpen || !pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch) {
+        changeDistance(pinch.distance * pinch.span / fingerSpan());
+        e.preventDefault();
+        return;
+      }
       if (!drag || drag.id !== e.pointerId) return;
       const now = performance.now();
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       drag.x = e.clientX; drag.y = e.clientY;
-      if (dx || dy) {
-        rotT += dx * 0.0055;
-        tiltTarget = clamp(tiltTarget + dy * 0.0022, MIN_TILT, MAX_TILT);
-        if (Math.abs(rotT) > 2000) { rotT %= TAU; rot %= TAU; drag.samples.length = 0; }
-        drag.lastT = now;
-        drag.samples.push({ t: now, rot: rotT, tilt: tiltTarget });
-        while (drag.samples.length > 2 && now - drag.samples[0].t > 140) drag.samples.shift();
-      }
+      if (dx || dy) manual = true;
+      rotT += rotation.yaw(dx);
+      pitchT += rotation.pitch(dy);
+      rotation.sample(drag, now, rotT, pitchT);
       forceDraw = true;
       e.preventDefault();
     });
     function endDrag(e, cancelled) {
+      if (!pointers.delete(e.pointerId)) return;
+      if (pinch) {
+        pinch = null;
+        const [id, point] = pointers.entries().next().value;
+        beginDrag(id, point);
+        return;
+      }
       if (!drag || drag.id !== e.pointerId) return;
       const wasMouse = e.pointerType === 'mouse';
       const now = performance.now();
@@ -818,25 +919,14 @@
       vRot = 0; vTilt = 0;
       setDraggingClass(false);
       try { stage.releasePointerCapture(e.pointerId); } catch (err) {}
-      // Отпускание: средняя скорость цели за последние ~140 мс раскручивает
-      // галактику дальше (как камеру у ЧД). Пауза перед отпусканием, отмена
-      // жеста, reduced-motion или нулевая инерция — без броска.
-      const k = inertiaK();
-      if (!cancelled && !reduceMotion && k > 0.001) {
-        const samples = g.samples || [];
-        const last = samples.length ? samples[samples.length - 1] : null;
-        if (samples.length >= 2 && last && now - g.lastT < 110) {
-          let first = samples[0];
-          for (let i = 0; i < samples.length - 1; i++) {
-            if (last.t - samples[i].t >= 24) { first = samples[i]; break; }
-          }
-          const span = (last.t - first.t) / 1000;
-          if (span >= 0.008) {
-            vRot = clamp((last.rot - first.rot) / span, -MAX_VROT, MAX_VROT);
-            vTilt = clamp((last.tilt - first.tilt) / span, -MAX_VTILT, MAX_VTILT);
-            if ((tiltTarget <= MIN_TILT && vTilt < 0) || (tiltTarget >= MAX_TILT && vTilt > 0)) vTilt = 0;
-          }
-        }
+      if (!cancelled && !reduceMotion && inertiaK() > 0.001) {
+        const velocity = rotation.release(g.samples, now);
+        if (velocity) { vRot = velocity.theta; vTilt = velocity.phi; }
+      }
+      // Точное ребро доступно без подбора угла с субпиксельной точностью.
+      if (Math.abs(vTilt) < 0.15 && Math.abs(Math.sin(pitchT)) < 0.018) {
+        pitchT = Math.round(pitchT / Math.PI) * Math.PI;
+        vTilt = 0;
       }
       hover = !!(wasMouse && pointInside(e));
       forceDraw = true;
@@ -844,7 +934,7 @@
     stage.addEventListener('pointerup', function (e) { endDrag(e, false); });
     stage.addEventListener('pointercancel', function (e) { endDrag(e, true); });
     stage.addEventListener('lostpointercapture', function (e) {
-      if (drag && drag.id === e.pointerId) cancelDrag();
+      if (pointers.has(e.pointerId)) endDrag(e, true);
     });
     window.addEventListener('blur', function () { if (isOpen) cancelDrag(); });
 
@@ -903,35 +993,33 @@
       let dt = (now - last) / 1000;
       last = now;
       if (!(dt > 0)) dt = 0;
-      if (dt > 0.06) dt = 0.06;
-      const prevRot = rot, prevTilt = tilt;
+      if (dt > 0.1) dt = 0.1;
+      const prevRot = rot, prevPitch = pitch, prevDist = distance;
       // Инерция после отпускания: цель катится с трением, вид догоняет её с
       // задержкой — галактика не встаёт колом в момент отпускания.
       if (!dragging && (vRot !== 0 || vTilt !== 0)) {
         rotT += vRot * dt;
-        tiltTarget = clamp(tiltTarget + vTilt * dt, MIN_TILT, MAX_TILT);
-        if (tiltTarget <= MIN_TILT || tiltTarget >= MAX_TILT) vTilt = 0;
-        const k = inertiaK();
-        const friction = k > 0.001 ? FRICTION_BASE / k : 1000;
-        const decay = Math.exp(-dt * friction);
+        pitchT += vTilt * dt;
+        const decay = rotation.decay(dt, inertiaK());
         vRot *= decay; vTilt *= decay;
         if (Math.abs(vRot) < 0.002) vRot = 0;
         if (Math.abs(vTilt) < 0.002) vTilt = 0;
-        if (Math.abs(rotT) > 2000) { rotT %= TAU; rot %= TAU; }
       }
-      const paused = dragging || hover || focusMarker || reduceMotion;
+      const paused = manual || dragging || hover || focusMarker || active || reduceMotion;
       if (!paused) rotT += ROT_SPEED * dt;
-      const follow = 1 - Math.exp(-dt * FOLLOW);
+      const follow = reduceMotion ? 1 : rotation.follow(dt);
       rot += (rotT - rot) * follow;
-      tilt += (tiltTarget - tilt) * follow;
+      pitch += (pitchT - pitch) * follow;
+      const zoomFollow = reduceMotion ? 1 : 1 - Math.exp(-dt * (dragging ? 32 : 17));
+      distance += (distanceT - distance) * zoomFollow;
       if (Math.abs(rotT - rot) < 1e-4) rot = rotT;
-      if (Math.abs(tiltTarget - tilt) < 1e-4) tilt = tiltTarget;
-      const settling = Math.abs(rotT - rot) > 1e-4 || Math.abs(tiltTarget - tilt) > 1e-4;
-      if (!paused || vRot !== 0 || vTilt !== 0 || settling || forceDraw) {
+      if (Math.abs(pitchT - pitch) < 1e-4) pitch = pitchT;
+      if (Math.abs(distanceT - distance) < 1e-4) distance = distanceT;
+      if (rot !== prevRot || pitch !== prevPitch || distance !== prevDist || forceDraw) {
         forceDraw = false;
         draw();
       }
-      emitMotion(dt > 0 ? (rot - prevRot) / dt : 0, dt > 0 ? (tilt - prevTilt) / dt : 0);
+      emitMotion(dt > 0 ? (rot - prevRot) / dt : 0, dt > 0 ? (pitch - prevPitch) / dt : 0);
     }
 
     // Ленивая подготовка: размер окна известен из #bh-viewport ещё до показа
@@ -956,8 +1044,10 @@
       isOpen = true;
       resetBudgetAdapt();
       root.hidden = false;
+      measureLabels();
       resize();
-      rot = 0; rotT = 0; tilt = BASE_TILT; tiltTarget = BASE_TILT;
+      rot = rotT = 0; pitch = pitchT = BASE_PITCH; distance = distanceT = BASE_DIST;
+      manual = false;
       vRot = 0; vTilt = 0;
       hover = false; dragging = false; focusMarker = false; drag = null;
       active = ''; infoKey = null;
@@ -991,8 +1081,7 @@
       if (!isOpen) return;
       isOpen = false;
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
-      drag = null; dragging = false; hover = false; focusMarker = false;
-      vRot = 0; vTilt = 0;
+      cancelDrag(); focusMarker = false;
       resetBudgetAdapt();
       lastRafAt = 0; rafPeriod = 0;
       setDraggingClass(false);
@@ -1026,17 +1115,14 @@
     function snapshot(w0, h0) {
       if (!ensureInit()) return null;
       const wasOpen = isOpen;
-      const prevRot = rot, prevRotT = rotT, prevTilt = tilt, prevTiltT = tiltTarget;
-      const prevVRot = vRot, prevVTilt = vTilt;
+      const prevRot = rot, prevPitch = pitch, prevDist = distance;
       isOpen = true;
-      rot = 0; rotT = 0; tilt = BASE_TILT; tiltTarget = BASE_TILT;
-      vRot = 0; vTilt = 0;
+      rot = 0; pitch = BASE_PITCH; distance = BASE_DIST;
       markerLast.bh = ''; markerLast.sun = '';
       resize(w0, h0);
       draw();
       const out = copyCanvas();
-      rot = prevRot; rotT = prevRotT; tilt = prevTilt; tiltTarget = prevTiltT;
-      vRot = prevVRot; vTilt = prevVTilt;
+      rot = prevRot; pitch = prevPitch; distance = prevDist;
       isOpen = wasOpen;
       if (wasOpen) { forceDraw = true; draw(); }
       return out;
@@ -1070,11 +1156,14 @@
       }
       const z = Number(view.zoom);
       const Z = clamp(isFinite(z) && z > 0 ? z : 1, 1, 8);
-      const prevRot = rot, prevTilt = tilt, prevZoom = zoomView;
+      const prevRot = rot, prevPitch = pitch, prevDist = distance, prevZoom = zoomView;
       if (isFinite(view.rot)) rot = Number(view.rot);
-      if (isFinite(view.tilt)) tilt = clamp(Number(view.tilt), MIN_TILT, MAX_TILT);
+      if (isFinite(view.pitch)) pitch = Number(view.pitch);
+      else if (isFinite(view.tilt)) pitch = Math.asin(clamp(Number(view.tilt), -1, 1));
+      if (isFinite(view.distance)) distance = clamp(Number(view.distance), MIN_DIST, MAX_DIST);
       zoomView = {
         zoom: Z,
+        anchored: Z !== 1 || isFinite(view.ax) || isFinite(view.ay) || isFinite(view.tx) || isFinite(view.ty),
         ax: isFinite(view.ax) ? Number(view.ax) : 0,
         ay: isFinite(view.ay) ? Number(view.ay) : 0,
         tx: isFinite(view.tx) ? Number(view.tx) : cx,
@@ -1083,7 +1172,8 @@
       try { draw(); } catch (e) {}
       zoomView = prevZoom;
       rot = prevRot;
-      tilt = prevTilt;
+      pitch = prevPitch;
+      distance = prevDist;
       return canvas;
     }
     // Якорь точки назначения для зума варпа: сейчас это маркер ЧД ('bh'),
@@ -1096,26 +1186,23 @@
       const fw = Number(w0), fh = Number(h0);
       const w = Math.max(2, (fw > 0 && isFinite(fw)) ? fw : W);
       const h = Math.max(2, (fh > 0 && isFinite(fh)) ? fh : H);
-      const rr = Math.max(40, Math.min(w * 0.42, h * 0.46));
-      const th = d.angle + (base ? 0 : rot);
-      const tl = base ? BASE_TILT : tilt;
-      // Вектор касательной к логарифмической спирали r(θ), сжатый по Y
-      // наклоном диска (для ориентации эффектов у точки назначения).
-      const tx = Math.cos(th) - Math.sin(th) / ARM_WIND;
-      const ty = Math.sin(th) + Math.cos(th) / ARM_WIND;
-      let angle = Math.atan2(ty * tl, tx);
+      const elevation = base ? BASE_PITCH : pitch;
+      const dist = base ? BASE_DIST : distance;
+      const cam = camera(w, h, elevation, base ? 0 : rot, dist);
+      const ax = d.r * Math.cos(d.angle), ay = d.r * Math.sin(d.angle);
+      const p = projectDisc(cam, ax, ay);
+      // Перспективная проекция прямой касательной к рукаву.
+      const tangent = projectDisc(cam, ax + 0.01 * (ax - ay / ARM_WIND), ay + 0.01 * (ay + ax / ARM_WIND));
+      let angle = Math.atan2(tangent.y - p.y, tangent.x - p.x);
       while (angle > Math.PI / 2) angle -= Math.PI;
       while (angle < -Math.PI / 2) angle += Math.PI;
       return {
         kind: key,
-        x: w / 2 + d.r * Math.cos(th) * rr,
-        y: h / 2 + d.r * Math.sin(th) * rr * tl,
-        ax: d.r * Math.cos(d.angle),
-        ay: d.r * Math.sin(d.angle),
+        x: p.x, y: p.y, ax: ax, ay: ay,
         angle: angle,
-        r: rr,
+        r: cam.R,
         discR: d.r,
-        tilt: tl,
+        tilt: cam.tilt, pitch: elevation, distance: dist,
         rot: base ? 0 : rot
       };
     }
@@ -1186,7 +1273,9 @@
       get quality() { return backend && backend.quality ? backend.quality : lastQuality; },
       get fpsCap() { return lastFpsCap; },
       get angle() { return rot; },
-      get tilt() { return tilt; }
+      get tilt() { return Math.sin(pitch); },
+      get pitch() { return pitch; },
+      get distance() { return distance; }
     };
     window.BHMap.last = api;
     return api;

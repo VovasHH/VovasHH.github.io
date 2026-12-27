@@ -2141,7 +2141,9 @@ body.bh-pseudo-lock { overflow: hidden; }
   letter-spacing: -0.01em;
   color: var(--text);
 }
-.bh-map-close { flex: 0 0 auto; pointer-events: auto; }
+.bh-map-actions { display: flex; gap: 8px; align-items: stretch; pointer-events: auto; }
+.bh-map-reset { padding: 0; width: 36px; display: grid; place-items: center; }
+.bh-map-marker[hidden] { display: none; }
 .bh-map-foot {
   position: absolute;
   left: 0;
@@ -2218,6 +2220,7 @@ body.bh-pseudo-lock { overflow: hidden; }
 }
 .bh-map-label strong { font-size: 12px; font-weight: 700; line-height: 1.25; }
 .bh-map-label span { font-size: 10.5px; font-weight: 600; line-height: 1.25; color: var(--text-2); }
+.bh-map-marker.is-close .bh-map-label { pointer-events: auto; }
 .bh-map-marker:hover .bh-map-pin,
 .bh-map-marker:focus-visible .bh-map-pin,
 .bh-map-marker.is-active .bh-map-pin {
@@ -2290,6 +2293,7 @@ body.bh-pseudo-lock { overflow: hidden; }
   .bh-map-heading .eyebrow { font-size: 10px; }
   .bh-map-title { font-size: 19px; }
   .bh-map-close { padding: 7px 11px; font-size: 12px; }
+  .bh-map-reset { padding: 0; }
   .bh-map-foot { padding: 24px 12px 11px; }
   .bh-map-note { font-size: 11.5px; line-height: 1.45; }
   .bh-map-label { top: calc(100% - 4px); padding: 4px 8px 5px; border-radius: 8px; }
