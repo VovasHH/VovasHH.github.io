@@ -342,7 +342,7 @@
     }
     function flightTo(target) {
       if(reduced() || !lastFrame) return null;
-      const {origin,distance,wide,cruise,phase}=lastFrame;
+      const {origin,distance,wide}=lastFrame;
       // При смене цели стартуем с уже показанного кадра. При обычном
       // старте продолжаем следить за движением исходного тела на орбите.
       const from=flight ? null : focus;
@@ -354,9 +354,7 @@
       const scaleChange=Math.abs(Math.log(distance/end));
       const cost=travel+.38*scaleChange;
       const duration=local ? clamp(.46+.115*cost,.46,.94) : clamp(.84+.108*cost,.84,1.85);
-      const power=local ? 0 : ease(clamp((cost-1.1)/3.3,0,1));
-      return {from,start:origin.slice(),distance,duration,t:0,arc:local?1.12:2.55,
-        power,initial:cruise,phase};
+      return {from,start:origin.slice(),distance,duration,t:0,arc:local?1.12:2.55};
     }
     function select(id) {
       if (id && !byId[id]) return false;
@@ -511,14 +509,7 @@
         origin=origin.map((v,i)=>mix(start[i],v,b/(a+b)));
         distance=Math.sinh(length)/(a+b);
       }
-      let cruise=0,phase=0;
-      if(flight) {
-        const t=ease(flight.t);
-        flyFrom(flight.from?.p || flight.start,flight.distance,t,flight.arc);
-        cruise=mix(flight.initial,flight.power,ease(Math.min(1,flight.t*3)))*
-          ease(Math.min(1,(1-flight.t)*3));
-        phase=flight.phase+t*1.65;
-      }
+      if(flight) flyFrom(flight.from?.p || flight.start,flight.distance,ease(flight.t),flight.arc);
       if(proximity<1) flyFrom(ZERO,wide*18,ease(proximity),2.55);
       for(const b of bodies){
         b.v=project(b.p.map((v,i)=>(v-origin[i])/distance),matrix);
@@ -532,8 +523,7 @@
       }
       const sun=byId.sun;
       if(state.physics && sun.visible && sun.px*dpr>8 && !plasma) plasma=window.BHSolarPhysics.create(mobile);
-      const frame={matrix,lens,bodies,lines:tracks(origin,distance),dpr,width,height,origin,distance,
-        wide,cruise,phase,
+      const frame={matrix,lens,bodies,lines:tracks(origin,distance),dpr,width,height,origin,distance,wide,
         focus,mobile,quality:mode,activity,physics:state.physics,plasma,flat:renderer.mode==='Canvas 2D',
         clouds:(days%13)/13,steps:mode==='light'?5:mobile?6:mode==='medium'?8:12};
       for(const b of bodies) {
@@ -559,12 +549,14 @@
     function layout(width,height) {
       const boxes=[];
       const small=width<500;
+      // В середине длинного перелёта подписи быстро пересекают экран.
+      const showNames=names.checked && !(flight?.duration>1.1 && flight.t>.1 && flight.t<.9);
       for(const b of bodies) {
         const button=buttons.get(b);
         const bw=small?65:76;
         let y=b.y+Math.max(3,b.px)+5;
         let x=clamp(b.x,bw/2+3,width-bw/2-3);
-        let show=names.checked && lastFrame.cruise<.26 && b.visible && !(focus===b && b.px>18) &&
+        let show=showNames && b.visible && !(focus===b && b.px>18) &&
           (!b.minor || b.px>1.3 || focus===field.tour) &&
           b.px<height*.13 && b.x>=0 && b.x<width &&
           b.y>46 && b.y<height-55 && (!b.parent || b.px>1.3 && (focus===b.parent || focus?.parent===b.parent));
@@ -639,7 +631,7 @@
       get mode(){return renderer.mode;},
       get motion(){return audioMotion;},
       get info(){return {days,scale,focus:focus?.id||'',yaw,pitch,zoom,flight:!!flight,rate:rates[state.speed],
-        flightDuration:flight?.duration||0,cruise:lastFrame?.cruise||0,
+        flightDuration:flight?.duration||0,
         distance:lastFrame?.distance,mode:renderer.mode,physics:state.physics,plasmaStep:plasma?.version||0,
         sky:lastFrame?.sky?.info,
         textures:renderer.report?.(),activity,mobile:lastFrame?.mobile,dpr:lastFrame?.dpr,

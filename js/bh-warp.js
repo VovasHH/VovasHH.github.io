@@ -19,6 +19,7 @@
   const MOVE_OVERLAP = 0.42 * T_WARP;
   const T_MOVE = T_ZOOM + MOVE_OVERLAP;
   const SPEED_MAX = 1.65;
+  const SPACE_COLOR = '#020202';
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function smooth(a, b, x) {
@@ -38,14 +39,14 @@
   const trails = [];
   function trail(index) {
     if (trails[index]) return trails[index];
-    const color = ['118,173,255', '170,209,255', '255,202,145', '181,151,255'][index];
+    const color = ['144,144,144', '190,190,190', '190,175,154', '216,213,208'][index];
     const cv = document.createElement('canvas');
     cv.width = 128; cv.height = 16;
     const c = cv.getContext('2d');
     if (!c) return null;
     const g = c.createLinearGradient(0, 0, 126, 0);
     g.addColorStop(0, 'rgba(' + color + ',0)');
-    g.addColorStop(.58, 'rgba(' + color + ',.34)');
+    g.addColorStop(.58, 'rgba(' + color + ',.28)');
     g.addColorStop(.94, 'rgb(' + color + ')');
     g.addColorStop(1, '#fff');
     c.fillStyle = g;
@@ -216,16 +217,17 @@
       const c = cv.getContext('2d');
       if (!c) return null;
       const g = c.createRadialGradient(192, 192, 0, 192, 192, 192);
-      g.addColorStop(0, solar ? '#fff5db' : '#f4faff');
-      g.addColorStop(.008, solar ? '#ffcb79' : '#9eceff');
-      g.addColorStop(.021, solar ? '#db8035' : '#5e91ea');
-      g.addColorStop(.042, solar ? '#864323' : '#355596');
-      g.addColorStop(.073, solar ? '#572c20' : '#20396d');
-      g.addColorStop(.12, solar ? '#352131' : '#152552');
-      g.addColorStop(.21, solar ? '#21192b' : '#0e1838');
-      g.addColorStop(.4, '#080d22');
-      g.addColorStop(.7, '#05081a');
-      g.addColorStop(1, '#02030a');
+      // Оттенок цели виден только рядом с центром. Дальний фон нейтральный.
+      g.addColorStop(0, solar ? '#fff1db' : '#f3f3f3');
+      g.addColorStop(.008, solar ? '#dcb88a' : '#a9a9a9');
+      g.addColorStop(.021, solar ? '#835b37' : '#505050');
+      g.addColorStop(.042, solar ? '#432f21' : '#292929');
+      g.addColorStop(.073, solar ? '#211913' : '#161616');
+      g.addColorStop(.12, solar ? '#110e0c' : '#0d0d0d');
+      g.addColorStop(.21, '#080808');
+      g.addColorStop(.4, '#050505');
+      g.addColorStop(.7, '#030303');
+      g.addColorStop(1, SPACE_COLOR);
       c.fillStyle = g;
       c.fillRect(0, 0, 384, 384);
       return cv;
@@ -309,7 +311,7 @@
       c.setTransform(DPR, 0, 0, DPR, 0, 0);
       c.globalCompositeOperation = 'source-over';
       c.globalAlpha = 1;
-      c.fillStyle = '#02030a';
+      c.fillStyle = SPACE_COLOR;
       c.fillRect(0, 0, W, H);
       const speed = speedFor(tau);
       const pose = mapPose(tau);

@@ -61,29 +61,14 @@
       let n=transpose(u.view)*normalize(vec3f(v.uv/u.lens.xy,1.0));
       return vec4f(exposeSky(skyProc(n,i32(u.lens.z),u.lens.w)),1.0);
     }
-    // Эффект накладывается при чтении неба. В кэш он не попадает.
-    fn transfer(uv:vec2f, sky:vec3f)->vec4f {
-      let f=u.centerRad;
-      if(f.x<0.005){return vec4f(sky,1.0);}
-      let p=uv*vec2f(f.z,1.0);
-      let r=length(p);
-      if(r<0.06){return vec4f(sky,1.0);}
-      let lane=(atan2(p.y,p.x)/6.2831853+0.5)*f.w;
-      let seed=hash(vec3f(floor(lane),2.0,7.0));
-      let d=fract(f.y*(0.62+0.45*seed)+hash(vec3f(floor(lane),9.0,1.0))-0.46*log(r));
-      let side=abs(fract(lane)-0.25-0.5*seed)*r;
-      let line=(1.0-smoothstep(0.0,0.19,side))*(1.0-smoothstep(0.0,0.12*f.x,d));
-      let glow=f.x*line*smoothstep(0.06,0.53,r)*(0.14+0.61*seed);
-      return vec4f(sky+vec3f(0.59,0.78,1.0)*glow,1.0);
-    }
     @fragment fn sharedSky(v:Vertex)->@location(0) vec4f {
       let n=transpose(u.view)*normalize(vec3f(v.uv/u.lens.xy,1.0));
-      return transfer(v.uv,exposeSky(textureSample(skyCube,skyFilter,n).rgb));
+      return vec4f(exposeSky(textureSample(skyCube,skyFilter,n).rgb),1.0);
     }
     @fragment fn cachedSky(v:Vertex)->@location(0) vec4f {
       let ray=u.view*vec3f(v.uv,1.0);
       let uv=vec2f(0.5)+vec2f(0.5,-0.5)*ray.xy/ray.z;
-      return transfer(v.uv,textureSample(skyImage,skyFilter,uv).rgb);
+      return textureSample(skyImage,skyFilter,uv);
     }
     fn project(v:vec3f) -> vec4f {
       let p=u.view*v+vec3f(0,0,1);
@@ -715,7 +700,6 @@
         pass.setPipeline(sky.cube?sharedSky:cachedSky);
         const skySlot=slot(pass,sky.warp||sky.view,sky.lens);
         values.set([0,0,1,1],skySlot+16);
-        values.set([frame.cruise,frame.phase,width/height,frame.mobile?128:256],skySlot+20);
         pass.setBindGroup(1,skyGroup);
         pass.draw(4);
         for(const item of lines) {
