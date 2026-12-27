@@ -521,8 +521,10 @@
     if (el.islandArtist) el.islandArtist.textContent = t.artist || '';
     if (el.islandLink) {
       if (t.href) el.islandLink.setAttribute('href', t.href);
+      else el.islandLink.removeAttribute('href');
       el.islandLink.setAttribute('aria-label',
-        'Сейчас играет: ' + t.title + ' — ' + t.artist + '. Открыть TikTok автора ' + (t.handle || t.artist));
+        'Сейчас играет: ' + t.title + ' — ' + t.artist +
+        (t.href ? '. Открыть TikTok автора ' + (t.handle || t.artist) : ''));
     }
     el.island.classList.toggle('is-single', !multi);
     if (el.islandPrev) { el.islandPrev.hidden = !multi; el.islandPrev.disabled = !multi; }

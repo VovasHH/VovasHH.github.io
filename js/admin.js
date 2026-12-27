@@ -4,6 +4,10 @@
   'use strict';
 
   const cfg = window.SITE_CONFIG || {};
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+  const demo = local && new URLSearchParams(location.search).get('demo') === '1';
+  const sessionFiles = new Map();
+  const mediaUrl = (path) => sessionFiles.get(path) || path;
   const API = 'https://api.github.com';
   const TOKEN_KEY = 'portfolio_github_token';
   const MAX_VIDEO_MB = 45;
@@ -24,6 +28,10 @@
   const urlInput = $('f-url');
   const typeSelect = $('f-type');
   const previewEl = $('admin-preview');
+  const compress = $('f-compress');
+  const posterInput = $('f-poster');
+  const posterMsg = $('poster-msg');
+  const postsMsg = $('posts-msg');
   const postsList = $('admin-posts');
   const repoLabel = $('repo-label');
   const branchLabel = $('branch-label');
@@ -51,8 +59,12 @@
   const cropMsg = $('crop-msg');
 
   const state = {
-    token: localStorage.getItem(TOKEN_KEY) || '',
+    token: demo ? '' : localStorage.getItem(TOKEN_KEY) || '',
     posts: [],
+    editing: null,
+    autoPoster: null,
+    posterUrl: '',
+    posterBusy: false,
     mediaBlob: null,
     mediaExt: '',
     posterBlob: null,
@@ -126,13 +138,17 @@
 
   // ---------- GitHub API ----------
   async function api(path, options) {
+    if (demo) throw new Error('В локальной копии GitHub отключён.');
     const opts = Object.assign({ method: 'GET' }, options || {});
     opts.headers = Object.assign({
       'Accept': 'application/vnd.github+json',
       'Authorization': 'Bearer ' + state.token,
       'X-GitHub-Api-Version': '2022-11-28'
     }, opts.headers || {});
-    if (opts.body && typeof opts.body !== 'string') opts.body = JSON.stringify(opts.body);
+    if (opts.body && typeof opts.body !== 'string') {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(opts.body);
+    }
 
     let res;
     try {
@@ -163,16 +179,96 @@
   }
   function fetchRepo() { return api(repoPath()); }
 
-  async function fetchPostsFile() {
-    const data = await api(contentsUrl(cfg.postsPath) + '?ref=' + encodeURIComponent(cfg.branch));
-    let parsed;
-    try {
-      parsed = JSON.parse(b64ToUtf8(data.content));
-    } catch (e) {
-      throw new Error('content/posts.json повреждён: не удалось разобрать JSON');
+  async function readJson(path, ref = cfg.branch) {
+    if (demo) {
+      const response = await fetch(path, { cache: 'no-store' });
+      if (!response.ok) throw new Error('Не удалось открыть ' + path);
+      return response.json();
     }
-    const posts = Array.isArray(parsed) ? parsed : (parsed && parsed.posts) || [];
-    return { sha: data.sha, posts };
+    const data = await api(contentsUrl(path) + '?ref=' + encodeURIComponent(ref));
+    try { return JSON.parse(b64ToUtf8(data.content)); }
+    catch { throw new Error('Не удалось прочитать ' + path); }
+  }
+
+  async function readList(key, ref) {
+    const json = await readJson(cfg[key + 'Path'], ref);
+    const items = Array.isArray(json) ? json : json?.[key];
+    if (!Array.isArray(items) || items.some(item => !item?.id) ||
+        new Set(items.map(item => item.id)).size !== items.length) {
+      throw new Error('Проверь структуру и ID в ' + cfg[key + 'Path']);
+    }
+    return items;
+  }
+
+  function lock(value) {
+    state.busy = value;
+    appEl.inert = value;
+    appEl.setAttribute('aria-busy', String(value));
+  }
+
+  function savedText(text) {
+    return text + (demo ? ' Только в этой вкладке до перезагрузки.' : ' GitHub Pages обновится примерно через минуту.');
+  }
+
+  // Публикуем список, новые файлы и удаление старых одним обновлением ветки.
+  // При конфликте ни один из новых объектов не станет частью сайта.
+  async function saveList(key, before, after, uploads, message) {
+    const isPost = key === 'posts';
+    const dir = (isPost ? cfg.mediaDir : cfg.audioDir) + '/';
+    const files = list => list.flatMap(item => isPost
+      ? [item.src, item.poster, item.originalSrc] : [item.url]);
+    const kept = new Set(files(after));
+    const removed = [...new Set(files(before))].filter(path =>
+      typeof path === 'string' && path.startsWith(dir) &&
+      /^[\w-]+\.[\w]+$/.test(path.slice(dir.length)) && !kept.has(path));
+    // Пока Pages обновляется, показываем выбранные файлы прямо из вкладки.
+    function updatePreviews() {
+      for (const [path, blob] of uploads) {
+        if (!path.includes('-original.')) sessionFiles.set(path, URL.createObjectURL(blob));
+      }
+      for (const path of removed) {
+        if (kept.has(path)) continue;
+        if (sessionFiles.has(path)) URL.revokeObjectURL(sessionFiles.get(path));
+        sessionFiles.delete(path);
+      }
+    }
+    if (demo) return updatePreviews();
+    const base = repoPath();
+    const branch = encodeURIComponent(cfg.branch);
+    const head = await api(base + '/commits/' + branch);
+    const current = await readList(key, head.sha);
+    const conflict = 'Версия на GitHub изменилась. Обнови страницу перед повторным сохранением.';
+    if (JSON.stringify(before) !== JSON.stringify(current)) throw new Error(conflict);
+    if (removed.length) {
+      const [profile, other] = await Promise.all([
+        readJson(cfg.profilePath, head.sha), readList(isPost ? 'tracks' : 'posts', head.sha)
+      ]);
+      kept.add(profile.avatar);
+      for (const item of other) {
+        for (const value of [item.url, item.src, item.poster, item.originalSrc]) kept.add(value);
+      }
+    }
+    const entry = (path, data) => ({ path, mode: '100644', type: 'blob', ...data });
+    const tree = [entry(cfg[key + 'Path'], { content: JSON.stringify({ [key]: after }, null, 2) + '\n' })];
+    for (const path of removed) {
+      if (!kept.has(path)) tree.push(entry(path, { sha: null }));
+    }
+    const create = (what, body) => api(base + '/git/' + what, { method: 'POST', body });
+    for (const [path, blob] of uploads) {
+      const file = await create('blobs', { content: await blobToB64(blob), encoding: 'base64' });
+      tree.push(entry(path, { sha: file.sha }));
+    }
+    const snapshot = await create('trees', { base_tree: head.commit.tree.sha, tree });
+    const commit = await create('commits', { message, tree: snapshot.sha, parents: [head.sha] });
+    try {
+      await api(base + '/git/refs/heads/' + branch, {
+        method: 'PATCH', body: { sha: commit.sha, force: false }
+      });
+    } catch (err) {
+      if (err.status === 409 || err.status === 422) throw new Error(conflict);
+      throw err;
+    }
+    updatePreviews();
   }
 
   async function putFile(path, base64Content, message, sha) {
@@ -196,19 +292,24 @@
     return (err && err.message) ? err.message : 'Что-то пошло не так.';
   }
 
+  const music = window.AdminMusic.create({
+    cfg, $, fmtSize, setMsg, friendlyError, slugify, lock, readList, saveList, savedText, mediaUrl,
+    isBusy: () => state.busy
+  });
+
   // ---------- Обработка медиа ----------
   function resetPreview() {
-    if (state.previewUrl) {
-      URL.revokeObjectURL(state.previewUrl);
-      state.previewUrl = '';
-    }
+    if (state.previewBlob) URL.revokeObjectURL(state.previewUrl);
+    state.previewUrl = '';
+    state.previewBlob = false;
     previewEl.innerHTML = '';
     previewEl.hidden = true;
   }
 
-  function showPreview(blob, kind, note) {
+  function showPreview(source, kind, note) {
     resetPreview();
-    state.previewUrl = URL.createObjectURL(blob);
+    state.previewBlob = source instanceof Blob;
+    state.previewUrl = state.previewBlob ? URL.createObjectURL(source) : mediaUrl(source);
     const node = document.createElement(kind === 'video' ? 'video' : 'img');
     if (kind === 'video') {
       node.muted = true;
@@ -222,6 +323,83 @@
     caption.textContent = note;
     previewEl.appendChild(caption);
     previewEl.hidden = false;
+  }
+
+  function updateCard() {
+    const root = $('card-preview');
+    root.replaceChildren();
+    if (!state.previewUrl) return;
+    const card = Site.createCard({
+      type: typeSelect.value, src: state.previewUrl, poster: state.posterUrl,
+      category: $('f-category').value, title: $('f-title').value || 'Название работы',
+      date: $('f-date').value || today()
+    });
+    card.classList.remove('reveal');
+    card.tabIndex = -1;
+    card.inert = true;
+    root.appendChild(card);
+  }
+
+  function updateOptions() {
+    const video = typeSelect.value === 'video';
+    const file = fileInput.files[0];
+    typeSelect.disabled = !!file;
+    show($('compress-options'), video && (!!file || (!state.editing && !urlInput.value)));
+    $('compress-hint').textContent = compress.checked
+      ? 'MP4 до 1280 px, 30 кадров/с. Оригинал останется доступен в плеере.'
+      : 'Загрузится только исходный файл, без перекодирования.';
+    show($('poster-options'), video && !!state.previewUrl);
+    show($('poster-restore'), !!state.editing?.poster && state.posterPath !== state.editing.poster);
+    updateCard();
+  }
+
+  let posterJob = 0;
+  function setPoster(blob, path, text) {
+    if (state.posterBlob) URL.revokeObjectURL(state.posterUrl);
+    state.posterBlob = blob;
+    state.posterPath = path;
+    state.posterUrl = blob ? URL.createObjectURL(blob) : mediaUrl(path || '');
+    setMsg(posterMsg, text);
+    updateOptions();
+  }
+
+  function resetPoster() {
+    posterJob++;
+    state.posterBusy = false;
+    state.autoPoster = null;
+    posterInput.value = '';
+    setPoster(null, '', '');
+  }
+
+  async function choosePoster(mode, file) {
+    const run = ++posterJob;
+    state.posterBusy = true;
+    const video = previewEl.querySelector('video');
+    try {
+      setMsg(posterMsg, 'Готовлю обложку…');
+      let blob, note;
+      if (mode === 'image') {
+        blob = await compressImage(file, { maxSide: 1280 });
+        note = 'Своя картинка';
+      } else if (mode === 'frame') {
+        if (!video || video.readyState < 2 || video.seeking) throw new Error('Дождись загрузки кадра.');
+        video.pause();
+        note = 'Кадр на ' + video.currentTime.toFixed(2) + ' с';
+        blob = await videoFrame(video);
+      } else {
+        blob = state.autoPoster || await makeVideoPoster(state.previewUrl);
+        if (run === posterJob) state.autoPoster = blob;
+        note = 'Автоматическая обложка';
+      }
+      if (run !== posterJob) return;
+      if (!blob) throw new Error('Кадр недоступен. Загрузи картинку отдельно.');
+      setPoster(blob, '', note + ' · ' + fmtSize(blob.size));
+    } catch (err) {
+      if (run === posterJob) setMsg(posterMsg, err.name === 'SecurityError'
+        ? 'Сайт видео запрещает копировать кадры. Загрузи свою картинку.' : err.message, 'error');
+    } finally {
+      if (run === posterJob) state.posterBusy = false;
+    }
   }
 
   async function loadImage(file) {
@@ -267,10 +445,20 @@
     return blob;
   }
 
-  // Делает обложку для видео из первого удачного кадра.
-  function makeVideoPoster(file) {
+  function videoFrame(video) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return null;
+    const scale = Math.min(1, 1280 / Math.max(vw, vh));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(vw * scale);
+    canvas.height = Math.round(vh * scale);
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    return new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.8));
+  }
+
+  // Отдельное видео для автокадра не меняет позицию в предпросмотре.
+  function makeVideoPoster(url) {
     return new Promise((resolve) => {
-      const url = URL.createObjectURL(file);
       const video = document.createElement('video');
       video.muted = true;
       video.playsInline = true;
@@ -284,22 +472,16 @@
         if (finished) return;
         finished = true;
         clearTimeout(timer);
-        URL.revokeObjectURL(url);
+        video.removeAttribute('src');
+        video.load();
         video.remove();
         resolve(blob || null);
       };
       const timer = setTimeout(() => finish(null), 4500);
 
-      const capture = () => {
+      const capture = async () => {
         try {
-          const vw = video.videoWidth, vh = video.videoHeight;
-          if (!vw || !vh) { finish(null); return; }
-          const scale = Math.min(1, 1280 / Math.max(vw, vh));
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.round(vw * scale);
-          canvas.height = Math.round(vh * scale);
-          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-          canvas.toBlob((blob) => finish(blob), 'image/webp', 0.8);
+          finish(await videoFrame(video));
         } catch (e) { finish(null); }
       };
 
@@ -442,6 +624,7 @@
 
   function cancelMediaJob() {
     mediaJobId++;
+    setMsg($('compress-msg'), '');
     state.processingMedia = false;
     const cancel = state.videoCancel;
     state.videoCancel = null;
@@ -450,44 +633,73 @@
     }
   }
 
-  async function onFileChange() {
+  function clearMedia() {
     cancelMediaJob();
-    const jobId = mediaJobId;
-    const file = fileInput.files && fileInput.files[0];
     resetPreview();
+    resetPoster();
     state.mediaBlob = null;
     state.mediaExt = '';
-    state.posterBlob = null;
     state.originalBlob = null;
     state.originalExt = '';
-    state.processingMedia = false;
+  }
+
+  function showSource() {
+    clearMedia();
+    const url = urlInput.value.trim();
+    const current = state.editing;
+    if (current && (!url || url === current.src)) {
+      typeSelect.value = current.type;
+      showPreview(current.src, current.type, 'Текущий файл · оставь поле файла пустым, чтобы сохранить его');
+      setPoster(null, current.poster, current.poster ? 'Текущая обложка' : '');
+    } else if (/^https?:\/\//i.test(url)) {
+      showPreview(url, typeSelect.value, 'Внешняя ссылка');
+    }
+    updateOptions();
+  }
+
+  async function onFileChange(recompress = false) {
+    const file = fileInput.files[0];
+    if (!file) { showSource(); return; }
+    if (recompress) {
+      cancelMediaJob();
+      state.mediaBlob = state.originalBlob = null;
+      updateOptions();
+    } else {
+      clearMedia();
+    }
+    const jobId = mediaJobId;
     setMsg(postMsg, '');
-    if (!file) return;
 
     const isVideo = file.type.indexOf('video/') === 0 || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
     const isImage = file.type.indexOf('image/') === 0 || /\.(jpe?g|png|webp|gif|avif)$/i.test(file.name);
     if (!isVideo && !isImage) {
       setMsg(postMsg, 'Это не картинка и не видео. Подходят jpg, png, webp, gif, mp4, webm.', 'error');
       fileInput.value = '';
+      showSource();
       return;
     }
 
     typeSelect.value = isVideo ? 'video' : 'image';
     urlInput.value = '';
+    updateOptions();
 
     try {
       if (isImage) {
+        state.processingMedia = true;
         setMsg(postMsg, 'Сжимаю картинку в WebP…');
         const blob = await compressImage(file);
         if (jobId !== mediaJobId) return;
         state.mediaBlob = blob;
         state.mediaExt = '.webp';
+        state.processingMedia = false;
         showPreview(blob, 'image', 'WebP · ' + fmtSize(blob.size) + ' — будет загружено в ' + cfg.mediaDir + '/');
+        updateOptions();
         setMsg(postMsg, '');
       } else {
         if (file.size > MAX_VIDEO_MB * 1024 * 1024) {
           setMsg(postMsg, 'Видео весит ' + fmtSize(file.size) + ' — это больше лимита ' + MAX_VIDEO_MB + ' МБ. Сожми его (например, в CapCut или HandBrake) и выбери снова.', 'error');
           fileInput.value = '';
+          showSource();
           return;
         }
         const m = /\.([a-z0-9]+)$/i.exec(file.name);
@@ -496,31 +708,38 @@
         if (originalExt === 'jpeg') originalExt = 'jpg';
         originalExt = '.' + originalExt;
 
+        if (!recompress) {
+          showPreview(file, 'video', 'Исходник · ' + fmtSize(file.size));
+          updateOptions();
+          choosePoster('auto');
+        }
+        if (!compress.checked) {
+          state.mediaBlob = file;
+          state.mediaExt = originalExt;
+          previewEl.querySelector('.admin-preview-note').textContent = 'Без сжатия · ' + fmtSize(file.size);
+          return;
+        }
         state.processingMedia = true;
         const job = { cancelled: false, cancel: null, timeout: null };
         state.videoCancel = () => {
           job.cancelled = true;
           if (job.cancel) job.cancel();
         };
-        setMsg(postMsg, 'Готовлю видео и обложку…');
-        const posterPromise = makeVideoPoster(file).catch(() => null);
+        setMsg($('compress-msg'), 'Подготовка видео…');
         let compressed = null;
         let compressErr = null;
         try {
           compressed = await compressVideo(file, job, (p) => {
             if (job.cancelled || jobId !== mediaJobId) return;
-            setMsg(postMsg, 'Сжимаю видео как в TikTok… ' + Math.round(p * 100) + '%');
+            setMsg($('compress-msg'), 'Сжимаю видео… ' + Math.round(p * 100) + '%');
           });
         } catch (err) {
           compressed = null;
           compressErr = err || new Error('Не удалось сжать видео');
         }
         if (job.cancelled || jobId !== mediaJobId) return;
-        const poster = await posterPromise;
-        if (job.cancelled || jobId !== mediaJobId) return;
         state.videoCancel = null;
         state.processingMedia = false;
-        state.posterBlob = poster;
 
         let note;
         if (compressed && compressed.blob && compressed.blob.size < file.size * 0.95) {
@@ -543,41 +762,43 @@
             note = 'Видео ' + fmtSize(file.size) + ' · сжатие не дало выигрыша — загрузится оригинал';
           }
         }
-        note += poster
-          ? ' · обложка ' + fmtSize(poster.size) + ' сгенерирована автоматически'
-          : ' · обложку сделать не вышло, карточка будет с градиентом';
-        showPreview(state.mediaBlob, 'video', note);
+        previewEl.querySelector('.admin-preview-note').textContent = note;
+        setMsg($('compress-msg'), '');
         setMsg(postMsg, '');
       }
     } catch (err) {
       if (jobId !== mediaJobId) return;
-      state.processingMedia = false;
-      state.videoCancel = null;
-      state.mediaBlob = null;
-      state.posterBlob = null;
-      state.originalBlob = null;
-      state.originalExt = '';
-      resetPreview();
       setMsg(postMsg, (err && err.message) || 'Не удалось обработать файл', 'error');
       fileInput.value = '';
+      showSource();
     }
   }
 
-  function resetForm() {
-    cancelMediaJob();
+  const today = () => new Date().toISOString().slice(0, 10);
+  function resetForm(post = null) {
     postForm.reset();
-    fileInput.value = '';
-    state.mediaBlob = null;
-    state.posterBlob = null;
-    state.mediaExt = '';
-    state.originalBlob = null;
-    state.originalExt = '';
-    state.processingMedia = false;
-    state.videoCancel = null;
-    resetPreview();
+    state.editing = post;
+    $('f-date').value = post?.date || today();
+    $('post-heading').textContent = post ? 'Изменить пост' : 'Новый пост';
+    $('file-label').textContent = post ? 'Заменить файл (необязательно) · видео до 45 МБ' : 'Файл · изображение или видео до 45 МБ';
+    publishBtn.textContent = post ? 'Сохранить изменения' : 'Опубликовать';
+    show($('post-cancel'), !!post);
+    if (post) {
+      $('f-title').value = post.title;
+      $('f-desc').value = post.description || '';
+      $('f-category').value = post.category;
+      $('f-featured').checked = !!post.featured;
+      $('f-tags').value = (post.tags || []).join(', ');
+      $('f-external').value = post.external || '';
+      if (/^https?:\/\//i.test(post.src)) urlInput.value = post.src;
+    }
+    setMsg(postMsg, '');
+    showSource();
+    renderAdminPosts();
   }
 
   function renderAdminPosts() {
+    $('post-count').textContent = state.posts.length;
     postsList.innerHTML = '';
     if (!state.posts.length) {
       const empty = document.createElement('li');
@@ -588,6 +809,16 @@
     }
     state.posts.forEach((post) => {
       const li = document.createElement('li');
+      li.classList.toggle('is-editing', state.editing?.id === post.id);
+      const thumb = post.type === 'video' ? post.poster : post.src;
+      const img = document.createElement(thumb ? 'img' : 'span');
+      img.className = 'admin-thumb';
+      if (thumb) {
+        img.alt = '';
+        img.loading = 'lazy';
+        img.src = mediaUrl(thumb);
+      }
+      li.appendChild(img);
 
       const info = document.createElement('div');
       info.className = 'admin-post-info';
@@ -600,6 +831,21 @@
       info.appendChild(title);
       info.appendChild(meta);
 
+      const actions = document.createElement('div');
+      actions.className = 'admin-actions';
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'btn btn-ghost btn-sm';
+      edit.textContent = 'Изменить';
+      edit.addEventListener('click', () => {
+        if (state.busy) return;
+        if ((state.editing || $('f-title').value || fileInput.files[0] || urlInput.value) &&
+            !confirm('Открыть пост и сбросить несохранённые изменения формы?')) return;
+        setMsg(postsMsg, '');
+        resetForm(post);
+        $('post-heading').scrollIntoView({ block: 'start' });
+        $('f-title').focus({ preventScroll: true });
+      });
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'btn-danger';
@@ -607,15 +853,15 @@
       del.addEventListener('click', () => removePost(post));
 
       li.appendChild(info);
-      li.appendChild(del);
+      actions.append(edit, del);
+      li.appendChild(actions);
       postsList.appendChild(li);
     });
   }
 
   async function refreshPosts() {
-    const data = await fetchPostsFile();
-    state.posts = data.posts;
-    renderAdminPosts();
+    state.posts = await readList('posts');
+    resetForm();
   }
 
   // ---------- Профиль на главной (аватарка, описание, ссылки) ----------
@@ -637,6 +883,7 @@
   }
 
   async function fetchProfileFile() {
+    if (demo) return { profile: normalizeProfile(await readJson(cfg.profilePath)) };
     try {
       const data = await api(contentsUrl(cfg.profilePath) + '?ref=' + encodeURIComponent(cfg.branch));
       let parsed = null;
@@ -925,7 +1172,20 @@
     if (tiktok && !/^https?:\/\//i.test(tiktok)) { setMsg(profileMsg, 'Ссылка на TikTok должна начинаться с http:// или https://', 'error'); tiktokInput.focus(); return; }
     if (steam && !/^https?:\/\//i.test(steam)) { setMsg(profileMsg, 'Ссылка на Steam должна начинаться с http:// или https://', 'error'); steamInput.focus(); return; }
 
-    state.busy = true;
+    if (demo) {
+      state.profile = { bio, links: { tiktok, steam }, avatar: state.profile.avatar, avatarColors: state.avatarColors };
+      if (state.avatarBlob) {
+        const path = cfg.mediaDir + '/demo-avatar.webp';
+        if (sessionFiles.has(path)) URL.revokeObjectURL(sessionFiles.get(path));
+        sessionFiles.set(path, URL.createObjectURL(state.avatarBlob));
+        state.profile.avatar = sessionFiles.get(path);
+        clearAvatarChoice();
+        renderProfileForm(state.profile);
+      }
+      setMsg(profileMsg, savedText('Профиль обновлён.'), 'ok');
+      return;
+    }
+    lock(true);
     profileSaveBtn.disabled = true;
 
     try {
@@ -976,15 +1236,15 @@
     } catch (err) {
       setMsg(profileMsg, friendlyError(err), 'error');
     } finally {
-      state.busy = false;
+      lock(false);
       profileSaveBtn.disabled = false;
     }
   }
 
   async function publish() {
     if (state.busy) return;
-    if (state.processingMedia) {
-      setMsg(postMsg, 'Видео ещё сжимается — дождись окончания (или вставь ссылку, чтобы отменить сжатие).', 'error');
+    if (state.processingMedia || state.posterBusy) {
+      setMsg(postMsg, 'Дождись окончания обработки медиа и обложки.', 'error');
       return;
     }
 
@@ -996,110 +1256,85 @@
     const tags = $('f-tags').value.split(',').map((t) => t.trim().replace(/^#/, '')).filter(Boolean).slice(0, 8);
     const featured = $('f-featured').checked;
     const external = $('f-external').value.trim();
+    const editing = state.editing;
+    const keep = editing && !state.mediaBlob && (!url || url === editing.src);
 
     if (!title) { setMsg(postMsg, 'Введи заголовок.', 'error'); $('f-title').focus(); return; }
-    if (!state.mediaBlob && !url) { setMsg(postMsg, 'Выбери файл или вставь ссылку на медиа.', 'error'); return; }
+    if (!keep && !state.mediaBlob && !url) { setMsg(postMsg, 'Выбери файл или вставь ссылку на медиа.', 'error'); return; }
+    if (keep && type !== editing.type) { setMsg(postMsg, 'Для смены типа укажи новый файл или ссылку.', 'error'); return; }
     if (url && !/^https?:\/\//i.test(url)) { setMsg(postMsg, 'Ссылка на медиа должна начинаться с http:// или https://', 'error'); return; }
     if (external && !/^https?:\/\//i.test(external)) { setMsg(postMsg, 'Ссылка на оригинал должна начинаться с http:// или https://', 'error'); return; }
 
-    state.busy = true;
+    lock(true);
     publishBtn.disabled = true;
 
     try {
-      const stamp = Date.now().toString(36);
+      const stamp = Date.now().toString(36) + '-' + crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
       const slug = slugify(title) || 'post';
       const baseName = slug + '-' + stamp;
-      let mediaPath = '';
-      let posterPath = '';
-      let originalPath = '';
-
+      const uploads = [];
+      let mediaPath = keep ? editing.src : url;
+      let posterPath = type === 'video' ? state.posterPath || (keep ? editing.poster : '') || '' : '';
+      let originalPath = keep ? editing.originalSrc || '' : '';
       if (state.mediaBlob) {
         mediaPath = cfg.mediaDir + '/' + baseName + state.mediaExt;
-        setMsg(postMsg, 'Загружаю медиа (' + fmtSize(state.mediaBlob.size) + ')…');
-        await putFile(mediaPath, await blobToB64(state.mediaBlob), 'media: ' + title);
-
-        if (state.posterBlob) {
-          posterPath = cfg.mediaDir + '/' + baseName + '-poster.webp';
-          setMsg(postMsg, 'Загружаю обложку…');
-          await putFile(posterPath, await blobToB64(state.posterBlob), 'poster: ' + title);
-        }
-
-        // Оригинал храним отдельным файлом: плеер сначала играет сжатый src,
-        // а кнопка «Оригинал» переключает на полное качество.
+        uploads.push([mediaPath, state.mediaBlob]);
         if (state.originalBlob) {
           originalPath = cfg.mediaDir + '/' + baseName + '-original' + state.originalExt;
-          setMsg(postMsg, 'Загружаю оригинал (' + fmtSize(state.originalBlob.size) + ')…');
-          await putFile(originalPath, await blobToB64(state.originalBlob), 'original: ' + title);
+          uploads.push([originalPath, state.originalBlob]);
         }
+      }
+      if (type === 'video' && state.posterBlob) {
+        posterPath = cfg.mediaDir + '/' + baseName + '-poster.webp';
+        uploads.push([posterPath, state.posterBlob]);
       }
 
       const post = {
-        id: slug + '-' + stamp,
+        ...editing,
+        id: editing?.id || baseName,
         title: title,
         description: description,
         category: category,
         type: type,
-        src: state.mediaBlob ? mediaPath : url,
+        src: mediaPath,
         poster: posterPath,
         originalSrc: originalPath,
         tags: tags,
-        date: new Date().toISOString().slice(0, 10),
+        date: $('f-date').value,
         featured: featured,
         external: external
       };
 
-      setMsg(postMsg, 'Публикую пост…');
-      let saved = false;
-      for (let attempt = 0; attempt < 3 && !saved; attempt++) {
-        const current = await fetchPostsFile();
-        const posts = [post].concat(current.posts.filter((p) => p.id !== post.id));
-        try {
-          await putFile(cfg.postsPath, utf8ToB64(JSON.stringify({ posts: posts }, null, 2) + '\n'), 'post: ' + title, current.sha);
-          saved = true;
-        } catch (err) {
-          if ((err.status === 409 || err.status === 422) && attempt < 2) continue;
-          throw err;
-        }
-      }
-      if (!saved) throw new Error('Не удалось обновить posts.json (конфликт версий). Попробуй ещё раз.');
-
-      await refreshPosts();
+      const posts = editing ? state.posts.map(p => p.id === post.id ? post : p) : [post, ...state.posts];
+      setMsg(postMsg, 'Сохраняю пост и медиа…');
+      await saveList('posts', state.posts, posts, uploads, (editing ? 'edit post: ' : 'post: ') + title);
+      state.posts = posts;
       resetForm();
-      setMsg(postMsg, 'Готово! Пост опубликован. GitHub Pages обновит сайт примерно через минуту.', 'ok');
+      setMsg(postMsg, savedText(editing ? 'Пост обновлён.' : 'Пост добавлен.'), 'ok');
     } catch (err) {
       setMsg(postMsg, friendlyError(err), 'error');
     } finally {
-      state.busy = false;
+      lock(false);
       publishBtn.disabled = false;
     }
   }
 
   async function removePost(post) {
     if (state.busy) return;
-    if (!window.confirm('Удалить пост «' + (post.title || 'Без названия') + '»? Сайт изменится после обновления GitHub Pages.')) return;
-
-    state.busy = true;
+    if (!window.confirm('Удалить пост «' + (post.title || 'Без названия') + '» и его неиспользуемые файлы?')) return;
+    lock(true);
     try {
-      setMsg(postMsg, 'Удаляю пост…');
-      const current = await fetchPostsFile();
-      const posts = current.posts.filter((p) => p.id !== post.id);
-      await putFile(cfg.postsPath, utf8ToB64(JSON.stringify({ posts: posts }, null, 2) + '\n'), 'delete post: ' + (post.title || post.id), current.sha);
-
-      // Удаляем файлы медиа, только если на них больше никто не ссылается.
-      const stillUsed = (p) => posts.some((x) => x.src === p || x.poster === p || x.originalSrc === p);
-      const prefix = cfg.mediaDir + '/';
-      const toDelete = [post.src, post.poster, post.originalSrc].filter((p) => p && p.indexOf(prefix) === 0 && !stillUsed(p));
-      for (const p of toDelete) {
-        try { await deleteFile(p, 'delete media: ' + (post.title || post.id)); } catch (e) { /* не критично */ }
-      }
-
+      setMsg(postsMsg, 'Удаляю пост…');
+      const posts = state.posts.filter((p) => p.id !== post.id);
+      await saveList('posts', state.posts, posts, [], 'delete post: ' + (post.title || post.id));
       state.posts = posts;
-      renderAdminPosts();
-      setMsg(postMsg, 'Пост удалён. Сайт обновится через ~минуту.', 'ok');
+      if (state.editing?.id === post.id) resetForm();
+      else renderAdminPosts();
+      setMsg(postsMsg, savedText('Пост удалён.'), 'ok');
     } catch (err) {
-      setMsg(postMsg, friendlyError(err), 'error');
+      setMsg(postsMsg, friendlyError(err), 'error');
     } finally {
-      state.busy = false;
+      lock(false);
     }
   }
 
@@ -1107,20 +1342,32 @@
   async function enterApp() {
     let repo;
     try {
-      repo = await fetchRepo();
+      repo = demo ? { full_name: 'Локальная копия' } : await fetchRepo();
     } catch (err) {
       if (err.status === 401) throw new Error('Токен не подошёл (401). Проверь, что скопировал его целиком.');
       if (err.status === 404) throw new Error('Репозиторий ' + cfg.owner + '/' + cfg.repo + ' не найден или токен не имеет к нему доступа (404).');
       throw err;
     }
     repoLabel.textContent = repo.full_name || (cfg.owner + '/' + cfg.repo);
-    branchLabel.textContent = cfg.branch;
-    await Promise.all([refreshPosts(), refreshProfile()]);
+    branchLabel.textContent = demo ? 'Без GitHub · до перезагрузки' : 'Публикация в ' + cfg.branch;
+    if (demo) logoutBtn.textContent = 'Сбросить';
+    await Promise.all([refreshPosts(), refreshProfile(), music.load()]);
     show(loginEl, false);
     show(appEl, true);
   }
 
   async function boot() {
+    show($('demo-link'), local);
+    if (demo) {
+      show(loginEl, false);
+      try { await enterApp(); }
+      catch (err) {
+        show(loginEl, true);
+        show(tokenForm, false);
+        $('admin-login').querySelector('.muted').textContent = friendlyError(err);
+      }
+      return;
+    }
     if (!cfg.owner || !cfg.repo) {
       show(setupEl, true);
       show(loginEl, false);
@@ -1170,11 +1417,17 @@
   });
 
   logoutBtn.addEventListener('click', () => {
+    if (state.busy) return;
+    if (demo) { location.reload(); return; }
     if (cropDialog && cropDialog.open) closeCrop(false);
     cancelMediaJob();
     localStorage.removeItem(TOKEN_KEY);
     state.token = '';
     state.posts = [];
+    resetForm();
+    music.clear();
+    for (const url of sessionFiles.values()) URL.revokeObjectURL(url);
+    sessionFiles.clear();
     state.avatarColors = null;
     paletteReq++;
     clearAvatarChoice();
@@ -1268,22 +1521,52 @@
     saveProfile();
   });
 
-  fileInput.addEventListener('change', onFileChange);
+  for (const button of document.querySelectorAll('.admin-tabs button')) {
+    button.addEventListener('click', () => {
+      document.querySelectorAll('.admin-tabs button').forEach(tab => {
+        tab.setAttribute('aria-pressed', String(tab === button));
+        show($(tab.getAttribute('aria-controls')), tab === button);
+      });
+      if ($('music-panel').hidden) $('track-preview').pause();
+      if ($('posts-panel').hidden) previewEl.querySelector('video')?.pause();
+    });
+  }
+  fileInput.addEventListener('change', () => onFileChange());
+  compress.addEventListener('change', () => {
+    if (fileInput.files[0]) onFileChange(true);
+    else updateOptions();
+  });
+  $('poster-frame').addEventListener('click', () => choosePoster('frame'));
+  $('poster-auto').addEventListener('click', () => choosePoster('auto'));
+  $('poster-upload').addEventListener('click', () => posterInput.click());
+  $('poster-restore').addEventListener('click', () => {
+    posterJob++;
+    state.posterBusy = false;
+    setPoster(null, state.editing.poster, 'Текущая обложка');
+  });
+  posterInput.addEventListener('change', () => {
+    if (posterInput.files[0]) choosePoster('image', posterInput.files[0]);
+    posterInput.value = '';
+  });
+  $('post-cancel').addEventListener('click', () => resetForm());
+  for (const id of ['f-title', 'f-category', 'f-date']) $(id).addEventListener('input', updateCard);
+  typeSelect.addEventListener('change', () => {
+    const url = urlInput.value.trim();
+    if (state.editing && (!url || url === state.editing.src) && typeSelect.value !== state.editing.type) {
+      clearMedia();
+      setMsg(postMsg, 'Выбери файл или укажи ссылку для нового типа медиа.');
+      return;
+    }
+    setMsg(postMsg, '');
+    showSource();
+  });
 
   urlInput.addEventListener('input', () => {
-    if (urlInput.value.trim()) {
-      const wasProcessing = state.processingMedia;
-      cancelMediaJob();
-      fileInput.value = '';
-      state.mediaBlob = null;
-      state.posterBlob = null;
-      state.originalBlob = null;
-      state.mediaExt = '';
-      state.originalExt = '';
-      resetPreview();
-      if (wasProcessing) setMsg(postMsg, '');
-    }
+    fileInput.value = '';
+    clearMedia();
+    setMsg(postMsg, '');
   });
+  urlInput.addEventListener('change', showSource);
 
   postForm.addEventListener('submit', (e) => {
     e.preventDefault();

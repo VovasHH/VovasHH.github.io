@@ -84,11 +84,11 @@
       if (countEl) countEl.textContent = String(posts.length);
 
       const featured = posts.filter((p) => p.featured);
-      const list = (featured.length ? featured : posts).slice(0, 3);
+      const list = featured.slice(0, 3);
       grid.innerHTML = '';
 
       if (!list.length) {
-        grid.remove();
+        grid.replaceWith(Site.el('p', 'empty', 'В избранном пока нет работ.'));
         return;
       }
 
