@@ -218,12 +218,12 @@
       usage: GPUTextureUsage.TEXTURE_BINDING
     });
     const dummySkyView = dummySky.createView({ dimension: 'cube' });
-    let skyTex = null, skyView = null, skyKey = '';
+    let skyTex = null, skyView = null, skyKey = '', sharedSky = null;
     let skySize = 0, skyLevels = 0;
     const stats = { skyOn: false, skySize: 0, skyLevels: 0, skySubmitMs: 0, skyDone: null };
     function destroySky() {
       if (skyTex) { try { skyTex.destroy(); } catch (e) {} }
-      skyTex = null; skyView = null; skySize = 0; skyLevels = 0;
+      skyTex = null; skyView = null; sharedSky = null; skySize = 0; skyLevels = 0;
     }
     function bindGlobals(skyResource) {
       bgGlobals = device.createBindGroup({ layout: bglGlobals, entries: [
@@ -258,6 +258,7 @@
       const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
       skyTex = device.createTexture({ label: 'bh-sky-cube', size: [size, size, 6], format: SCENE_FORMAT, usage, mipLevelCount: skyLevels });
       skyView = skyTex.createView({ dimension: 'cube' });
+      sharedSky = { view: skyView, sampler: skySampler, size };
       bindGlobals(skyView);
       for (let f = 0; f < 6; f++) device.queue.writeBuffer(faceBufs[f], 0, new Float32Array([oct, detail, f, 0]));
       const enc = device.createCommandEncoder();
@@ -428,8 +429,14 @@
     let info = null;
     try { info = adapter.info ? { vendor: adapter.info.vendor, architecture: adapter.info.architecture, device: adapter.info.device, description: adapter.info.description } : null; } catch (e) {}
 
-    // Солнечная система берёт устройство взаймы. Уничтожает его только рендерер ЧД.
-    return { kind: 'webgpu', info, device, resize, render, dispose, stats };
+    // Устройство, кубокарта и сэмплер принадлежат ЧД. Вторая сцена
+    // запрашивает актуальный view даже при смене качества вдали от ЧД.
+    function getSkyCube() {
+      if (isDesktop) return null;
+      ensureSky();
+      return sharedSky;
+    }
+    return { kind: 'webgpu', info, device, resize, render, dispose, stats, getSkyCube };
   }
 
   window.BHWebGPU = { create, QUALITY, DESKTOP, profileFor };

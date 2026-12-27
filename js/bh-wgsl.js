@@ -57,10 +57,14 @@ fn fbm(p0: vec3f, oct: i32) -> f32 {
 
 `;
 
-  // Аналитическое небо (общее для сцены и запекания кубокарты): hash31/hash33,
-  // аналитический value-noise/fbm, звёзды, галактики и skyProc. Один экземпляр
-  // текста на оба шейдерных модуля (сцена и BAKE), чтобы копии не расходились.
+  // Общие функции неба и тоновой компрессии для ЧД, кубокарты и Солнечной системы.
   const SKY_A = String.raw`
+fn aces(x: vec3f) -> vec3f {
+  let a = x * (2.51 * x + 0.03);
+  let b = x * (2.43 * x + 0.59) + 0.14;
+  return clamp(a / b, vec3f(0.0), vec3f(1.0));
+}
+
 fn hash31(p: vec3f) -> f32 {
   var q = fract(p * 0.1031);
   q += dot(q, q.yzx + 33.33);
@@ -112,12 +116,6 @@ fn fbmA(p0: vec3f, oct: i32) -> f32 {
 `;
 
   const COMMON_A = String.raw`
-fn aces(x: vec3f) -> vec3f {
-  let a = x * (2.51 * x + 0.03);
-  let b = x * (2.43 * x + 0.59) + 0.14;
-  return clamp(a / b, vec3f(0.0), vec3f(1.0));
-}
-
 // Чёрнотельная палитра: от тёмно-оранжевого края через золото к тёплому
 // белому и голубовато-белому в самых горячих внутренних областях.
 fn diskPalette(t: f32) -> vec3f {
@@ -981,6 +979,7 @@ struct MipOut {
 `;
 
   window.BHWgsl = {
+    sky: SKY,
     scene: function () { return COMMON + VS + SCENE; },
     bright: function () { return COMMON + VS + BRIGHT; },
     blur: function () { return COMMON + VS + BLUR; },

@@ -16,9 +16,14 @@ void main() {
 }
 `;
 
-  // Аналитическое небо — общий чанк для sceneFrag (небо в сцене) и bakeFrag
-  // (запекание кубокарты). Держим в одном месте, чтобы копии не расходились.
+  // Общие функции неба и тоновой компрессии для ЧД, кубокарты и Солнечной системы.
   const skyGlsl = `
+vec3 aces(vec3 x) {
+  vec3 a = x * (2.51 * x + 0.03);
+  vec3 b = x * (2.43 * x + 0.59) + 0.14;
+  return clamp(a / b, 0.0, 1.0);
+}
+
 float hash31(vec3 p) {
   vec3 q = fract(p * 0.1031);
   q += dot(q, q.yzx + 33.33);
@@ -243,11 +248,6 @@ float fbm(vec3 p, int oct) {
 // пыли совпадает с main (координаты не замыкаются по модулю 64).
 
 
-vec3 aces(vec3 x) {
-  vec3 a = x * (2.51 * x + 0.03);
-  vec3 b = x * (2.43 * x + 0.59) + 0.14;
-  return clamp(a / b, 0.0, 1.0);
-}
 vec3 diskPalette(float t) {
   float x = clamp(t, 0.0, 2.0);
   vec3 c0 = vec3(0.50, 0.065, 0.012);
@@ -788,5 +788,5 @@ void main() {
   fragColor = vec4(skyProc(normalize(d), int(uBake.x + 0.5), uBake.y), 1.0);
 }`;
 
-  window.BHGlsl = { sceneVert, sceneFrag, bakeVert, bakeFrag };
+  window.BHGlsl = { sky: skyGlsl, sceneVert, sceneFrag, bakeVert, bakeFrag };
 })();

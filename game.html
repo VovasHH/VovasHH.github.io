@@ -20,6 +20,9 @@
   <script src="js/bh-webgl.js" defer></script>
   <script src="js/bh-warp.js" defer></script>
   <script src="js/bh-galaxy3d.js" defer></script>
+  <script src="js/bh-solar-moons.js" defer></script>
+  <script src="js/bh-solar-belt.js" defer></script>
+  <script src="js/bh-solar-shadows.js" defer></script>
   <script src="js/bh-solar-data.js" defer></script>
   <script src="js/bh-solar-physics.js" defer></script>
   <script src="js/bh-solar-textures.js" defer></script>
@@ -174,6 +177,15 @@
                     <label><input id="solar-paths" type="checkbox" checked> Орбиты</label>
                     <label><input id="solar-names" type="checkbox" checked> Подписи</label>
                     <label><input id="solar-belt" type="checkbox" checked> Пояс астероидов</label>
+                    <label><input id="solar-shadows" type="checkbox" checked> Затмения</label>
+                  </div>
+                  <div class="solar-event">
+                    <button class="bh-btn" id="solar-eclipse" type="button">Затмение на Земле</button>
+                    <span class="bh-setting-note" id="solar-eclipse-info" role="status">Перенесёт к тени Луны и поставит время на паузу. Даты в модели условные.</span>
+                  </div>
+                  <div class="solar-event">
+                    <button class="bh-btn" id="solar-tour" type="button" aria-describedby="solar-tour-note">Пролёт через пояс</button>
+                    <span class="bh-setting-note" id="solar-tour-note">В обзорном масштабе камни увеличены. При реальных размерах между ними почти пусто. Для движения снимите паузу.</span>
                   </div>
                   <button class="bh-btn solar-physics" id="solar-physics" type="button" aria-pressed="false" aria-describedby="solar-physics-note">
                     Физическая симуляция атмосферы и плазмы
@@ -181,6 +193,7 @@
                   </button>
                   <p class="bh-setting-note" id="solar-physics-note">Приближённый расчёт рассеяния света в атмосферах и переноса тепла на Солнце. Лучше всего виден вблизи. Повышает нагрузку на устройство.</p>
                   <p class="bh-setting-note solar-credit">Карты поверхностей — <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener noreferrer">Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. Карта бликов переведена в JPEG. Цвет и освещение меняются в симуляции.</p>
+                  <p class="bh-setting-note solar-credit">Карты спутников — NASA/JPL-Caltech/USGS, <a href="https://maps.jpl.nasa.gov/tmaps/" target="_blank" rel="noopener noreferrer">David Seal</a>. Детали рельефа смоделированы.</p>
                 </div>
                 <div class="bh-setting-block">
                   <span class="bh-setting-title">Качество рендера</span>
@@ -248,7 +261,7 @@
                   <button class="bh-btn" id="bh-settings-reset" type="button">Сбросить настройки</button>
                 </div>
                 <p class="bh-setting-note blackhole-only">Настройки применяются сразу и на лету. Симуляция идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска к исходным значениям — качество рендера, инерция камеры, звук и громкость, скорость и камеру это не затрагивает. «Инерция камеры» задаёт, как долго камера докатывается после отпускания (0 — без докатывания). Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
-                <p class="bh-setting-note solar-only">Сброс восстановит обзорный масштаб, орбиты, подписи и астероиды, выключит физическую симуляцию. Камера, время, скорость и громкость сохранятся.</p>
+                <p class="bh-setting-note solar-only">Сброс восстановит обзорный масштаб, орбиты, подписи, затмения и астероиды, выключит физическую симуляцию. Камера, время, скорость и громкость сохранятся.</p>
               </div>
 
             </div>

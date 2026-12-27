@@ -34,7 +34,11 @@
     ['uranus','umbriel','Умбриэль',584.5,266300,-4.144,.205,.126],
     ['uranus','titania','Титания',788.5,435910,-8.706,.34,.16],
     ['uranus','oberon','Оберон',761.5,583520,-13.463,.058,.195],
-    ['neptune','triton','Тритон',1352.5,354759,-5.877,23.1,.135]
+    ['neptune','triton','Тритон',1352.5,354759,-5.877,23.1,.135],
+    // JPL Solar System Dynamics. У Гипериона неравномерное собственное вращение.
+    ['mars','phobos','Фобос',11.08,9375,.3187,1.1,.048],
+    ['mars','deimos','Деймос',6.2,23457,1.2625,1.8,.075],
+    ['saturn','hyperion','Гиперион',135,1481500,21.276658,.6,.342]
   ];
   const scaled = (real, overview, t) => t === 0 ? real : real * Math.pow(overview / real, t);
   function basis(inc, node, arg) {
@@ -57,6 +61,7 @@
       id,name,km,rotation,tilt:tilt*DEG,size,orbit,a,e,period,type,air:air[id],
       phase:(L-peri)*DEG, basis:basis(inc*DEG,node*DEG,(peri-node)*DEG)
     }));
+    bodies.push(...window.BHSolarBelt.named(basis));
     const byId = Object.fromEntries(bodies.map(b => [b.id,b]));
     moons.forEach(([host,id,name,km,axis,period,inc,orbit],i) => {
       const parent = byId[host];
@@ -73,18 +78,30 @@
         b.spin = TAU * (days % b.rotation) / b.rotation;
         if (!b.a) { b.p = [0,0,0]; continue; }
         b.axis = scaled(b.a,b.orbit,scale);
-        const M = b.phase + TAU * (days % b.period) / b.period;
-        let E = M;
-        for (let k=0;k<5;k++) E -= (E-b.e*Math.sin(E)-M)/(1-b.e*Math.cos(E));
+        const E=anomaly(b,days);
         b.p = position(b,E);
+        if(b.parent) {
+          // В координатах тела ось +X всегда направлена на родителя.
+          b.spin=E+Math.PI;
+          if(b.id==='hyperion') {
+            b.spin=TAU*(days%13)/13+.81*Math.sin(days*.38);
+            b.tilt=.47+.61*Math.sin(days*.21)+.36*Math.cos(days*.46);
+          }
+        }
       }
     }
     return { bodies, byId, update };
+  }
+  function anomaly(b,days) {
+    const M=b.phase+TAU*(days%b.period)/b.period;
+    let E=M;
+    if(b.e) for(let k=0;k<5;k++) E-=(E-b.e*Math.sin(E)-M)/(1-b.e*Math.cos(E));
+    return E;
   }
   function position(b,E) {
     const x=b.axis*(Math.cos(E)-b.e), z=b.axis*Math.sqrt(1-b.e*b.e)*Math.sin(E);
     const center = b.parent ? b.parent.p : [0,0,0];
     return center.map((v,i)=>v+x*b.basis[0][i]+z*b.basis[1][i]);
   }
-  window.BHSolarData = { create, position, AU, scaled };
+  window.BHSolarData = { create, position, anomaly, AU, scaled };
 })();

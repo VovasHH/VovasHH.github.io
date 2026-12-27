@@ -209,7 +209,7 @@
   }
   function describeQuality() {
     if (world) {
-      const count = { light: 750, medium: 1600, heavy: 3200 }[state.resolvedQuality];
+      const count = window.BHSolarBelt.count(state.resolvedQuality, !state.desktop || el.viewport.clientWidth<540);
       return world.mode + ' · ' + QUALITY_LABELS[state.resolvedQuality] + ' · до ' + count +
         ' астероидов. На тяжёлом качестве при приближении на компьютере доступны карты 4K и 8K.';
     }
@@ -1270,6 +1270,14 @@
       const scene = sceneCache.get(id) || target.create({
         rotation, inertia: inertiaK, reduced: prefersReducedMotion, quality: () => state.resolvedQuality,
         device: state.rendererKind === 'webgpu' ? state.renderer.device : null,
+        getSkyCube: () => state.renderer?.getSkyCube?.(),
+        mobile: () => !state.desktop || el.viewport.clientWidth<540,
+        closeSettings: () => setSettingsOpen(false),
+        pauseAtEvent: function () {
+          setWorldPause(true);
+          setSettingsOpen(false);
+          el.play.focus({preventScroll:true});
+        },
         modeChanged: function () {
           if (world && visit?.id === id) {
             el.renderer.textContent = world.mode;

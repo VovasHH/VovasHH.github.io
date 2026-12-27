@@ -3,9 +3,10 @@
 // растекание горячих ячеек. Это двумерная визуальная модель, без решения полной МГД.
 (function () {
   'use strict';
-  const W=192,H=96,N=W*H,stepTime=1/24;
+  const stepTime=1/24;
   const clamp=(v,lo,hi)=>Math.max(lo,Math.min(v,hi));
-  function create() {
+  function create(mobile=false) {
+    const W=mobile?96:192,H=W/2,N=W*H;
     const field=()=>new Float32Array(N);
     let heat=field(),vx=field(),vy=field(),nt=field(),nx=field(),ny=field();
     const source=field(), spin=new Float32Array(H), pixels=new Uint8Array(N*4);

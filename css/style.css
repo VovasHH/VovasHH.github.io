@@ -2168,6 +2168,9 @@ body.bh-pseudo-lock { overflow: hidden; }
   white-space: nowrap;
 }
 .solar-label:hover, .solar-label:focus-visible { background: #203449; color: white; }
+.solar-event { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; }
+.solar-event .bh-setting-note { margin:0; flex:1 1 270px; }
+.solar-event .bh-btn { border-color:#536781; }
 .solar-settings .solar-physics {
   display: flex;
   justify-content: space-between;

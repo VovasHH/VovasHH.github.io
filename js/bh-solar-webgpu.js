@@ -13,7 +13,8 @@
       layers:vec4f,
       air:vec4f,
       detail:vec4f,
-      tint:vec4f
+      tint:vec4f,
+      shadowData:array<vec4f,4>
     }
     @group(0) @binding(0) var<uniform> u:Params;
     struct Vertex {
@@ -48,21 +49,26 @@
     fn turn(a:f32)->mat2x2f {
       return mat2x2f(cos(a),sin(a),-sin(a),cos(a));
     }
-    fn stars(n:vec3f,freq:f32)->f32 {
-      let q=n*freq;
-      let p=fract(q)-vec3f(0.5);
-      let b=hash(floor(q));
-      let size=clamp(freq*length(fwidth(n))*0.32,0.075,0.29);
-      return smoothstep(0.948,1.0,b)*exp(-dot(p,p)/(size*size));
+    ${window.BHWgsl.sky}
+    @group(1) @binding(6) var skyFilter:sampler;
+    @group(1) @binding(7) var skyImage:texture_2d<f32>;
+    @group(1) @binding(8) var skyCube:texture_cube<f32>;
+
+    fn exposeSky(c:vec3f)->vec3f {
+      return vec3f(0.005,0.008,0.017)+0.79*pow(aces(c*0.52),vec3f(1.0/2.2));
     }
-    @fragment fn sky(v:Vertex)->@location(0) vec4f {
+    @fragment fn bakeSky(v:Vertex)->@location(0) vec4f {
       let n=transpose(u.view)*normalize(vec3f(v.uv/u.lens.xy,1.0));
-      let band=dot(n,normalize(vec3f(0.33,0.9,0.42)));
-      let val=noise3(n*8.0)*0.68+noise3(n*21.0)*0.32;
-      let dust=exp(-abs(band+(val-0.5)*0.24)*5.0)*val*val;
-      var c=vec3f(0.014,0.022,0.049)+dust*vec3f(0.19,0.21,0.33);
-      c+=stars(n,208.0)*vec3f(0.69,0.78,0.98)+stars(n,95.0)*vec3f(1.0,0.927,0.76);
-      return vec4f(c,1.0);
+      return vec4f(exposeSky(skyProc(n,i32(u.lens.z),u.lens.w)),1.0);
+    }
+    @fragment fn sharedSky(v:Vertex)->@location(0) vec4f {
+      let n=transpose(u.view)*normalize(vec3f(v.uv/u.lens.xy,1.0));
+      return vec4f(exposeSky(textureSample(skyCube,skyFilter,n).rgb),1.0);
+    }
+    @fragment fn cachedSky(v:Vertex)->@location(0) vec4f {
+      let ray=u.view*vec3f(v.uv,1.0);
+      let uv=vec2f(0.5)+vec2f(0.5,-0.5)*ray.xy/ray.z;
+      return textureSample(skyImage,skyFilter,uv);
     }
     fn project(v:vec3f) -> vec4f {
       let p=u.view*v+vec3f(0,0,1);
@@ -90,6 +96,30 @@
       return vec4f(p.xy+q*u.lens.zw*p.w,p.zw);
     }
     @fragment fn ink()->@location(0) vec4f { return u.tint; }
+
+    struct Stone {
+      @builtin(position) pos:vec4f,
+      @location(0) local:vec3f,
+      @location(1) normal:vec3f,
+      @location(2) light:vec3f,
+      @location(3) color:vec3f
+    }
+    fn orient(p:vec3f,r:vec4f)->vec3f {
+      let xz=mat2x2f(r.x,r.y,-r.y,r.x)*p.xz;
+      return vec3f(xz.x,mat2x2f(r.z,r.w,-r.w,r.z)*vec2f(p.y,xz.y));
+    }
+    @vertex fn stoneVS(@location(0) p:vec3f,@location(1) n:vec3f,
+        @location(2) center:vec4f,@location(3) rotation:vec4f,@location(4) tone:vec4f)->Stone {
+      let stretch=vec3f(tone.w,1.0,1.0/tone.w);
+      let offset=orient(p*stretch,rotation)*center.w;
+      return Stone(project(center.xyz+offset),p,orient(n/stretch,rotation),
+        normalize(-u.tint.xyz-center.xyz),tone.rgb);
+    }
+    @fragment fn stoneFS(s:Stone)->@location(0) vec4f {
+      let lit=pow(max(0.0,dot(normalize(s.normal),s.light)),0.61);
+      let grain=0.56+0.52*noise3(s.local*7.0)+0.29*noise3(s.local*43.0);
+      return vec4f(s.color*grain*(0.059+lit),1.0);
+    }
 
     @group(1) @binding(0) var wrap:sampler;
     @group(1) @binding(1) var baseTex:texture_2d<f32>;
@@ -171,6 +201,97 @@
       a=a*(1.0-0.94*smoothstep(1.91,1.946,r)*(1.0-smoothstep(2.013,2.036,r)));
       return vec4f(0.91,0.78,0.63,a*(0.68+0.12*sin(102.0*r)+0.06*sin(226.0*r)));
     }
+    // Координаты отсчитываются от центра принимающего тела в его радиусах.
+    // Видимый диск Солнца задаёт ширину полутени и глубину кольцевого затмения.
+    fn daylightFraction(point:vec3f)->f32 {
+      var sunlight=1.0;
+      if(u.shadowData[0].z<0.5) {return sunlight;}
+      var toSun=u.lightTilt.xyz-point*u.shadowData[0].y;
+      var axis=normalize(toSun);
+      for(var i=1;i<=3;i++) {
+        if(f32(i)>u.shadowData[0].z) {break;}
+        var delta=u.shadowData[i].xyz-point;
+        var z=dot(delta,axis);
+        if(z<=0.0) {continue;}
+        var sep=length(delta-z*axis);
+        var solar=max(0.000001,z*u.shadowData[0].x/length(toSun));
+        var r=u.shadowData[i].w;
+        var overlap=1.0-smoothstep(abs(r-solar),r+solar,sep);
+        // Слабая подсветка от родительской планеты в тени.
+        var contrast=0.965-0.10*step(0.5,u.shadowData[0].w);
+        sunlight=sunlight*(1.0-contrast*overlap*min(1.0,r*r/(solar*solar)));
+      }
+      return sunlight;
+    }
+    fn moonColor(p:vec3f,albedo:vec3f)->vec3f {
+      var id=i32(u.shadowData[0].w);
+      var grain=noise3(p*37.0);
+      var rock=fb(p*7.0);
+      var c=albedo;
+      if(id>=20) {
+        c=vec3f(0.52,0.51,0.49);
+        if(id==20) {
+          let salt=smoothstep(0.75,0.87,rock+0.16*grain);
+          c=mix(c,vec3f(0.93,0.97,1.0),salt);
+        }
+        if(id==21) { c=mix(vec3f(0.41,0.35,0.32),vec3f(0.9,0.82,0.76),rock); }
+        if(id==22) { c=vec3f(0.48,0.5,0.53); }
+        if(id==23) { c=vec3f(0.39,0.36,0.34); }
+        return c*(0.38+0.84*rock+0.32*grain+0.12*noise3(p*181.0));
+      }
+      if(id>=15 && id<=19) {
+        // У Voyager на севере есть области без покрытия.
+        var fill=vec3f(0.23+0.46*rock+0.11*grain);
+        c=mix(fill,c,smoothstep(0.05,0.22,albedo.r));
+        if(id==19) {c=c*vec3f(1.13,0.94,0.86);}
+      }
+      if(id==2 || id==3) { c=c*vec3f(1.05,0.93,0.82); }
+      if(id==5) {
+        var frost=smoothstep(0.11,0.57,c.r+0.23*(rock-0.5));
+        c=mix(vec3f(0.18,0.127,0.093),vec3f(0.95,0.94,0.89),frost)*(0.72+0.5*rock);
+        c=c+vec3f(0.13*exp(-abs(p.y)*47.0));
+      }
+      if(id>=6 && id<=8) {
+        c=vec3f(0.84,0.76,0.68)*(0.32+0.54*rock+0.13*grain);
+        if(id==8) {c=c*vec3f(1.25,1.08,0.89);}
+      }
+      if(id==9) {
+        var vents=smoothstep(0.7,0.8,rock+0.13*grain);
+        c=mix(c,vec3f(0.22,0.065,0.017),vents);
+      }
+      if(id==10 || id==11) {
+        var bend=0.017*(rock-0.5);
+        var a1=dot(p,vec3f(0.51,0.84,-0.19))+bend+0.03*sin(p.z*6.0);
+        var a2=dot(p,vec3f(0.71,-0.29,0.63))-bend+0.07*sin(p.y*4.0);
+        var rift=min(abs(fract(a1*2.7)-0.5)/2.7,abs(fract(a2*3.1)-0.5)/3.1);
+        var width=clamp(0.86/u.detail.w,0.003,0.04);
+        var crack=(1.0-smoothstep(0.0,width+0.004,rift))*(0.24+0.95*rock);
+        if(id==10) {
+          c=mix(c*vec3f(1.1,1.01,0.9),vec3f(0.35,0.15,0.07),crack*0.69);
+        } else {
+          c=mix(c*vec3f(0.86,0.94,1.0),vec3f(0.27,0.62,0.79),crack*0.47);
+        }
+      }
+      return c*(0.89+0.14*rock+0.09*grain);
+    }
+    // Южные струи Энцелада. Ось повёрнута вместе с плоскостью орбиты.
+    fn jets(offset:vec3f,dir:vec3f,axis:vec3f)->f32 {
+      var south=-axis+dir*dot(axis,dir);
+      var projected=length(south);
+      if(projected<0.3) {return 0.0;}
+      var tangent=south/projected;
+      var h=dot(offset,tangent)-0.954;
+      if(h<=0.0 || h>0.42) {return 0.0;}
+      var side=dot(offset,cross(tangent,dir));
+      var ripple=noise3(vec3f(side*41.0,h*19.0-u.detail.y*1.4,u.detail.y*0.17));
+      var plume=0.0;
+      for(var k=-2;k<=2;k++) {
+        var x=side-f32(k)*(0.056+0.24*h);
+        var w=0.012+0.105*h;
+        plume=plume+exp(-x*x/(w*w));
+      }
+      return min(0.75,plume*exp(-h*7.0)*(0.54+ripple)*projected)*(1.0-smoothstep(0.21,0.42,h));
+    }
     fn material(p:vec3f,n:vec3f,eye:vec3f,daylight:f32,lit:f32)->vec3f {
       var st=coords(p);
       if(i32(u.surface.y)==5 || i32(u.surface.y)==6 || i32(u.surface.y)==7 || i32(u.surface.y)==8 || i32(u.surface.y)==2) {
@@ -187,6 +308,7 @@
       } else {
         c=paint(p);
       }
+      if(u.shadowData[0].w>0.0 && u.detail.w>4.0) {c=moonColor(p,c);}
       if(i32(u.surface.y)==3) {
         var cloud=0.0;
         var ocean=0.0;
@@ -245,6 +367,28 @@
       }
       return vec4f(sum,optical);
     }
+    struct Terrain {
+      @builtin(position) pos:vec4f,
+      @location(0) localPos:vec3f,
+      @location(1) worldNormal:vec3f,
+      @location(2) cameraPos:vec3f
+    }
+    fn rotateToWorld(p:vec3f)->vec3f {
+      let xz=turn(u.surface.x)*p.xz;
+      return vec3f(xz.x,turn(-u.lightTilt.w)*vec2f(p.y,xz.y));
+    }
+    @vertex fn terrainVS(@location(0) position:vec3f,@location(1) normal:vec3f)->Terrain {
+      let c=u.centerRad.xyz+u.view*rotateToWorld(position)*u.centerRad.w;
+      return Terrain(vec4f(c.xy*u.lens.xy,0.5*c.z,c.z),position,rotateToWorld(normal),c);
+    }
+    @fragment fn terrainFS(v:Terrain)->Result {
+      let n=normalize(v.worldNormal);
+      let eye=transpose(u.view)*normalize(-v.cameraPos);
+      let day=dot(n,u.lightTilt.xyz);
+      let c=material(normalize(v.localPos),n,eye,day,pow(max(day,0.0),0.61));
+      let point=transpose(u.view)*(v.cameraPos-u.centerRad.xyz)/u.centerRad.w;
+      return Result(vec4f(c*daylightFraction(point),1.0),clamp(0.5+log2(v.cameraPos.z)*0.016,0.001,0.999));
+    }
     @fragment fn sphere(v:Vertex)->Result {
       let ray=normalize(vec3f(v.uv/u.lens.xy,1.0));
       let t=dot(u.centerRad.xyz,ray);
@@ -280,6 +424,11 @@
         c=mix(halo.rgb,c,a);
         a=max(a,halo.a);
       }
+      if(u.shadowData[0].w==11.0 && d>1.0 && u.detail.w>12.0) {
+        var plume=jets(offset,dir,axis);
+        c=mix(c,vec3f(0.69,0.87,1.0),smoothstep(0.0,0.014,plume));
+        a=max(a,plume);
+      }
       if(u.air.w>0.0 && d<1.0+u.air.w*7.0) {
         if(u.detail.x>0.0 && u.detail.w>16.0) {
           let s=scatter(offset,dir,d,dot(dir,u.lightTilt.xyz));
@@ -292,6 +441,9 @@
           c=c+u.air.rgb*edgeLight*horizon*0.72;
           a=max(a,horizon*edgeLight);
         }
+      }
+      if(d<1.0 && u.shadowData[0].z>0.0) {
+        c=c*daylightFraction(offset-dir*sqrt(max(0.0,1.0-d*d)));
       }
       if(i32(u.surface.y)==6) {
         let denom=dot(dir,axis);
@@ -350,7 +502,7 @@
         minFilter:'linear',mipmapFilter:'linear'});
       const globals=device.createBindGroupLayout({entries:[{
         binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,
-        buffer:{type:'uniform',hasDynamicOffset:true,minBindingSize:192}
+        buffer:{type:'uniform',hasDynamicOffset:true,minBindingSize:256}
       }]});
       const images=device.createBindGroupLayout({entries:[
         {binding:0,visibility:GPUShaderStage.FRAGMENT,sampler:{}},
@@ -360,6 +512,13 @@
         color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha'},
         alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}
       };
+      function skyLayout(cube) {
+        return device.createBindGroupLayout({entries:[
+          {binding:6,visibility:GPUShaderStage.FRAGMENT,sampler:{}},
+          {binding:cube?8:7,visibility:GPUShaderStage.FRAGMENT,texture:{viewDimension:cube?'cube':'2d'}}
+        ]});
+      }
+      const sky2D=skyLayout(false), skyCube=skyLayout(true);
       function program(vs,fs,topology,stepMode) {
         const buffers=stepMode?[{arrayStride:12,stepMode,attributes:[
           {shaderLocation:0,format:'float32x3',offset:0}
@@ -367,25 +526,89 @@
         if(vs==='path') buffers.push({arrayStride:12,stepMode,attributes:[
           {shaderLocation:1,format:'float32x3',offset:0}
         ]});
+        if(vs==='terrainVS' || vs==='stoneVS') buffers.push({arrayStride:24,attributes:[
+          {shaderLocation:0,format:'float32x3',offset:0},
+          {shaderLocation:1,format:'float32x3',offset:12}
+        ]});
+        if(vs==='stoneVS') buffers.push({arrayStride:48,stepMode:'instance',
+          attributes:[0,1,2].map(i=>({shaderLocation:2+i,format:'float32x4',offset:16*i}))});
+        const solid=fs==='sphere'||fs==='terrainFS';
+        const extra=solid?images:fs==='cachedSky'?sky2D:fs==='sharedSky'?skyCube:null;
         return device.createRenderPipeline({
           label:'solar '+vs+'/'+fs,
-          layout:device.createPipelineLayout({bindGroupLayouts:fs==='sphere'?[globals,images]:[globals]}),
+          layout:device.createPipelineLayout({bindGroupLayouts:extra?[globals,extra]:[globals]}),
           vertex:{module,entryPoint:vs,buffers},
           fragment:{module,entryPoint:fs,targets:[{format,blend}]},
           primitive:{topology},
-          depthStencil:{format:depthFormat,depthWriteEnabled:fs==='sphere',depthCompare:'less-equal'}
+          depthStencil:{format:depthFormat,depthWriteEnabled:solid||fs==='stoneFS',depthCompare:'less-equal'}
         });
       }
-      const sky=program('quad','sky','triangle-strip');
+      const cachedSky=program('quad','cachedSky','triangle-strip');
+      const sharedSky=program('quad','sharedSky','triangle-strip');
+      const bakeSky=device.createRenderPipeline({
+        label:'Solar sky cache',layout:device.createPipelineLayout({bindGroupLayouts:[globals]}),
+        vertex:{module,entryPoint:'quad'},primitive:{topology:'triangle-strip'},
+        fragment:{module,entryPoint:'bakeSky',targets:[{format:'rgba8unorm'}]}
+      });
+      const skySampler=device.createSampler({minFilter:'linear',magFilter:'linear'});
+      let backdrop=null,skySource=null,skyGroup=null;
+      function bindSky(sky) {
+        if(sky.cube) {
+          backdrop?.tex.destroy();
+          backdrop=null;
+        } else if(!backdrop || backdrop.width!==sky.width || backdrop.tex.height!==sky.height) {
+          backdrop?.tex.destroy();
+          backdrop=texture(sky.width,sky.height);
+        }
+        const src=sky.cube || backdrop;
+        if(skySource!==src) {
+          skySource=src;
+          skyGroup=device.createBindGroup({layout:sky.cube?skyCube:sky2D,entries:[
+            {binding:6,resource:src.sampler||skySampler},
+            {binding:sky.cube?8:7,resource:src.view}
+          ]});
+        }
+      }
       const body=program('quad','sphere','triangle-strip');
+      const terrain=program('terrainVS','terrainFS','triangle-list');
+      const stones=program('stoneVS','stoneFS','triangle-list');
+      const geometry=new Map();
+      function storeBuffer(array,usage) {
+        const buf=device.createBuffer({size:array.byteLength,usage:usage|GPUBufferUsage.COPY_DST});
+        device.queue.writeBuffer(buf,0,array);
+        return buf;
+      }
+      function releaseMesh(obj) {
+        obj.vertex.destroy();
+        obj.index.destroy();
+        obj.instances?.destroy();
+      }
+      function drawMesh(pass,b) {
+        let obj=geometry.get(b.id);
+        if(!obj || obj.mesh!==b.mesh) {
+          if(obj) releaseMesh(obj);
+          obj={mesh:b.mesh,vertex:storeBuffer(b.mesh.vertices,GPUBufferUsage.VERTEX),
+            index:storeBuffer(b.mesh.indices,GPUBufferUsage.INDEX)};
+          geometry.set(b.id,obj);
+        }
+        if(b.instances) {
+          obj.instances ||= device.createBuffer({size:b.instances.byteLength,
+            usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
+          device.queue.writeBuffer(obj.instances,0,b.instances.buffer,0,b.count*48);
+          pass.setVertexBuffer(1,obj.instances);
+        }
+        pass.setVertexBuffer(0,obj.vertex);
+        pass.setIndexBuffer(obj.index,'uint16');
+        pass.drawIndexed(b.mesh.indices.length,b.instances?b.count:1);
+      }
       const orbit=program('path','lineColor','triangle-strip','instance');
       const rocks=program('rock','ink','triangle-strip','instance');
-      const values=new Float32Array(64*stride/4);
+      const values=new Float32Array(80*stride/4);
       const uniforms=device.createBuffer({size:values.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
       const shared=device.createBindGroup({layout:globals,entries:[
-        {binding:0,resource:{buffer:uniforms,size:192}}
+        {binding:0,resource:{buffer:uniforms,size:256}}
       ]});
-      const points=new Float32Array(3*12288);
+      const points=new Float32Array(3*18000);
       const vertices=device.createBuffer({size:points.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
       function texture(width,height,mipLevelCount=1) {
         const tex=device.createTexture({
@@ -449,23 +672,34 @@
             usage:GPUTextureUsage.RENDER_ATTACHMENT});
         }
         const encoder=device.createCommandEncoder();
+        let index=0,used=0;
+        function slot(drawPass=pass,view=matrix,projection=lens) {
+          const offset=index++*stride;
+          const i=offset/4;
+          for(let k=0;k<3;k++) {
+            for(let j=0;j<3;j++) values[i+4*k+j]=view[3*k+j];
+          }
+          values.set(projection,i+12);
+          drawPass.setBindGroup(0,shared,[offset]);
+          return i;
+        }
+        const sky=frame.sky;
+        bindSky(sky);
+        if(sky.refresh) {
+          const bake=encoder.beginRenderPass({colorAttachments:[target(backdrop.view)]});
+          bake.setPipeline(bakeSky);
+          const i=slot(bake,sky.view,sky.lens);
+          values.set([sky.octaves,sky.detail,0,0,1,1],i+14);
+          bake.draw(4);
+          bake.end();
+        }
         const pass=encoder.beginRenderPass({
           colorAttachments:[target(ctx.getCurrentTexture().createView())],
           depthStencilAttachment:{view:depth.createView(),depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'discard'}
         });
-        let index=0,used=0;
-        function slot() {
-          const offset=index++*stride;
-          const i=offset/4;
-          for(let k=0;k<3;k++) {
-            for(let j=0;j<3;j++) values[i+4*k+j]=matrix[3*k+j];
-          }
-          values.set(lens,i+12);
-          pass.setBindGroup(0,shared,[offset]);
-          return i;
-        }
-        pass.setPipeline(sky);
-        values.set([0,0,1,1],slot()+16);
+        pass.setPipeline(sky.cube?sharedSky:cachedSky);
+        values.set([0,0,1,1],slot(pass,sky.warp||sky.view,sky.lens)+16);
+        pass.setBindGroup(1,skyGroup);
         pass.draw(4);
         for(const item of lines) {
           const start=used;
@@ -487,11 +721,17 @@
           pass.setVertexBuffer(0,vertices,start*4,(used-start)*4);
           pass.draw(4,item.xyz.length/3);
         }
-        pass.setPipeline(body);
+        if(frame.rocks?.some(g=>g.count)) {
+          pass.setPipeline(stones);
+          values.set(frame.origin.map(v=>v/frame.distance),slot()+44);
+          for(const group of frame.rocks) if(group.count) drawMesh(pass,group);
+        }
         for(const b of bodies) {
           if(!b.visible || b.px<0.26) continue;
           const list=maps.forBody(b), px=b.px*dpr;
+          pass.setPipeline(b.mesh?terrain:body);
           const i=slot();
+          values.set(b.shadow,i+48);
           values.set(b.box,i+16);
           values.set(b.v,i+20); values[i+23]=b.rad;
           values.set(b.light,i+24); values[i+27]=b.tilt;
@@ -502,7 +742,8 @@
           values.set([frame.physics?frame.steps:0,frame.activity,frame.clouds,px],i+40);
           list.push(b.type===0?field:null);
           pass.setBindGroup(1,bindTextures(b,list));
-          pass.draw(4);
+          if(b.mesh) drawMesh(pass,b);
+          else pass.draw(4);
         }
         pass.end();
         device.queue.writeBuffer(uniforms,0,values.buffer,0,index*stride);
@@ -512,7 +753,9 @@
       function dispose() {
         disposed=true;
         maps.dispose();
+        for(const mesh of geometry.values()) releaseMesh(mesh);
         empty.tex.destroy(); field?.tex.destroy();
+        backdrop?.tex.destroy();
         depth?.destroy(); vertices.destroy(); uniforms.destroy();
         ctx.unconfigure();
       }

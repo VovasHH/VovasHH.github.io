@@ -35,27 +35,25 @@
     }
     mat2 turn(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
   `;
-  const sky = header + `
-    float stars(vec3 n,float freq) {
-      vec3 q=n*freq;
-      vec3 p=fract(q)-.5;
-      float b=hash(floor(q));
-      float size=clamp(freq*length(fwidth(n))*.32,.075,.29);
-      return smoothstep(.948,1.,b)*exp(-dot(p,p)/(size*size));
-    }
-    void main(){
-      vec3 n=transpose(view)*normalize(vec3(uv/lens,1.));
-      float band=dot(n,normalize(vec3(.33,.9,.42)));
-      float v=noise3(n*8.)*.68+noise3(n*21.)*.32;
-      float dust=exp(-abs(band+(v-.5)*.24)*5.)*v*v;
-      vec3 c=vec3(.014,.022,.049)+dust*vec3(.19,.21,.33);
-      c+=stars(n,208.)*vec3(.69,.78,.98)+stars(n,95.)*vec3(1.,.927,.76);
-      color=vec4(c,1.);
+  const bakeSky=header+window.BHGlsl.sky+`
+    uniform int octaves;
+    uniform float extra;
+    void main() {
+      vec3 n=transpose(view)*normalize(vec3(uv/lens,1.0));
+      vec3 c=skyProc(n,octaves,extra);
+      color=vec4(vec3(.005,.008,.017)+.79*pow(aces(c*.52),vec3(1./2.2)),1.);
+    }`;
+  const cachedSky=header+`
+    uniform sampler2D backdrop;
+    void main() {
+      vec3 ray=view*vec3(uv,1.);
+      color=texture(backdrop,vec2(.5)+.5*ray.xy/ray.z);
     }`;
   const surface=header+`
     uniform vec3 center, light;
     uniform float radius, spin, tilt;
     uniform int kind;
+    uniform vec4 shadowData[4];
     uniform vec4 layers, air, detail;
     uniform float lodMain, lodExtra;
     uniform sampler2D baseTex, auxTex, cloudTex, waterTex, plasmaTex;
@@ -160,6 +158,97 @@
       a=a*(1.0-0.94*smoothstep(1.91,1.946,r)*(1.0-smoothstep(2.013,2.036,r)));
       return vec4(0.91,0.78,0.63,a*(0.68+0.12*sin(102.0*r)+0.06*sin(226.0*r)));
     }
+    // Координаты отсчитываются от центра принимающего тела в его радиусах.
+    // Видимый диск Солнца задаёт ширину полутени и глубину кольцевого затмения.
+    float daylightFraction(vec3 point) {
+      float sunlight=1.0;
+      if(shadowData[0].z<0.5) {return sunlight;}
+      vec3 toSun=light-point*shadowData[0].y;
+      vec3 axis=normalize(toSun);
+      for(int i=1;i<=3;i++) {
+        if(float(i)>shadowData[0].z) {break;}
+        vec3 delta=shadowData[i].xyz-point;
+        float z=dot(delta,axis);
+        if(z<=0.0) {continue;}
+        float sep=length(delta-z*axis);
+        float solar=max(0.000001,z*shadowData[0].x/length(toSun));
+        float r=shadowData[i].w;
+        float overlap=1.0-smoothstep(abs(r-solar),r+solar,sep);
+        // Слабая подсветка от родительской планеты в тени.
+        float contrast=0.965-0.10*step(0.5,shadowData[0].w);
+        sunlight=sunlight*(1.0-contrast*overlap*min(1.0,r*r/(solar*solar)));
+      }
+      return sunlight;
+    }
+    vec3 moonColor(vec3 p,vec3 albedo) {
+      int id=int(shadowData[0].w);
+      float grain=noise3(p*37.0);
+      float rock=fb(p*7.0);
+      vec3 c=albedo;
+      if(id>=20) {
+        c=vec3(0.52,0.51,0.49);
+        if(id==20) {
+          float salt=smoothstep(0.75,0.87,rock+0.16*grain);
+          c=mix(c,vec3(0.93,0.97,1.0),salt);
+        }
+        if(id==21) { c=mix(vec3(0.41,0.35,0.32),vec3(0.9,0.82,0.76),rock); }
+        if(id==22) { c=vec3(0.48,0.5,0.53); }
+        if(id==23) { c=vec3(0.39,0.36,0.34); }
+        return c*(0.38+0.84*rock+0.32*grain+0.12*noise3(p*181.0));
+      }
+      if(id>=15 && id<=19) {
+        // У Voyager на севере есть области без покрытия.
+        vec3 fill=vec3(0.23+0.46*rock+0.11*grain);
+        c=mix(fill,c,smoothstep(0.05,0.22,albedo.r));
+        if(id==19) {c=c*vec3(1.13,0.94,0.86);}
+      }
+      if(id==2 || id==3) { c=c*vec3(1.05,0.93,0.82); }
+      if(id==5) {
+        float frost=smoothstep(0.11,0.57,c.r+0.23*(rock-0.5));
+        c=mix(vec3(0.18,0.127,0.093),vec3(0.95,0.94,0.89),frost)*(0.72+0.5*rock);
+        c=c+vec3(0.13*exp(-abs(p.y)*47.0));
+      }
+      if(id>=6 && id<=8) {
+        c=vec3(0.84,0.76,0.68)*(0.32+0.54*rock+0.13*grain);
+        if(id==8) {c=c*vec3(1.25,1.08,0.89);}
+      }
+      if(id==9) {
+        float vents=smoothstep(0.7,0.8,rock+0.13*grain);
+        c=mix(c,vec3(0.22,0.065,0.017),vents);
+      }
+      if(id==10 || id==11) {
+        float bend=0.017*(rock-0.5);
+        float a1=dot(p,vec3(0.51,0.84,-0.19))+bend+0.03*sin(p.z*6.0);
+        float a2=dot(p,vec3(0.71,-0.29,0.63))-bend+0.07*sin(p.y*4.0);
+        float rift=min(abs(fract(a1*2.7)-0.5)/2.7,abs(fract(a2*3.1)-0.5)/3.1);
+        float width=clamp(0.86/detail.w,0.003,0.04);
+        float crack=(1.0-smoothstep(0.0,width+0.004,rift))*(0.24+0.95*rock);
+        if(id==10) {
+          c=mix(c*vec3(1.1,1.01,0.9),vec3(0.35,0.15,0.07),crack*0.69);
+        } else {
+          c=mix(c*vec3(0.86,0.94,1.0),vec3(0.27,0.62,0.79),crack*0.47);
+        }
+      }
+      return c*(0.89+0.14*rock+0.09*grain);
+    }
+    // Южные струи Энцелада. Ось повёрнута вместе с плоскостью орбиты.
+    float jets(vec3 offset,vec3 dir,vec3 axis) {
+      vec3 south=-axis+dir*dot(axis,dir);
+      float projected=length(south);
+      if(projected<0.3) {return 0.0;}
+      vec3 tangent=south/projected;
+      float h=dot(offset,tangent)-0.954;
+      if(h<=0.0 || h>0.42) {return 0.0;}
+      float side=dot(offset,cross(tangent,dir));
+      float ripple=noise3(vec3(side*41.0,h*19.0-detail.y*1.4,detail.y*0.17));
+      float plume=0.0;
+      for(int k=-2;k<=2;k++) {
+        float x=side-float(k)*(0.056+0.24*h);
+        float w=0.012+0.105*h;
+        plume=plume+exp(-x*x/(w*w));
+      }
+      return min(0.75,plume*exp(-h*7.0)*(0.54+ripple)*projected)*(1.0-smoothstep(0.21,0.42,h));
+    }
     vec3 material(vec3 p,vec3 n,vec3 eye,float daylight,float lit) {
       vec2 st=coords(p);
       if(kind==5 || kind==6 || kind==7 || kind==8 || kind==2) {
@@ -176,6 +265,7 @@
       } else {
         c=paint(p);
       }
+      if(shadowData[0].w>0.0 && detail.w>4.0) {c=moonColor(p,c);}
       if(kind==3) {
         float cloud=0.0;
         float ocean=0.0;
@@ -268,6 +358,11 @@
         c=mix(halo.rgb,c,a);
         a=max(a,halo.a);
       }
+      if(shadowData[0].w==11.0 && d>1.0 && detail.w>12.0) {
+        float plume=jets(offset,dir,axis);
+        c=mix(c,vec3(0.69,0.87,1.0),smoothstep(0.0,0.014,plume));
+        a=max(a,plume);
+      }
       if(air.w>0.0 && d<1.0+air.w*7.0) {
         if(detail.x>0.0 && detail.w>16.0) {
           vec4 s=scatter(offset,dir,d,dot(dir,light));
@@ -280,6 +375,9 @@
           c=c+air.rgb*edgeLight*horizon*0.72;
           a=max(a,horizon*edgeLight);
         }
+      }
+      if(d<1.0 && shadowData[0].z>0.0) {
+        c=c*daylightFraction(offset-dir*sqrt(max(0.0,1.0-d*d)));
       }
       if(kind==6) {
         float denom=dot(dir,axis);
@@ -320,8 +418,71 @@
     out vec4 color;
     void main(){color=tint;}`;
 
+  const stoneVS=`#version 300 es
+    layout(location=0) in vec3 position;
+    layout(location=1) in vec3 normal;
+    layout(location=2) in vec4 center;
+    layout(location=3) in vec4 rotation;
+    layout(location=4) in vec4 tone;
+    uniform mat3 view;
+    uniform vec3 origin;
+    uniform vec2 lens;
+    out vec3 localPos,worldNormal,light,albedo;
+    vec3 orient(vec3 p) {
+      vec4 r=rotation;
+      vec2 xz=mat2(r.x,r.y,-r.y,r.x)*p.xz;
+      return vec3(xz.x,mat2(r.z,r.w,-r.w,r.z)*vec2(p.y,xz.y));
+    }
+    void main() {
+      vec3 stretch=vec3(tone.w,1.0,1.0/tone.w);
+      vec3 offset=orient(position*stretch)*center.w;
+      vec3 p=view*(center.xyz+offset)+vec3(0,0,1);
+      gl_Position=vec4(p.xy*lens,0.032*log2(max(0.0000001,p.z))*p.z,p.z);
+      localPos=position;
+      worldNormal=orient(normal/stretch);
+      light=normalize(-origin-center.xyz);
+      albedo=tone.rgb;
+    }`;
+  const stoneFS=header+`
+    in vec3 localPos,worldNormal,light,albedo;
+    void main() {
+      float lit=pow(max(0.0,dot(normalize(worldNormal),light)),0.61);
+      float grain=0.56+0.52*noise3(localPos*7.0)+0.29*noise3(localPos*43.0);
+      color=vec4(albedo*grain*(0.059+lit),1.0);
+    }`;
   function create(canvas,repaint) {
     const gl=canvas.getContext('webgl2',{alpha:false, antialias:true, preserveDrawingBuffer:false});
+  const terrainVS=`#version 300 es
+    layout(location=0) in vec3 position;
+    layout(location=1) in vec3 normal;
+    uniform mat3 view;
+    uniform vec3 center;
+    uniform vec2 lens;
+    uniform float spin,tilt,radius;
+    out vec3 localPos,worldNormal,cameraPos;
+    vec3 rotateToWorld(vec3 p) {
+      float c=cos(spin),s=sin(spin);
+      vec3 q=vec3(c*p.x-s*p.z,p.y,s*p.x+c*p.z);
+      return vec3(q.x,cos(tilt)*q.y+sin(tilt)*q.z,cos(tilt)*q.z-sin(tilt)*q.y);
+    }
+    void main() {
+      localPos=position;
+      worldNormal=rotateToWorld(normal);
+      cameraPos=center+view*rotateToWorld(position)*radius;
+      gl_Position=vec4(cameraPos.xy*lens,0.0,cameraPos.z);
+    }`;
+  const terrainFS=surface.slice(0,surface.lastIndexOf('void main()'))+`
+    in vec3 localPos,worldNormal,cameraPos;
+    void main() {
+      vec3 n=normalize(worldNormal);
+      vec3 eye=transpose(view)*normalize(-cameraPos);
+      float day=dot(n,light);
+      vec3 c=material(normalize(localPos),n,eye,day,pow(max(day,0.0),0.61));
+      vec3 point=transpose(view)*(cameraPos-center)/radius;
+      c=c*daylightFraction(point);
+      gl_FragDepth=clamp(0.5+log2(cameraPos.z)*0.016,0.001,0.999);
+      color=vec4(c,1.0);
+    }`;
     if (!gl) return null;
     function compile(type,src) {
       const s=gl.createShader(type);
@@ -344,7 +505,81 @@
       }
       return {p,u};
     }
-    const bg=program(quad,sky), ball=program(quad,surface), line=program(paths,lineColor);
+    const bg=program(quad,cachedSky), bake=program(quad,bakeSky);
+    const ball=program(quad,surface), line=program(paths,lineColor);
+    // У WebGL2 контекст отдельный. Храним только видимый сектор с полями,
+    // в экранных цветах RGBA8, без второй полноразмерной HDR-кубокарты.
+    const skyTex=gl.createTexture(), skyFbo=gl.createFramebuffer();
+    let skyW=0,skyH=0;
+    function drawSky(sky) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D,skyTex);
+      if(sky.refresh) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER,skyFbo);
+        if(skyW!==sky.width || skyH!==sky.height) {
+          skyW=sky.width; skyH=sky.height;
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+          gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,skyW,skyH,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,skyTex,0);
+        }
+        gl.viewport(0,0,skyW,skyH);
+        gl.useProgram(bake.p);
+        gl.uniform4f(bake.u.box,0,0,1,1);
+        gl.uniformMatrix3fv(bake.u.view,false,sky.view);
+        gl.uniform2fv(bake.u.lens,sky.lens);
+        gl.uniform1i(bake.u.octaves,sky.octaves);
+        gl.uniform1f(bake.u.extra,sky.detail);
+        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      }
+      gl.viewport(0,0,canvas.width,canvas.height);
+      gl.useProgram(bg.p);
+      gl.uniform4f(bg.u.box,0,0,1,1);
+      gl.uniformMatrix3fv(bg.u.view,false,sky.warp);
+      gl.uniform1i(bg.u.backdrop,0);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    }
+    const terrain=program(terrainVS,terrainFS),geometry=new Map();
+    const stones=program(stoneVS,stoneFS);
+    function drawMesh(b) {
+      let obj=geometry.get(b.id);
+      if(!obj) {
+        obj={vao:gl.createVertexArray(),vertex:gl.createBuffer(),index:gl.createBuffer()};
+        geometry.set(b.id,obj);
+      }
+      gl.bindVertexArray(obj.vao);
+      if(obj.mesh!==b.mesh) {
+        gl.bindBuffer(gl.ARRAY_BUFFER,obj.vertex);
+        gl.bufferData(gl.ARRAY_BUFFER,b.mesh.vertices,gl.STATIC_DRAW);
+        for(let i=0;i<2;i++) {
+          gl.vertexAttribPointer(i,3,gl.FLOAT,false,24,i*12);
+          gl.enableVertexAttribArray(i);
+        }
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,obj.index);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,b.mesh.indices,gl.STATIC_DRAW);
+        obj.mesh=b.mesh;
+      }
+      if(b.instances) {
+        if(!obj.instances) {
+          obj.instances=gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER,obj.instances);
+          gl.bufferData(gl.ARRAY_BUFFER,b.instances.byteLength,gl.DYNAMIC_DRAW);
+          for(let i=0;i<3;i++) {
+            gl.vertexAttribPointer(i+2,4,gl.FLOAT,false,48,16*i);
+            gl.enableVertexAttribArray(i+2);
+            gl.vertexAttribDivisor(i+2,1);
+          }
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER,obj.instances);
+        gl.bufferSubData(gl.ARRAY_BUFFER,0,b.instances,0,b.count*12);
+        gl.drawElementsInstanced(gl.TRIANGLES,b.mesh.indices.length,gl.UNSIGNED_SHORT,0,b.count);
+      } else gl.drawElements(gl.TRIANGLES,b.mesh.indices.length,gl.UNSIGNED_SHORT,0);
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+    }
     const vbo=gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
     gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
@@ -361,8 +596,10 @@
     }
     const empty=upload(null), field=upload(null);
     const maps=window.BHSolarTextures.create(upload,x=>gl.deleteTexture(x.tex),repaint,gl.getParameter(gl.MAX_TEXTURE_SIZE));
-    gl.useProgram(ball.p);
-    ['baseTex','auxTex','cloudTex','waterTex','plasmaTex'].forEach((key,i)=>gl.uniform1i(ball.u[key],i));
+    for(const obj of [ball,terrain]) {
+      gl.useProgram(obj.p);
+      ['baseTex','auxTex','cloudTex','waterTex','plasmaTex'].forEach((key,i)=>gl.uniform1i(obj.u[key],i));
+    }
     let lastStep=-1;
     function draw(frame) {
       maps.prepare(frame);
@@ -381,11 +618,9 @@
         gl.uniform2fv(prog.u.lens,lens);
         return prog.u;
       }
-      gl.viewport(0,0,canvas.width,canvas.height);
       gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      gl.uniform4f(use(bg).box,0,0,1,1);
-      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+      drawSky(frame.sky);
       gl.enable(gl.BLEND);
       gl.enableVertexAttribArray(0);
       const path=use(line);
@@ -398,9 +633,15 @@
       gl.disableVertexAttribArray(0);
       // Орбиты — подсказки. Их линии не должны прорезать диск ближайшего тела.
       gl.enable(gl.DEPTH_TEST);
-      const u=use(ball);
+      if(frame.rocks?.some(g=>g.count)) {
+        gl.uniform3fv(use(stones).origin,frame.origin.map(v=>v/frame.distance));
+        for(const group of frame.rocks) if(group.count) drawMesh(group);
+      }
+      let u;
       for (const b of bodies) {
         if (!b.visible || b.px < .26) continue;
+        u=use(b.mesh?terrain:ball);
+        gl.uniform4fv(u['shadowData[0]'],b.shadow);
         const textures=maps.forBody(b);
         for(let i=0;i<4;i++) {
           gl.activeTexture(gl.TEXTURE0+i);
@@ -412,14 +653,15 @@
         gl.uniform4f(u.detail,frame.physics?frame.steps:0,frame.activity,frame.clouds,px);
         gl.uniform1f(u.lodMain,Math.max(0,Math.log2((textures[0]?.width||1)/(6.28*px))));
         gl.uniform1f(u.lodExtra,Math.max(0,Math.log2(2048/(6.28*px))));
-        gl.uniform4fv(u.box,b.box);
+        if(!b.mesh) gl.uniform4fv(u.box,b.box);
         gl.uniform3fv(u.center,b.v);
         gl.uniform3fv(u.light,b.light);
         gl.uniform1f(u.radius,b.rad);
         gl.uniform1f(u.spin,b.spin);
         gl.uniform1f(u.tilt,b.tilt);
         gl.uniform1i(u.kind,b.type);
-        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+        if(b.mesh) drawMesh(b);
+        else gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
       }
     }
     return {draw,mode:'WebGL2',report:maps.report};

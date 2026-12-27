@@ -10,9 +10,85 @@
   const rates=[1,3600,86400,2592000,31557600];
   const speedLabels=['1×','1 ч/с','1 д/с','30 д/с','год/с'];
 
+  // Небо бесконечно далеко. При смене цели и зуме его определяет только
+  // ориентация камеры. Плоскость системы наклонена к Млечному Пути.
+  // Художественный угол для стартового вида. При вращении он неизменен.
+  const skyTilt=.46, ct=Math.cos(skyTilt), st=Math.sin(skyTilt);
+  function skyView(m) {
+    const view=m.slice();
+    for(let i=0;i<3;i++) {
+      view[i+3]=ct*m[i+3]-st*m[i+6];
+      view[i+6]=st*m[i+3]+ct*m[i+6];
+    }
+    return view;
+  }
+  // Спроецировать луч нового кадра в предыдущий, включая поля за экраном.
+  // Обе матрицы ортогональны, поэтому обратная равна транспонированной.
+  function reproject(view,lens,cache) {
+    const old=cache.view, m=new Float32Array(9);
+    for(let i=0;i<3;i++) for(let j=0;j<3;j++) {
+      m[3*i+j]=(view[i]*old[j]+view[i+3]*old[j+3]+view[i+6]*old[j+6])*
+        (cache.lens[j]||1)/(lens[i]||1);
+    }
+    for(let x=-1;x<=1;x+=2) for(let y=-1;y<=1;y+=2) {
+      const z=m[2]*x+m[5]*y+m[8];
+      if(z<=0 || Math.abs(m[0]*x+m[3]*y+m[6])>.995*z ||
+         Math.abs(m[1]*x+m[4]*y+m[7])>.995*z) return null;
+    }
+    return m;
+  }
+  function createSky(controls) {
+    let cache=null,bakes=0,previous=null;
+    function plan(frame,mode,w,h,cube) {
+      const {matrix,lens,quality,mobile}=frame;
+      const view=skyView(matrix);
+      if(cube) {
+        cache=null;
+        return {cube,view,lens,info:{source:'shared-cube',size:cube.size,bakes,bytes:0}};
+      }
+      const profiles=mode==='WebGPU'?window.BHWebGPU:window.BHWebGL;
+      const profile=profiles.profileFor(quality,!mobile);
+      // Целое число пикселей с каждого края сохраняет резкость в покое.
+      const paddedW=w+2*Math.ceil(w*.1), paddedH=h+2*Math.ceil(h*.1);
+      const limit=mobile?1024:quality==='heavy'?2560:quality==='medium'?2048:1600;
+      const k=Math.min(1,limit/Math.max(paddedW,paddedH));
+      const width=Math.max(2,Math.round(paddedW*k)), height=Math.max(2,Math.round(paddedH*k));
+      const key=[mode,quality,mobile,w,h,lens[0],lens[1]].join('/');
+      let warp=cache?.key===key && reproject(view,lens,cache);
+      const refresh=!warp;
+      if(refresh) {
+        const expanded=[lens[0]*w/paddedW,lens[1]*h/paddedH];
+        cache={view,lens:expanded,key};
+        warp=reproject(view,lens,cache);
+        bakes++;
+      }
+      return {view:cache.view,lens:cache.lens,width,height,warp,refresh,
+        octaves:profile.octaves,detail:profile.detail,
+        info:{source:'view',bakes,width,height,bytes:width*height*4}};
+    }
+    return function prepare(frame,mode,w,h) {
+      if(frame.flat) return null;
+      const {matrix,lens,quality,mobile}=frame;
+      const cube=mode==='WebGPU' && controls.getSkyCube?.();
+      // Движение планет не требует даже повторной проекции звёзд.
+      if(previous && previous.mode===mode && previous.cube===cube &&
+         previous.w===w && previous.h===h && previous.quality===quality &&
+         previous.mobile===mobile && previous.lens[0]===lens[0] &&
+         previous.lens[1]===lens[1] && matrix.every((x,i)=>x===previous.matrix[i])) {
+        return previous.still;
+      }
+      const sky=plan(frame,mode,w,h,cube);
+      previous={mode,cube,w,h,quality,mobile,lens,matrix,still:sky.refresh?{...sky,refresh:false}:sky};
+      return sky;
+    };
+  }
+
   function create(controls) {
+    const prepareSky=createSky(controls);
     const {rotation,inertia,reduced,quality}=controls;
     const {bodies,byId,update}=Data.create();
+    const field=window.BHSolarBelt.create();
+    byId.belt=field.tour;
     let canvas=document.createElement('canvas'),renderer;
     const input=[];
     function listen(...args) {
@@ -75,6 +151,7 @@
     const buttons=new Map();
     labels.replaceChildren();
     pick.length=1;
+    pick.add(new Option('Пролёт через пояс','belt'));
     for (const body of bodies) {
       const btn=document.createElement('button');
       btn.type='button'; btn.className='solar-label'; btn.hidden=true;
@@ -98,9 +175,36 @@
     scaleInput.oninput=()=>syncScale(Number(scaleInput.value)/100);
     el('real').onclick=()=>syncScale(0);
     el('overview').onclick=()=>syncScale(1);
-    for (const control of [paths,names,belt]) control.onchange=()=>{dirty=true;};
+    const shadows=el('shadows');
+    for (const control of [paths,names,shadows]) control.onchange=()=>{dirty=true;};
+    belt.onchange=()=>{
+      if(!belt.checked && (focus?.minor || focus===field.tour)) resetCamera();
+      dirty=true;
+    };
+    el('tour').onclick=()=>{
+      select('belt');
+      controls.closeSettings();
+      pick.focus({preventScroll:true});
+    };
+    el('eclipse').onclick=()=>{
+      const next=window.BHSolarShadows.findEarth(days,scaleTarget,byId,update);
+      if(next===null) { el('eclipse-info').textContent='Не удалось найти затмение.'; return; }
+      el('eclipse-info').textContent='Перенесёт к тени Луны и поставит время на паузу. Даты в модели условные.';
+      days=next;
+      scale=scaleTarget;
+      shadows.checked=true;
+      const earth=byId.earth;
+      earth.light=earth.p.map(v=>-v/Math.hypot(...earth.p));
+      select('earth');
+      // Наблюдаем сбоку от линии Земля — Луна, чтобы Луна не закрывала тень.
+      yawT=Math.atan2(earth.light[0],earth.light[2])+.5+.19*scale;
+      yawT+=TAU*Math.round((yaw-yawT)/TAU);
+      pitchT=clamp((byId.moon.p[1]-earth.p[1])/earth.r*.8,-.72,.72);
+      zoomT=.64;
+      controls.pauseAtEvent();
+    };
     function resetSettings() {
-      paths.checked=names.checked=belt.checked=true;
+      paths.checked=names.checked=belt.checked=shadows.checked=true;
       setPhysics(false);
       syncScale(1);
     }
@@ -113,7 +217,12 @@
       pick.value=id;
       zoomT=zoom=1;
       vy=vp=0; yawT=yaw; pitchT=pitch;
-      if (focus && focus.type!==0 && focus.light) {
+      if(focus?.minor || focus===field.tour) belt.checked=true;
+      if(focus===field.tour) {
+        const a=focus.angle;
+        yawT=a+TAU*Math.round((yaw-a)/TAU);
+        pitchT=.045;
+      } else if (focus && focus.type!==0 && focus.light) {
         // При первом подлёте показываем освещённую сторону и терминатор.
         // Дальше камера следует только за центром, её угол задаёт пользователь.
         const a=Math.atan2(focus.light[0],focus.light[2])+.63;
@@ -198,35 +307,19 @@
     for(const name of ['pointerup','pointercancel','lostpointercapture']) listen(name,end);
     window.addEventListener('blur',cancel);
 
-    // Видимые орбиты и пояс. Порядок и фазы частиц детерминированы.
-    let seed=21733;
-    function random(){ seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296; }
-    const rocks=Array.from({length:3200},()=>{
-      const a=2.12+random()*1.14;
-      return {a,angle:random()*TAU,inc:(random()-.5)*.16,node:random()*TAU,period:365.256*a**1.5};
-    });
     function tracks(origin,distance) {
       const lines=[];
       function vertex(arr,i,p) {
         for(let j=0;j<3;j++) arr[i*3+j]=(p[j]-origin[j])/distance;
       }
       if(paths.checked) for(const b of bodies) {
+        if(b.minor && (!belt.checked || b!==focus)) continue;
         if(!b.a || b.axis/distance<.009 || b.axis/distance>250 || (b===focus && distance<20*b.r)) continue;
         if(b.parent && distance>b.parent.axis*.9 && focus!==b.parent) continue;
         const count=quality()==='light'?128:256;
         const xyz=new Float32Array(count*3);
         for(let i=0;i<count;i++) vertex(xyz,i,Data.position(b,TAU*i/count));
         lines.push({xyz,tint:b===focus?[.85,.81,.56,.52]:[.5,.68,.91,b.parent ? .26 : .32]});
-      }
-      if(belt.checked && distance>.015) {
-        const n=quality()==='light'?750:quality()==='medium'?1600:rocks.length;
-        const xyz=new Float32Array(n*3);
-        for(let i=0;i<n;i++) {
-          const b=rocks[i], t=b.angle+TAU*(days%b.period)/b.period;
-          const a=Data.scaled(b.a,1.59+(b.a-2.12)*.18,scale);
-          vertex(xyz,i,[a*Math.cos(t),a*b.inc*Math.sin(t+b.node),a*Math.sin(t)]);
-        }
-        lines.push({xyz,tint:[.91,.79,.64,.48],size:1.15});
       }
       return lines;
     }
@@ -237,11 +330,19 @@
               m[2]*p[0]+m[5]*p[1]+m[8]*p[2]+1];
     }
     function render(width,height,proximity=1) {
-      const mode=quality();
-      const dpr=Math.min(window.devicePixelRatio||1,mode==='light'?1:mode==='medium'?1.5:2);
+      const mode=quality(), mobile=controls.mobile();
+      const limit=mode==='light'?1:mode==='medium'?1.5:2;
+      const dpr=Math.min(window.devicePixelRatio||1,limit,mobile?1.25:2);
       const w=Math.round(width*dpr),h=Math.round(height*dpr);
       if(canvas.width!==w || canvas.height!==h) {canvas.width=w; canvas.height=h;}
       update(days,scale);
+      const oldAngle=field.tour.angle;
+      field.update(days,scale,activity);
+      if(focus===field.tour && Number.isFinite(oldAngle)) {
+        const delta=field.tour.angle-oldAngle;
+        const turn=delta-TAU*Math.round(delta/TAU);
+        yaw+=turn; yawT+=turn;
+      }
       const min=Math.min(width,height), focal=min*1.22;
       const lens=[2*focal/width,2*focal/height];
       const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
@@ -269,22 +370,27 @@
         const [x,y,z]=b.v;
         b.x=width/2+focal*x/z; b.y=height/2-focal*y/z; b.px=focal*b.rad/z;
         const margin=Math.max(2,b.px*(b.type===0?8:b.type===6?3:1.6));
-        b.visible=z>0 && b.x>-margin && b.x<width+margin && b.y>-margin && b.y<height+margin;
+        b.visible=(!b.minor || belt.checked) && z>0 && b.x>-margin && b.x<width+margin && b.y>-margin && b.y<height+margin;
         const length=Math.hypot(...b.p)||1;
         b.light=b.p.map(v=>-v/length);
       }
       const sun=byId.sun;
-      if(state.physics && sun.visible && sun.px*dpr>8 && !plasma) plasma=window.BHSolarPhysics.create();
+      if(state.physics && sun.visible && sun.px*dpr>8 && !plasma) plasma=window.BHSolarPhysics.create(mobile);
       const frame={matrix,lens,bodies,lines:tracks(origin,distance),dpr,width,height,origin,distance,
-        focus,quality:mode,activity,physics:state.physics,plasma,
-        clouds:(days%13)/13,steps:mode==='light'?5:mode==='medium'?8:12};
+        focus,mobile,quality:mode,activity,physics:state.physics,plasma,flat:renderer.mode==='Canvas 2D',
+        clouds:(days%13)/13,steps:mode==='light'?5:mobile?6:mode==='medium'?8:12};
       for(const b of bodies) {
+        if(b.minor) window.BHSolarBelt.prepareNamed(b,mobile,mode);
+        else window.BHSolarMoons.prepare(b,mobile,mode);
         if(!b.visible) continue;
-        const pad=b.type===0?6:b.type===6?2.4:b.air?1.13:1.04;
+        const pad=b.type===0?6:b.type===6?2.4:b.feature===11?1.45:b.air?1.13:1.04;
         const bound=pad*b.px*(1+Math.hypot(b.v[0],b.v[1])/b.v[2]) /
           Math.max(.05,1-pad*b.rad/b.v[2])+2;
         b.box=[2*b.x/width-1,1-2*b.y/height,2*bound/width,2*bound/height];
       }
+      frame.shadowCount=window.BHSolarShadows.prepare(bodies,shadows.checked,mobile);
+      field.render(frame,days,scale,belt.checked);
+      frame.sky=prepareSky(frame,renderer.mode,w,h);
       renderer.draw(frame);
       if(proximity===1) {
         lastFrame=frame;
@@ -302,6 +408,7 @@
         let y=b.y+Math.max(3,b.px)+5;
         let x=clamp(b.x,bw/2+3,width-bw/2-3);
         let show=names.checked && b.visible && !(focus===b && b.px>18) &&
+          (!b.minor || b.px>1.3 || focus===field.tour) &&
           b.px<height*.13 && b.x>=0 && b.x<width &&
           b.y>46 && b.y<height-55 && (!b.parent || b.px>1.3 && (focus===b.parent || focus?.parent===b.parent));
         if(show) {
@@ -326,8 +433,9 @@
           }
         }
       }
-      const detail=focus ? (focus.parent ? focus.parent.name+' · ' : '')+
-        'Ø '+Math.round(2*focus.km).toLocaleString('ru-RU')+' км' : 'Выберите планету или спутник';
+      const detail=focus===field.tour ? (scale<.7?'Мелкие камни видны в обзорном масштабе':'Между Марсом и Юпитером') :
+        focus ? (focus.parent ? focus.parent.name+' · ' : '')+
+          'Ø '+Math.round(2*focus.km).toLocaleString('ru-RU')+' км' : 'Выберите объект';
       if(el('detail').textContent!==detail) el('detail').textContent=detail;
     }
 
@@ -372,8 +480,11 @@
       get motion(){return audioMotion;},
       get info(){return {days,scale,focus:focus?.id||'',yaw,pitch,zoom,flight:!!flight,rate:rates[state.speed],
         distance:lastFrame?.distance,mode:renderer.mode,physics:state.physics,plasmaStep:plasma?.version||0,
-        textures:renderer.report?.(),activity,
-        bodies:bodies.map(b=>({id:b.id,x:b.x,y:b.y,px:b.px,r:b.r,axis:b.axis,p:b.p}))};}
+        sky:lastFrame?.sky?.info,
+        textures:renderer.report?.(),activity,mobile:lastFrame?.mobile,dpr:lastFrame?.dpr,
+        eclipses:shadows.checked,shadowCount:lastFrame?.shadowCount,belt:{...field.stats},
+        bodies:bodies.map(b=>({id:b.id,x:b.x,y:b.y,px:b.px,r:b.r,axis:b.axis,p:b.p,
+          spin:b.spin,tilt:b.tilt,mesh:b.mesh?.n||0,shadows:b.shadow?.[2]}))};}
     };
   }
 

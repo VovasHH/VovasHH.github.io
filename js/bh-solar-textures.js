@@ -43,18 +43,22 @@
     }
     function prepare(frame) {
       stamp++;
-      const {bodies,focus,quality,dpr}=frame;
+      const {bodies,focus,quality,dpr,mobile}=frame;
+      const limit=mobile?5:7;
       wanted=new Set();
       hero='';
       let size=0;
       const add=b=>{
-        if(!b || b.type>8 && b.id!=='moon') return;
+        if(!b || b.type<0 || b.minor || b.parent && !window.BHSolarMoons.surfaces.has(b.id)) return;
         wanted.add(b.id);
-        for(const key of layers[b.id]||[]) wanted.add(key);
+        for(const key of layers[b.id]||[]) {
+          if(mobile && wanted.size>=limit) break;
+          wanted.add(key);
+        }
       };
       add(focus);
-      for(const b of bodies) if(b.visible && b.px*dpr>9) add(b);
-      if(focus && large.has(focus.id) && quality==='heavy' && maxSize>=4096 &&
+      for(const b of bodies) if(b.visible && b.px*dpr>(mobile?14:9) && (!mobile||wanted.size<limit)) add(b);
+      if(!mobile && focus && large.has(focus.id) && quality==='heavy' && maxSize>=4096 &&
          focus.px*dpr>300 && !matchMedia('(pointer:coarse)').matches) {
         // Исходник 8k_jupiter.jpg от Solar System Scope имеет ширину 4096.
         const full=focus.id!=='jupiter' && focus.px*dpr>590 && maxSize>=8192;
@@ -68,17 +72,18 @@
       }
       // Ограничиваем число декодирований. Ожидающие файлы продолжат загрузку после repaint().
       for(const name of wanted) {
-        if(pending>=2) break;
+        if(pending>=(mobile?1:2)) break;
         if(!cache.has(name) && !failures.has(name)) {
           cache.set(name,{stamp});
-          load(name,name===hero && size===4096 ? 4096 : 0);
+          const width=mobile && name!=='saturn-ring'?1024:name===hero && size===4096?4096:0;
+          load(name,width);
         }
       }
-      if(cache.size>7) {
+      if(cache.size>limit) {
         const stale=[...cache].filter(([key,item])=>item.handle && !wanted.has(key));
         stale.sort((a,b)=>a[1].stamp-b[1].stamp);
         for(const [key,item] of stale) {
-          if(cache.size<=7) break;
+          if(cache.size<=limit) break;
           evict(key,item);
         }
       }
