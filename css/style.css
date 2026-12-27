@@ -2168,6 +2168,27 @@ body.bh-pseudo-lock { overflow: hidden; }
   white-space: nowrap;
 }
 .solar-label:hover, .solar-label:focus-visible { background: #203449; color: white; }
+.solar-settings .solar-physics {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  width: min(100%, 430px);
+  white-space: normal;
+  height: auto;
+  text-align: left;
+  line-height: 1.4;
+  padding: 9px 12px;
+}
+.solar-physics span {
+  color: #b6c4d6;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.solar-physics[aria-pressed="true"] span { color: #83f8ff; }
+.solar-credit a { color: #bbd5f3; text-decoration: underline; text-underline-offset: 2px; }
 .solar-label.is-point::before {
   content: "";
   position: absolute;

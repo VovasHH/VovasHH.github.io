@@ -56,6 +56,9 @@
     uniform vec3 center, light;
     uniform float radius, spin, tilt;
     uniform int kind;
+    uniform vec4 layers, air, detail;
+    uniform float lodMain, lodExtra;
+    uniform sampler2D baseTex, auxTex, cloudTex, waterTex, plasmaTex;
     vec3 paint(vec3 p) {
       float f=fb(p*4.3);
       float fine=fb(p*46.);
@@ -97,64 +100,206 @@
       vec3 rock=kind==1?vec3(.79,.72,.63):vec3(.78,.78,.79);
       return rock*(.25+.75*smoothstep(.23,.77,.62*f+.38*fine));
     }
-    float rings(float r){
-      float a=smoothstep(1.19,1.35,r)*(1.-smoothstep(2.27,2.32,r));
-      a*=1.-.94*smoothstep(1.91,1.946,r)*(1.-smoothstep(2.013,2.036,r));
-      return a*(.68+.12*sin(102.*r)+.06*sin(226.*r)+.1*sin(19.*r));
+
+    vec2 coords(vec3 p) {
+      return vec2(0.5+atan(p.x,p.z+0.0000001)*0.15915494,0.5-asin(clamp(p.y,-1.0,1.0))*0.31830989);
+    }
+    vec3 rotateBody(vec3 p) {
+      vec2 yz=turn(tilt)*p.yz;
+      vec2 xz=turn(-spin)*vec2(p.x,yz.y);
+      return vec3(xz.x,yz.x,xz.y);
+    }
+    // Карта фотосферы, грануляция и отдельные тёмные области вокруг пятен.
+    vec3 photosphere(vec3 p,float mu) {
+      vec2 st=coords(p);
+      float heat=0.59;
+      if(detail.x>0.0) {
+        vec3 flow=textureLod(plasmaTex,st,0.0).rgb;
+        heat=flow.x;
+        st=st+(flow.yz-vec2(0.5))*0.035;
+      }
+      float tm=detail.y*0.12;
+      float cell=fb(p*29.0+vec3(tm,0.0,-tm));
+      float grains=noise3(p*152.0+vec3(cell*3.4,tm,tm));
+      float fine=noise3(p*347.0+vec3(tm));
+      float bright=cell;
+      if(layers.x>0.0) {
+        vec3 mapColor=textureLod(baseTex,st+vec2(cell-0.5,grains-0.5)*0.003,lodMain).rgb;
+        bright=dot(mapColor,vec3(0.33,0.61,0.06));
+      }
+      float spots=smoothstep(0.70,0.84,fb(p*6.7+vec3(2.1,0.1,1.5))+(cell-0.5)*0.27);
+      float temp=0.44+0.67*bright+0.36*(cell-0.5)+0.19*(grains-0.5)+0.1*(fine-0.5)+1.2*(heat-0.59);
+      float v=clamp(temp*(0.62+0.38*mu)*(1.0-0.82*spots),0.0,1.3);
+      return vec3(1.0-exp(-v*5.2),smoothstep(0.05,1.0,v),0.04+0.83*smoothstep(0.51,1.18,v));
+    }
+    // Корона с радиальными волокнами и дугами над активными областями.
+    vec4 corona(vec3 p,float h) {
+      vec3 dir=rotateBody(p);
+      float tm=detail.y*0.08;
+      float heat=0.56;
+      if(detail.x>0.0) {heat=textureLod(plasmaTex,coords(dir),0.0).r;}
+      float glow=0.54*exp(-h*7.0)+0.16*exp(-h*1.65)+0.065*exp(-h*0.74);
+      float rays=0.0;
+      float loops=0.0;
+      if(h<1.6 && detail.w>6.0) {
+        float warp=noise3(dir*9.0+vec3(tm,h,-tm));
+        float lines=fb(dir*(39.0+warp*5.0)+vec3(0.0,tm,warp+h*1.4));
+        rays=(0.12+lines*lines)*smoothstep(0.22,0.87,warp)*exp(-h*3.1);
+        float arc=abs(noise3(dir*16.0+vec3(h*3.2,0.0,tm))+h*2.7-0.64);
+        loops=(1.0-smoothstep(0.008,0.055,arc))*(0.28+lines)*smoothstep(0.37,0.69,warp)*exp(-h*6.0);
+      }
+      float intensity=glow+(rays+loops)*(0.35+heat*1.35)+0.57*exp(-h*55.0);
+      return vec4(1.0,0.255+0.4*intensity,0.055+0.12*intensity,clamp(intensity,0.0,1.0));
+    }
+    vec4 ringProfile(float r) {
+      if(layers.y>0.0) {
+        vec4 band=textureLod(auxTex,vec2(clamp((r-1.19)/1.13,0.0,1.0),0.5),max(0.0,log2(840.0/detail.w)));
+        return vec4(sqrt(band.rgb)*vec3(1.31,1.23,1.11),band.a);
+      }
+      float a=smoothstep(1.19,1.35,r)*(1.0-smoothstep(2.27,2.32,r));
+      a=a*(1.0-0.94*smoothstep(1.91,1.946,r)*(1.0-smoothstep(2.013,2.036,r)));
+      return vec4(0.91,0.78,0.63,a*(0.68+0.12*sin(102.0*r)+0.06*sin(226.0*r)));
+    }
+    vec3 material(vec3 p,vec3 n,vec3 eye,float daylight,float lit) {
+      vec2 st=coords(p);
+      if(kind==5 || kind==6 || kind==7 || kind==8 || kind==2) {
+        // Медленное смещение облачных поясов разных широт.
+        st.x=st.x+0.0025*sin(37.0*p.y+detail.y*0.14)+0.0013*sin(92.0*p.y-detail.y*0.09);
+      }
+      vec3 c=vec3(0.0);
+      if(layers.x>0.0) {
+        c=textureLod(baseTex,st,lodMain).rgb;
+        if(kind==1 || kind==4 || kind==9) {
+          float grit=fb(p*65.0)-0.5;
+          c=c*(1.0+grit*0.16);
+        }
+      } else {
+        c=paint(p);
+      }
+      if(kind==3) {
+        float cloud=0.0;
+        float ocean=0.0;
+        vec2 weather=st+vec2(detail.z+0.011*sin(9.0*p.y),0.0);
+        if(layers.z>0.0) {
+          cloud=smoothstep(0.04,0.88,textureLod(cloudTex,weather,lodExtra).r);
+          float shadow=textureLod(cloudTex,weather+0.0018*rotateBody(light).xy,lodExtra).r;
+          c=c*(1.0-shadow*0.38);
+        }
+        if(layers.w>0.0) { ocean=textureLod(waterTex,st,lodExtra).r; }
+        float gloss=pow(clamp(dot(reflect(-light,n),eye),0.0,1.0),91.0);
+        c=c+vec3(1.0,0.95,0.86)*ocean*gloss*0.85;
+        c=mix(c,vec3(1.0),cloud*0.94);
+        c=c*(0.025+1.18*lit);
+        if(layers.y>0.0) {
+          vec3 night=textureLod(auxTex,st,lodExtra).rgb;
+          c=c+night*(1.0-smoothstep(-0.2,0.05,daylight))*(1.0-0.78*cloud)*1.13;
+        }
+        return c;
+      }
+      return c*(0.042+lit*1.11);
+    }
+
+    // Однократное рассеяние. Интегрируем оптическую толщину вдоль луча камеры
+    // и от точки рассеяния к Солнцу. В тени тела прямой свет перекрывается.
+    vec4 scatter(vec3 offset,vec3 dir,float d,float sunAngle) {
+      float height=air.w;
+      float outer=1.0+height*7.0;
+      float edge=sqrt(max(0.0,outer*outer-d*d));
+      float endRay=edge;
+      if(d<1.0) { endRay=-sqrt(max(0.0,1.0-d*d)); }
+      float stepLen=(edge+endRay)/detail.x;
+      float optical=0.0;
+      vec3 sum=vec3(0.0);
+      vec3 extinction=air.rgb*0.117+vec3(0.021);
+      float rayleigh=0.75*(1.0+sunAngle*sunAngle);
+      float mie=0.51/pow(max(0.09,1.49-1.4*sunAngle),1.5);
+      for(int i=0;i<12;i++){
+        if(float(i)>=detail.x) {break;}
+        vec3 p=offset+dir*((float(i)+0.5)*stepLen-edge);
+        float mass=exp(-max(0.0,length(p)-1.0)/height)*stepLen/height;
+        float along=dot(p,light);
+        float r2=dot(p,p)-along*along;
+        if(along>=0.0 || r2>1.0) {
+          float ds=(sqrt(max(0.0,outer*outer-r2))-along)/4.0;
+          float toward=0.0;
+          for(int j=0;j<4;j++){
+            float alt=length(p+light*((float(j)+0.5)*ds))-1.0;
+            toward=toward+exp(-max(0.0,alt)/height)*ds/height;
+          }
+          vec3 tr=exp(-extinction*(optical+0.5*mass+toward));
+          sum=sum+mass*tr*(air.rgb*(0.092*rayleigh)+vec3(0.008*mie));
+        }
+        optical=optical+mass;
+      }
+      return vec4(sum,optical);
     }
     void main(){
-      vec3 ray=normalize(vec3(uv/lens,1.));
+      vec3 ray=normalize(vec3(uv/lens,1.0));
       float t=dot(center,ray);
       vec3 off=(t*ray-center)/radius;
       float d=length(off);
-      vec3 axis=vec3(0.,cos(tilt),-sin(tilt));
-      vec3 c=vec3(0.);
-      float a=0.,hit=t;
-      float aa=max(.00001,fwidth(d)*.55);
-      if(d<1.+aa && t>0.){
-        float dz=sqrt(max(0.,1.-d*d));
+      vec3 axis=vec3(0.0,cos(tilt),-sin(tilt));
+      vec3 c=vec3(0.0);
+      float a=0.0;
+      float hit=t;
+      float aa=max(0.00001,fwidth(d)*0.55);
+      vec3 dir=transpose(view)*ray;
+      vec3 offset=transpose(view)*off;
+      if(d<1.0+aa && t>0.0) {
+        float dz=sqrt(max(0.0,1.0-d*d));
         hit=t-radius*dz;
-        vec3 n=transpose(view)*normalize(off-ray*dz);
-        vec3 p=n; p.yz=turn(tilt)*p.yz; p.xz=turn(-spin)*p.xz;
-        c=paint(p);
-        if(kind==0) c*=.81+.23*sqrt(dz);
-        else {
-          float sun=dot(n,light);
-          float lit=pow(max(0.,sun),.66);
-          if(kind==6 && abs(dot(light,axis))>.001){
+        vec3 n=normalize(offset-dir*dz);
+        vec3 p=rotateBody(n);
+        if(kind==0) {
+          c=photosphere(p,dz);
+        } else {
+          float day=dot(n,light);
+          float lit=pow(max(0.0,day),0.61);
+          if(kind==6 && abs(dot(light,axis))>0.001) {
             float q=-dot(n,axis)/dot(light,axis);
-            if(q>0.) lit*=1.-rings(length(n+light*q));
+            if(q>0.0) {lit=lit*(1.0-ringProfile(length(n+light*q)).a);}
           }
-          c*=.115+lit*1.12;
-          if(kind==3 || kind==7 || kind==8)
-            c+=vec3(.14,.52,1.)*pow(1.-dz,2.6)*smoothstep(-.24,.4,sun);
-          if(kind==2 || kind==11) c+=vec3(1.,.59,.18)*pow(1.-dz,2.)*smoothstep(-.2,.35,sun);
+          c=material(p,n,-dir,day,lit);
         }
-        a=1.-smoothstep(1.-aa,1.+aa,d);
+        a=1.0-smoothstep(1.0-aa,1.0+aa,d);
       }
-      if(kind==0){
-        float edge=max(0.,d-1.);
-        float flare=.49*exp(-edge*9.)+.27*exp(-edge*1.8)+.09*exp(-edge*.49);
-        c=mix(vec3(1.,.48,.126),c,a);
-        a=max(a,flare);
+      if(kind==0 && a<1.0) {
+        vec4 halo=corona(offset/max(0.00001,d),max(0.0,d-1.0));
+        c=mix(halo.rgb,c,a);
+        a=max(a,halo.a);
       }
-      if(kind==6){
-        vec3 axisV=view*axis;
-        float denom=dot(ray,axisV);
-        if(abs(denom)>.00001){
-          float k=dot(center,axisV)/denom;
+      if(air.w>0.0 && d<1.0+air.w*7.0) {
+        if(detail.x>0.0 && detail.w>16.0) {
+          vec4 s=scatter(offset,dir,d,dot(dir,light));
+          vec3 tr=exp(-(air.rgb*0.117+vec3(0.021))*s.w);
+          c=sqrt(max(vec3(0.0),c*c*tr+s.rgb));
+          a=max(a,smoothstep(0.0,0.06,s.w)*smoothstep(0.0,0.002,dot(s.rgb,s.rgb)));
+        } else {
+          float horizon=exp(-abs(d-1.0)/(air.w*3.1+0.018));
+          float edgeLight=smoothstep(-0.15,0.65,dot(offset,light));
+          c=c+air.rgb*edgeLight*horizon*0.72;
+          a=max(a,horizon*edgeLight);
+        }
+      }
+      if(kind==6) {
+        float denom=dot(dir,axis);
+        if(abs(denom)>0.00001) {
+          float k=dot(center,view*axis)/denom;
           vec3 q=transpose(view)*(ray*k-center)/radius;
           float r=length(q);
-          if(k>0. && (a==0. || k<hit) && r>1.19 && r<2.32){
-            float opacity=rings(r);
-            float shade=dot(q,light)<0.?smoothstep(.97,1.04,length(cross(q,light))):1.;
-            vec3 tint=mix(vec3(.7,.55,.42),vec3(.99,.88,.71),.5+.5*sin(r*16.));
-            c=mix(c,tint*(.22+.78*shade),a>0.?opacity:1.);
-            a=max(a,opacity); hit=k;
+          if(k>0.0 && (a==0.0 || k<hit) && r>1.19 && r<2.32) {
+            vec4 band=ringProfile(r);
+            float shade=1.0;
+            if(dot(q,light)<0.0) {shade=smoothstep(0.97,1.04,length(cross(q,light)));}
+            float amount=1.0;
+            if(a>0.0) {amount=band.a;}
+            c=mix(c,band.rgb*(0.18+0.88*shade),amount);
+            a=max(a,band.a);
+            hit=k;
           }
         }
       }
-      if(a<.006 || hit<=0.) discard;
+      if(a<0.006 || hit<=0.0) {discard;}
       gl_FragDepth=clamp(.5+log2(hit*ray.z)*.016,.001,.999);
       color=vec4(c,a);
     }`;
@@ -175,7 +320,7 @@
     out vec4 color;
     void main(){color=tint;}`;
 
-  function create(canvas) {
+  function create(canvas,repaint) {
     const gl=canvas.getContext('webgl2',{alpha:false, antialias:true, preserveDrawingBuffer:false});
     if (!gl) return null;
     function compile(type,src) {
@@ -204,7 +349,31 @@
     gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
     gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
     gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    function upload(source) {
+      const tex=gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D,tex);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+      if(source) gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);
+      else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+      gl.generateMipmap(gl.TEXTURE_2D);
+      return {tex,width:source?.width||1};
+    }
+    const empty=upload(null), field=upload(null);
+    const maps=window.BHSolarTextures.create(upload,x=>gl.deleteTexture(x.tex),repaint,gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    gl.useProgram(ball.p);
+    ['baseTex','auxTex','cloudTex','waterTex','plasmaTex'].forEach((key,i)=>gl.uniform1i(ball.u[key],i));
+    let lastStep=-1;
     function draw(frame) {
+      maps.prepare(frame);
+      const plasma=frame.plasma;
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D,field.tex);
+      if(plasma && lastStep!==plasma.version) {
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,plasma.width,plasma.height,0,gl.RGBA,gl.UNSIGNED_BYTE,plasma.pixels);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+        lastStep=plasma.version;
+      }
       const {matrix,lens,bodies,lines,dpr,width,height}=frame;
       function use(prog){
         gl.useProgram(prog.p);
@@ -218,7 +387,6 @@
       gl.uniform4f(use(bg).box,0,0,1,1);
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
       gl.enable(gl.BLEND);
-      gl.enable(gl.DEPTH_TEST);
       gl.enableVertexAttribArray(0);
       const path=use(line);
       for (const item of lines) {
@@ -228,14 +396,23 @@
         gl.drawArrays(item.size ? gl.POINTS : gl.LINE_LOOP,0,item.xyz.length/3);
       }
       gl.disableVertexAttribArray(0);
+      // Орбиты — подсказки. Их линии не должны прорезать диск ближайшего тела.
+      gl.enable(gl.DEPTH_TEST);
       const u=use(ball);
       for (const b of bodies) {
         if (!b.visible || b.px < .26) continue;
-        const pad=b.type===0 ? 8 : b.type===6 ? 2.4 : 1.04;
-        // Квадрат покрывает силуэт и при наклонном взгляде вблизи.
-        const bound=pad*b.px*(1+Math.hypot(b.v[0],b.v[1])/b.v[2]) /
-          Math.max(.05,1-pad*b.rad/b.v[2])+2;
-        gl.uniform4f(u.box,2*b.x/width-1,1-2*b.y/height,2*bound/width,2*bound/height);
+        const textures=maps.forBody(b);
+        for(let i=0;i<4;i++) {
+          gl.activeTexture(gl.TEXTURE0+i);
+          gl.bindTexture(gl.TEXTURE_2D,(textures[i]||empty).tex);
+        }
+        const px=b.px*dpr;
+        gl.uniform4fv(u.layers,textures.map(t=>t?1:0));
+        gl.uniform4fv(u.air,b.air||[0,0,0,0]);
+        gl.uniform4f(u.detail,frame.physics?frame.steps:0,frame.activity,frame.clouds,px);
+        gl.uniform1f(u.lodMain,Math.max(0,Math.log2((textures[0]?.width||1)/(6.28*px))));
+        gl.uniform1f(u.lodExtra,Math.max(0,Math.log2(2048/(6.28*px))));
+        gl.uniform4fv(u.box,b.box);
         gl.uniform3fv(u.center,b.v);
         gl.uniform3fv(u.light,b.light);
         gl.uniform1f(u.radius,b.rad);
@@ -245,7 +422,7 @@
         gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
       }
     }
-    return {draw,mode:'WebGL2'};
+    return {draw,mode:'WebGL2',report:maps.report};
   }
   window.BHSolarGL={create};
 })();

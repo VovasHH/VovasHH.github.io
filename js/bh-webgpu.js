@@ -428,7 +428,8 @@
     let info = null;
     try { info = adapter.info ? { vendor: adapter.info.vendor, architecture: adapter.info.architecture, device: adapter.info.device, description: adapter.info.description } : null; } catch (e) {}
 
-    return { kind: 'webgpu', info, resize, render, dispose, stats };
+    // Солнечная система берёт устройство взаймы. Уничтожает его только рендерер ЧД.
+    return { kind: 'webgpu', info, device, resize, render, dispose, stats };
   }
 
   window.BHWebGPU = { create, QUALITY, DESKTOP, profileFor };

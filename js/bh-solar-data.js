@@ -45,9 +45,16 @@
     }
     return [direction(arg), direction(arg + Math.PI/2)];
   }
+  // Параметры оптической модели для визуализации. RGB — оттенок рассеяния,
+  // w — эффективная высота слоя в радиусах тела. Для малых дисков слой усилен.
+  const air = {
+    venus:[1,.73,.39,.005], earth:[.19,.45,1,.0032], mars:[1,.39,.17,.004],
+    jupiter:[1,.77,.57,.002], saturn:[1,.79,.51,.0025],
+    uranus:[.34,.88,1,.003], neptune:[.19,.44,1,.003], titan:[1,.52,.11,.012]
+  };
   function create() {
     const bodies = planets.map(([id,name,km,rotation,tilt,size,orbit,a,e,inc,L,peri,node,period],type) => ({
-      id,name,km,rotation,tilt:tilt*DEG,size,orbit,a,e,period,type,
+      id,name,km,rotation,tilt:tilt*DEG,size,orbit,a,e,period,type,air:air[id],
       phase:(L-peri)*DEG, basis:basis(inc*DEG,node*DEG,(peri-node)*DEG)
     }));
     const byId = Object.fromEntries(bodies.map(b => [b.id,b]));
@@ -56,7 +63,7 @@
       const tilt = host === 'earth' ? inc*DEG : parent.tilt + inc*DEG;
       const body = {id,name,parent,km,period,rotation:period,tilt,orbit,a:axis/AU,e:0,
         phase:i*2.4+.84, basis:basis(tilt,0,0), size:.005+.009*km/2631,
-        type:id === 'io' ? 10 : id === 'titan' ? 11 : ['europa','enceladus','triton'].includes(id) ? 12 : 9};
+        air:air[id],type:id === 'io' ? 10 : id === 'titan' ? 11 : ['europa','enceladus','triton'].includes(id) ? 12 : 9};
       bodies.push(body);
       byId[id]=body;
     });

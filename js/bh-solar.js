@@ -13,8 +13,12 @@
   function create(controls) {
     const {rotation,inertia,reduced,quality}=controls;
     const {bodies,byId,update}=Data.create();
-    const canvas=document.createElement('canvas');
-    const renderer=window.BHSolarGL.create(canvas) || fallback(canvas);
+    let canvas=document.createElement('canvas'),renderer;
+    const input=[];
+    function listen(...args) {
+      input.push(args);
+      canvas.addEventListener(...args);
+    }
     const el=name=>document.getElementById('solar-'+name);
     const pick=el('pick'), labels=el('labels'), scaleInput=el('scale');
     const paths=el('paths'), names=el('names'), belt=el('belt');
@@ -23,6 +27,49 @@
     let scale=1, scaleTarget=1, focus=null, flight=null, lastFrame=null;
     let yaw=.35, pitch=.71, zoom=1, yawT=yaw, pitchT=pitch, zoomT=1;
     let vy=0, vp=0, dirty=true, audioMotion={};
+    const redraw=()=>{dirty=true;};
+    const physics=el('physics');
+    let plasma=null, activity=0;
+    function setPhysics(on) {
+      state.physics=!!on && renderer.mode!=='Canvas 2D';
+      physics.disabled=renderer.mode==='Canvas 2D';
+      physics.setAttribute('aria-pressed',String(state.physics));
+      el('physics-value').textContent=physics.disabled?'Недоступно':state.physics?'Вкл':'Выкл';
+      if(!state.physics) plasma=null;
+      dirty=true;
+    }
+    physics.onclick=()=>setPhysics(!state.physics);
+    // У canvas нельзя поменять тип контекста. Сохраняем камеру и переносим
+    // обработчики на новый холст при потере устройства или ошибке WebGPU.
+    function useGL(reason) {
+      if(reason) console.warn('Солнечная система переходит на WebGL2',reason);
+      if(renderer) {
+        cancel();
+        renderer.dispose?.();
+      }
+      const old=canvas;
+      canvas=document.createElement('canvas');
+      try { renderer=window.BHSolarGL.create(canvas,redraw); }
+      catch(error) {
+        console.warn('WebGL2 недоступен',error);
+        canvas=document.createElement('canvas');
+        renderer=null;
+      }
+      if(!renderer) renderer=fallback(canvas);
+      for(const args of input) canvas.addEventListener(...args);
+      if(old.parentNode) old.replaceWith(canvas);
+      setPhysics(state.physics);
+      controls.modeChanged?.();
+    }
+    if(controls.device && window.BHSolarGPU) {
+      try {
+        renderer=window.BHSolarGPU.create(canvas,controls.device,redraw,reason=>{
+          if(renderer?.mode==='WebGPU') useGL(reason);
+        });
+      } catch(error) { useGL(error); }
+    }
+    if(!renderer) useGL();
+    setPhysics(false);
     const pointers=new Map();
     let drag=null, span=0;
     const buttons=new Map();
@@ -54,6 +101,7 @@
     for (const control of [paths,names,belt]) control.onchange=()=>{dirty=true;};
     function resetSettings() {
       paths.checked=names.checked=belt.checked=true;
+      setPhysics(false);
       syncScale(1);
     }
     function select(id) {
@@ -97,7 +145,7 @@
       options.sort((a,b)=>Math.hypot(x-a.x,y-a.y)-Math.hypot(x-b.x,y-b.y));
       if(options.length) select(options[0].id);
     }
-    canvas.addEventListener('wheel',e=>{
+    listen('wheel',e=>{
       e.preventDefault();
       const delta=e.deltaY*(e.deltaMode===1?18:e.deltaMode===2?240:1);
       changeZoom(Math.exp(clamp(delta,-160,160)*.0014));
@@ -109,7 +157,7 @@
     function begin(p,moved) {
       drag={x:p.x,y:p.y,amount:0,moved,samples:[{t:performance.now(),theta:yawT,phi:pitchT}]};
     }
-    canvas.addEventListener('pointerdown',e=>{
+    listen('pointerdown',e=>{
       if (e.button!==0 || pointers.size>=2) return;
       const p={x:e.clientX,y:e.clientY};
       pointers.set(e.pointerId,p);
@@ -117,7 +165,7 @@
       vy=vp=0;
       if(pointers.size===2) {span=pinch(); drag=null;} else begin(p,false);
     });
-    canvas.addEventListener('pointermove',e=>{
+    listen('pointermove',e=>{
       const p=pointers.get(e.pointerId);
       if(!p) return;
       p.x=e.clientX; p.y=e.clientY;
@@ -147,7 +195,7 @@
       }
       drag=null;
     }
-    for(const name of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(name,end);
+    for(const name of ['pointerup','pointercancel','lostpointercapture']) listen(name,end);
     window.addEventListener('blur',cancel);
 
     // Видимые орбиты и пояс. Порядок и фазы частиц детерминированы.
@@ -225,7 +273,18 @@
         const length=Math.hypot(...b.p)||1;
         b.light=b.p.map(v=>-v/length);
       }
-      const frame={matrix,lens,bodies,lines:tracks(origin,distance),dpr,width,height,origin,distance};
+      const sun=byId.sun;
+      if(state.physics && sun.visible && sun.px*dpr>8 && !plasma) plasma=window.BHSolarPhysics.create();
+      const frame={matrix,lens,bodies,lines:tracks(origin,distance),dpr,width,height,origin,distance,
+        focus,quality:mode,activity,physics:state.physics,plasma,
+        clouds:(days%13)/13,steps:mode==='light'?5:mode==='medium'?8:12};
+      for(const b of bodies) {
+        if(!b.visible) continue;
+        const pad=b.type===0?6:b.type===6?2.4:b.air?1.13:1.04;
+        const bound=pad*b.px*(1+Math.hypot(b.v[0],b.v[1])/b.v[2]) /
+          Math.max(.05,1-pad*b.rad/b.v[2])+2;
+        b.box=[2*b.x/width-1,1-2*b.y/height,2*bound/width,2*bound/height];
+      }
       renderer.draw(frame);
       if(proximity===1) {
         lastFrame=frame;
@@ -242,7 +301,8 @@
         const bw=small?65:76;
         let y=b.y+Math.max(3,b.px)+5;
         let x=clamp(b.x,bw/2+3,width-bw/2-3);
-        let show=names.checked && b.visible && b.px<height*.13 && b.x>=0 && b.x<width &&
+        let show=names.checked && b.visible && !(focus===b && b.px>18) &&
+          b.px<height*.13 && b.x>=0 && b.x<width &&
           b.y>46 && b.y<height-55 && (!b.parent || b.px>1.3 && (focus===b.parent || focus?.parent===b.parent));
         if(show) {
           show=false;
@@ -250,7 +310,8 @@
             if(pos<45 || pos>height-76 || (pos<99 && Math.abs(x-width/2)<130)) continue;
             if(boxes.some(box=>Math.abs(box.x-x)<bw && Math.abs(box.y-pos)<24)) continue;
             if(bodies.some(o=>o!==b && o.visible && (!o.parent || o.px>1.3) &&
-              Math.abs(o.x-x)<bw/2+o.px && Math.abs(o.y-pos-11)<13+o.px)) continue;
+              Math.abs(o.x-x)<bw/2+o.px*(o.type===6?2.32:1) &&
+              Math.abs(o.y-pos-11)<13+o.px*(o.type===6?1.34:1))) continue;
             show=true; y=pos; boxes.push({x,y}); break;
           }
         }
@@ -271,7 +332,13 @@
     }
 
     function tick(dt,paused,width,height) {
-      if(!paused) {days+=dt*rates[state.speed]/86400;dirty=true;}
+      if(!paused) {
+        const rate=rates[state.speed];
+        days+=dt*rate/86400;
+        activity+=dt*Math.min(3,1+Math.log10(rate)*.3);
+        if(plasma && byId.sun.visible && byId.sun.px>4) plasma.step(dt,rate);
+        dirty=true;
+      }
       const still=reduced();
       if(flight){
         flight.t+=dt/(scale<.5 ? 1.8 : 1.12);
@@ -299,11 +366,13 @@
       if(dirty) render(width,height);
     }
     return {
-      canvas,render,tick,select,cancel,resetSettings,resetCamera,state,speedLabels,
+      get canvas(){return canvas;},
+      render,tick,select,cancel,resetSettings,resetCamera,state,speedLabels,
       get mode(){return renderer.mode;},
       get motion(){return audioMotion;},
       get info(){return {days,scale,focus:focus?.id||'',yaw,pitch,zoom,flight:!!flight,rate:rates[state.speed],
-        distance:lastFrame?.distance,
+        distance:lastFrame?.distance,mode:renderer.mode,physics:state.physics,plasmaStep:plasma?.version||0,
+        textures:renderer.report?.(),activity,
         bodies:bodies.map(b=>({id:b.id,x:b.x,y:b.y,px:b.px,r:b.r,axis:b.axis,p:b.p}))};}
     };
   }

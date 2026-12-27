@@ -211,7 +211,7 @@
     if (world) {
       const count = { light: 750, medium: 1600, heavy: 3200 }[state.resolvedQuality];
       return world.mode + ' · ' + QUALITY_LABELS[state.resolvedQuality] + ' · до ' + count +
-        ' астероидов. Качество влияет на разрешение и плавность линий орбит.';
+        ' астероидов. На тяжёлом качестве при приближении на компьютере доступны карты 4K и 8K.';
     }
     const table = qualityTable();
     const q = table[state.resolvedQuality] || null;
@@ -535,7 +535,10 @@
     state.ready = true;
     state.resolvedQuality = resolveQuality(state.qualityMode);
     resetDynamicScale();
-    if (el.renderer) { el.renderer.textContent = rendererLabel(); el.renderer.title = rendererTitle(); }
+    if (el.renderer) {
+      el.renderer.textContent = world ? world.mode : rendererLabel();
+      el.renderer.title = world ? 'Солнечная система' : rendererTitle();
+    }
     resizeAll();
     syncQualityUI();
     syncControls();
@@ -1265,7 +1268,14 @@
     if (!target || typeof target.create !== 'function') return false;
     try {
       const scene = sceneCache.get(id) || target.create({
-        rotation, inertia: inertiaK, reduced: prefersReducedMotion, quality: () => state.resolvedQuality
+        rotation, inertia: inertiaK, reduced: prefersReducedMotion, quality: () => state.resolvedQuality,
+        device: state.rendererKind === 'webgpu' ? state.renderer.device : null,
+        modeChanged: function () {
+          if (world && visit?.id === id) {
+            el.renderer.textContent = world.mode;
+            syncQualityUI();
+          }
+        }
       });
       visit = { id, scene };
       drawDestination(0);
