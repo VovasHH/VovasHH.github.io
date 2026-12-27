@@ -981,7 +981,8 @@
       if (musicShelf) ramp(musicShelf.gain, 5.0 * proxCur, t, 0.25);
 
       // 2. Гул ЧД: глубина и громкость растут с близостью и массой; тон слегка проседает.
-      if (droneGain) ramp(droneGain.gain, 0.085 + 0.20 * proxCur + 0.06 * weightCur + 0.03 * s, t, 0.4);
+      // У планет оставляем музыку и отклик камеры, без низкого гула ЧД.
+      if (droneGain) ramp(droneGain.gain, info && info.solar ? 0.0001 : 0.085 + 0.20 * proxCur + 0.06 * weightCur + 0.03 * s, t, 0.4);
       if (droneFilter) ramp(droneFilter.frequency, 220 + 150 * proxCur + 80 * weightCur + 60 * s, t, 0.4);
       if (droneLfo) ramp(droneLfo.osc.frequency, 0.038 + 0.018 * s, t, 0.5);
       for (let i = 0; i < droneOscs.length; i++) ramp(droneOscs[i].detune, -90 * proxCur, t, 0.5);

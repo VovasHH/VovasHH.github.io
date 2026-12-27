@@ -146,6 +146,8 @@
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       if (w === W && h === H && dpr === DPR && stars) return;
       W = w; H = h; DPR = dpr;
+      // При повороте телефона меняются пропорции карты и проекция цели.
+      if (view && view.resize) anchor = normalizeAnchor(view.resize(W, H));
       canvas.width = Math.max(2, Math.round(w * dpr));
       canvas.height = Math.max(2, Math.round(h * dpr));
       canvas.style.width = w + 'px';
@@ -583,6 +585,7 @@
 
     function render(live, staticLive) {
       if (!playing) return;
+      resize();
       const tau = dur > 0 ? clamp(elapsed / dur, 0, 1) : 1;
       drawFrame(tau, live || null, !!staticLive);
     }
@@ -634,12 +637,9 @@
 
     function destroy() {
       cancel();
-      window.removeEventListener('resize', onWinResize);
       ctx = null;
       stars = null; starRng = null; view = null; featherDst = null;
     }
-    function onWinResize() { if (playing) resize(); }
-    window.addEventListener('resize', onWinResize);
 
     const api = {
       play: play,

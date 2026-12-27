@@ -20,6 +20,10 @@
   <script src="js/bh-webgl.js" defer></script>
   <script src="js/bh-warp.js" defer></script>
   <script src="js/bh-galaxy3d.js" defer></script>
+  <script src="js/bh-solar-data.js" defer></script>
+  <script src="js/bh-solar-gl.js" defer></script>
+  <script src="js/bh-solar.js" defer></script>
+  <script src="js/bh-destinations.js" defer></script>
   <script src="js/bh-map.js" defer></script>
   <script src="js/game.js" defer></script>
   <script src="js/cloth-tear.js" defer></script>
@@ -111,14 +115,7 @@
               <section class="bh-map" id="bh-map" role="region" aria-labelledby="bh-map-title" aria-describedby="bh-map-info" tabindex="-1" hidden>
                 <div class="bh-map-stage" id="bh-map-stage">
                   <canvas class="bh-map-canvas" id="bh-map-canvas" aria-hidden="true"></canvas>
-                  <button class="bh-map-marker bh-map-marker-bh" id="bh-map-bh" type="button" aria-label="Чёрная дыра — вы здесь" aria-pressed="false">
-                    <span class="bh-map-pin" aria-hidden="true"></span>
-                    <span class="bh-map-label" aria-hidden="true"><strong>Чёрная дыра</strong><span>вы здесь</span></span>
-                  </button>
-                  <button class="bh-map-marker bh-map-marker-sun" id="bh-map-sun" type="button" aria-label="Солнечная система — рукав Ориона" aria-pressed="false">
-                    <span class="bh-map-pin" aria-hidden="true"></span>
-                    <span class="bh-map-label" aria-hidden="true"><strong>Солнечная система</strong><span>рукав Ориона</span></span>
-                  </button>
+                  <!-- Маркеры создаёт BHMap из каталога BHDestinations. -->
                 </div>
                 <header class="bh-map-head">
                   <div class="bh-map-heading">
@@ -126,7 +123,7 @@
                     <h2 class="bh-map-title" id="bh-map-title">Карта Галактики</h2>
                   </div>
                   <div class="bh-map-actions">
-                    <button class="bh-btn bh-map-close" id="bh-map-close" type="button">← Назад к симуляции</button>
+                    <button class="bh-btn bh-map-close" id="bh-map-close" type="button">← Вернуться</button>
                     <button class="bh-btn bh-map-reset" id="bh-map-reset" type="button" title="Сбросить ракурс и масштаб" aria-label="Сбросить ракурс и масштаб">
                       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M3.3 10a9 9 0 1 1 1.5 7.4"/></svg>
                     </button>
@@ -134,13 +131,48 @@
                 </header>
                 <footer class="bh-map-foot">
                   <p class="bh-map-note" id="bh-map-info">Тяни карту для вращения. Колесо или щипок меняют расстояние до Галактики.</p>
+                  <button class="bh-btn bh-map-go" id="bh-map-go" type="button" hidden>Отправиться →</button>
                 </footer>
               </section>
 
-              <!-- Анимация варп-перехода между симуляцией и картой -->
+              <section class="bh-destination" id="bh-destination" aria-labelledby="bh-destination-title" hidden>
+                <div id="bh-destination-view" aria-hidden="true"></div>
+                <div id="solar-labels" class="solar-only"></div>
+                <header class="bh-map-head">
+                  <div class="bh-map-heading">
+                    <span class="eyebrow" id="bh-destination-label"></span>
+                    <h2 class="bh-map-title" id="bh-destination-title"></h2>
+                  </div>
+                  <div class="solar-only solar-selection">
+                    <select id="solar-pick" aria-label="Наблюдать за объектом">
+                      <option value="">Вся система</option>
+                    </select>
+                    <span id="solar-detail"></span>
+                  </div>
+                  <button class="bh-btn bh-map-close" id="bh-destination-back" type="button">← Карта Галактики</button>
+                </header>
+              </section>
+
+              <!-- Общий варп между картой и объектами -->
               <canvas class="bh-warp-canvas" id="bh-warp-canvas" aria-hidden="true" hidden></canvas>
 
               <div class="bh-settings" id="bh-settings" hidden>
+                <div class="solar-only solar-settings">
+                  <div class="bh-slider">
+                    <label class="bh-slider-top" for="solar-scale">Масштаб системы <output id="solar-scale-out" for="solar-scale"></output></label>
+                    <input type="range" id="solar-scale" min="0" max="100" step="1" value="100">
+                  </div>
+                  <div class="bh-preset-row" role="group" aria-label="Масштаб системы">
+                    <button class="bh-btn" id="solar-real" type="button" aria-pressed="false">Реалистичный</button>
+                    <button class="bh-btn" id="solar-overview" type="button" aria-pressed="true">Обзорный</button>
+                  </div>
+                  <p class="bh-setting-note">Слева — реальные пропорции. Справа планеты крупнее, орбиты ближе друг к другу. Выбирай тела из списка, даже если они слишком малы для клика.</p>
+                  <div class="solar-options">
+                    <label><input id="solar-paths" type="checkbox" checked> Орбиты</label>
+                    <label><input id="solar-names" type="checkbox" checked> Подписи</label>
+                    <label><input id="solar-belt" type="checkbox" checked> Пояс астероидов</label>
+                  </div>
+                </div>
                 <div class="bh-setting-block">
                   <span class="bh-setting-title">Качество рендера</span>
                   <div class="bh-seg bh-seg-wrap" id="bh-quality" role="group" aria-label="Качество рендера">
@@ -161,7 +193,7 @@
                   <p class="bh-setting-note" id="bh-fps-note">…</p>
                 </div>
 
-                <div class="bh-setting-block">
+                <div class="bh-setting-block blackhole-only">
                   <span class="bh-setting-title">Пресеты</span>
                   <div class="bh-preset-row" id="bh-presets" role="group" aria-label="Пресеты">
                     <button type="button" class="bh-btn" data-preset="gargantua">Гаргантюа</button>
@@ -206,7 +238,8 @@
                 <div class="bh-settings-foot">
                   <button class="bh-btn" id="bh-settings-reset" type="button">Сбросить настройки</button>
                 </div>
-                <p class="bh-setting-note">Настройки применяются сразу и на лету. Симуляция идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска к исходным значениям — качество рендера, инерция камеры, звук и громкость, скорость и камеру это не затрагивает. «Инерция камеры» задаёт, как долго камера докатывается после отпускания (0 — без докатывания). Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
+                <p class="bh-setting-note blackhole-only">Настройки применяются сразу и на лету. Симуляция идёт, пока не поставлена пауза. «Сбросить настройки» вернёт слайдеры диска к исходным значениям — качество рендера, инерция камеры, звук и громкость, скорость и камеру это не затрагивает. «Инерция камеры» задаёт, как долго камера докатывается после отпускания (0 — без докатывания). Музыка и звуки пространства регулируются отдельно: «Громкость музыки» меняет только трек, «Громкость эффектов» — только космические звуки.</p>
+                <p class="bh-setting-note solar-only">Сброс вернёт обзорный масштаб, орбиты, подписи и астероиды. Камера, время, скорость и громкость сохранятся.</p>
               </div>
 
             </div>

@@ -19,8 +19,8 @@
   const BASE_DIST = 2.85, MIN_DIST = 1.28, MAX_DIST = 6.6; // в радиусах диска
   const ROLL = -0.12;
   const ROT_SPEED = 0.045;     // рад/с: медленное авто-вращение спирали
-  const SUN_R = 0.62;          // радиус орбиты Солнца в долях радиуса диска
-  const BH_R = 0.46;           // радиус ЧД в другом спиральном рукаве (не в центре)
+  const catalog = window.BHDestinations;
+  const kinds = Object.keys(catalog);
   const ARM_BASE = -1.72;      // стартовый наклон основного рукава
   const ARM_WIND = 0.24;       // раствор логарифмической спирали (b = tan угла)
   const ARM_R0 = 0.1;
@@ -225,19 +225,13 @@
     return out;
   }
 
-  const SUN_ANGLE = armAngle(ARM_BASE, SUN_R, ARM_R0);
-  const BH_ANGLE = armAngle(ARM_BASE + Math.PI, BH_R, ARM_R0);
-  // Точки назначения для крупного плана варпа (точка диска до поворота):
-  // сейчас цель — маркер ЧД; позже сюда же добавляется Солнечная система.
-  const TARGETS = {
-    bh: { angle: BH_ANGLE, r: BH_R },
-    sun: { angle: SUN_ANGLE, r: SUN_R }
-  };
+  const TARGETS = Object.create(null);
+  for (const kind of kinds) {
+    const { r, angle, arm = 0 } = catalog[kind];
+    const a = Number.isFinite(angle) ? angle : armAngle(ARM_BASE + arm, r, ARM_R0);
+    TARGETS[kind] = { r, x: r * Math.cos(a), y: r * Math.sin(a) };
+  }
   const INFO_DEFAULT = 'Тяни карту для вращения. Колесо или щипок меняют расстояние до Галактики.';
-  const INFO_MARKER = {
-    bh: 'Чёрная дыра — вы здесь. Симуляция идёт у этой чёрной дыры в одном из спиральных рукавов Галактики, в стороне от центра.',
-    sun: 'Солнечная система. Наш дом на окраине спирального рукава — примерно в 26 тыс. световых лет от центра.'
-  };
 
   function create(opts) {
     opts = opts || {};
@@ -247,12 +241,33 @@
     let canvas = opts.canvas || document.getElementById('bh-map-canvas');
     const closeBtn = opts.closeBtn || document.getElementById('bh-map-close');
     const resetBtn = root && root.querySelector('#bh-map-reset');
-    const markers = {
-      bh: opts.bh || document.getElementById('bh-map-bh'),
-      sun: opts.sun || document.getElementById('bh-map-sun')
-    };
+    const goBtn = root && root.querySelector('#bh-map-go');
+    const markers = Object.create(null);
     const infoEl = opts.info || document.getElementById('bh-map-info');
     if (!root || !stage || !canvas) return null;
+    const labels = Object.create(null);
+    for (const kind of kinds) {
+      const entry = catalog[kind];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'bh-map-' + kind;
+      btn.className = 'bh-map-marker bh-map-marker-' + kind;
+      btn.style.setProperty('--pin', entry.color);
+      btn.setAttribute('aria-label', entry.title + ' — ' + entry.label);
+      const pin = document.createElement('span');
+      pin.className = 'bh-map-pin';
+      const label = document.createElement('span');
+      label.className = 'bh-map-label';
+      const title = document.createElement('strong');
+      title.textContent = entry.title;
+      const subtitle = document.createElement('span');
+      subtitle.textContent = entry.label;
+      label.append(title, subtitle);
+      btn.append(pin, label);
+      stage.appendChild(btn);
+      markers[kind] = btn;
+      labels[kind] = label;
+    }
 
     let ctx = null;
     let sprites = null;
@@ -432,26 +447,35 @@
     let vRot = 0, vTilt = 0;   // угловые скорости цели после отпускания
     let hover = false, dragging = false, focusMarker = false, forceDraw = true;
     let drag = null;       // { id, x, y, samples }
-    let active = '';       // выбранный маркер: '' | 'bh' | 'sun'
+    let origin = 'bh';
+    let active = ''; // ключ выбранного объекта
+    function setOrigin(id) {
+      origin = id;
+      for (const kind of kinds) {
+        const label = kind === id ? 'вы здесь' : catalog[kind].label;
+        labels[kind].lastElementChild.textContent = label;
+        markers[kind].setAttribute('aria-label', catalog[kind].title + ' — ' + label);
+        markers[kind].classList.toggle('is-origin', kind === id);
+      }
+    }
     let infoKey = '';      // какой текст сейчас в подписи
-    const markerLast = { bh: '', sun: '' };
-    const labelAbove = { bh: false, sun: false };
-    const labels = {
-      bh: markers.bh && markers.bh.querySelector('.bh-map-label'),
-      sun: markers.sun && markers.sun.querySelector('.bh-map-label')
-    };
-    const labelMargin = { bh: 0, sun: 0 };
+    const markerLast = Object.create(null);
+    const labelSize = Object.create(null);
+    function invalidateMarkers() {
+      for (const kind of kinds) markerLast[kind] = '';
+    }
     let labelTop = 0, labelBottom = 0;
-    // Считываем размеры только на открытии и при смене размера окна.
-    // Во время подготовки варпа карта скрыта и размеров подписей ещё нет.
+    // Измеряем DOM при смене текста/размера, а не в цикле вращения.
     function measureLabels() {
       if (root.hidden) return;
-      const bottom = closeBtn ? closeBtn.offsetTop + closeBtn.offsetHeight : 0;
-      const clearance = 23 + Math.max(labels.bh?.offsetHeight || 0, labels.sun?.offsetHeight || 0);
-      labelTop = bottom + clearance;
-      labelBottom = stage.clientHeight - (infoEl?.offsetHeight || 0) - 12 - clearance;
-      for (const kind of ['bh', 'sun']) {
-        labelMargin[kind] = (labels[kind]?.offsetWidth || 0) / 2 + 5;
+      const actions = closeBtn.parentElement;
+      labelTop = actions.offsetTop + actions.offsetHeight + 5;
+      const foot = infoEl.parentElement;
+      labelBottom = foot.offsetTop + infoEl.offsetTop - 5;
+      invalidateMarkers();
+      for (const kind of kinds) {
+        const label = labels[kind];
+        if (label.offsetWidth) labelSize[kind] = { w: label.offsetWidth / 2, h: label.offsetHeight / 2 };
       }
     }
     function inertiaK() {
@@ -459,12 +483,6 @@
       if (typeof v === 'function') { try { v = v(); } catch (e) { v = 1; } }
       const n = Number(v);
       return isFinite(n) ? clamp(n, 0, 2) : 1;
-    }
-    function setLabelAbove(kind, above) {
-      if (labelAbove[kind] === above) return;
-      labelAbove[kind] = above;
-      const btn = markers[kind];
-      if (btn) btn.classList.toggle('is-label-above', above);
     }
 
     function size2d() {
@@ -496,7 +514,7 @@
       cx = w / 2; cy = h / 2;
       R = Math.max(40, Math.min(w * 0.42, h * 0.46));
       S = clamp(R / 240, 0.62, 1.35);
-      markerLast.bh = ''; markerLast.sun = '';
+      invalidateMarkers();
       if (backendKind === 'gl') {
         let res = null;
         try { res = backend.resize(w, h, dpr, q, coarse, budgetScale); } catch (e) { res = null; }
@@ -570,33 +588,40 @@
       }
       ctx.globalAlpha = 1;
     }
-    function placeMarker(kind, point, other, above) {
+    function placeMarker(kind, point, other, above, occupied) {
       const btn = markers[kind];
-      if (!btn) return;
       const sx = Math.round(point.x * 10) / 10, sy = Math.round(point.y * 10) / 10;
       const outside = sx < 6 || sx > W - 6 || sy < 6 || sy > H - 6;
       if (btn.hidden !== outside) btn.hidden = outside;
       if (outside) return;
       const close = Math.hypot(sx - other.x, sy - other.y) < 44;
-      const crowded = above ? sy < labelTop : sy > labelBottom;
-      const margin = labelMargin[kind];
-      // На коротких экранах переносим подпись к боковой стороне пина,
-      // если сверху кнопка возврата или снизу текст описания.
-      const side = crowded && Math.abs(sy - other.y) > 40 && Math.max(sx, W - sx) >= 2 * margin + 6;
-      const key = sx + ',' + sy + ',' + above + ',' + side + ',' + close;
+      // Сначала пробуем привычное место сверху/снизу. На тесной карте
+      // учитываем все пины, уже занятые места, шапку и панель отправления.
+      const { w, h } = labelSize[kind];
+      const dy = (above ? -1 : 1) * (19 + h);
+      const dx = (sx < W / 2 ? 1 : -1) * (18 + w);
+      let best = Infinity, x = sx, y = sy;
+      for (const [ox, oy] of [[0, dy], [dx, 0], [-dx, 0], [0, -dy], [dx, dy], [-dx, dy], [dx, -dy], [-dx, -dy]]) {
+        const px = clamp(sx + ox, w + 5, W - w - 5);
+        const py = clamp(sy + oy, labelTop + h, Math.max(labelTop + h, labelBottom - h));
+        let overlap = 0;
+        for (const box of occupied) {
+          const dw = w + box.w + 3 - Math.abs(px - box.x);
+          const dh = h + box.h + 3 - Math.abs(py - box.y);
+          if (dw > 0 && dh > 0) overlap += dw * dh;
+        }
+        if (overlap < best) { best = overlap; x = px; y = py; }
+        if (!overlap) break;
+      }
+      occupied.push({ x, y, w, h });
+      const key = [sx, sy, x, y, close].join(',');
       if (markerLast[kind] === key) return;
       markerLast[kind] = key;
       btn.style.left = sx + 'px';
       btn.style.top = sy + 'px';
       btn.classList.toggle('is-close', close);
-      setLabelAbove(kind, above);
-      if (labels[kind]) {
-        const shift = side ? (sx < W / 2 ? 1 : -1) * (margin + 9) : clamp(sx, margin, W - margin) - sx;
-        labels[kind].style.marginLeft = shift ? shift + 'px' : '';
-        labels[kind].style.top = side ? '50%' : '';
-        labels[kind].style.bottom = side ? 'auto' : '';
-        labels[kind].style.transform = side ? 'translate(-50%, -50%)' : '';
-      }
+      labels[kind].style.marginLeft = (x - sx) + 'px';
+      labels[kind].style.marginTop = (y - sy) + 'px';
     }
 
     // Одна камера для звёзд, маркеров и варпа. В Canvas 2D сохраняем
@@ -626,11 +651,22 @@
     }
 
     function placeMarkers(cam) {
+      if (root.hidden) return;
       const c = cam || camera(W, H, pitch, rot, distance);
-      const bh = projectDisc(c, BH_R * Math.cos(BH_ANGLE), BH_R * Math.sin(BH_ANGLE));
-      const sun = projectDisc(c, SUN_R * Math.cos(SUN_ANGLE), SUN_R * Math.sin(SUN_ANGLE));
-      placeMarker('bh', bh, sun, bh.y <= sun.y);
-      placeMarker('sun', sun, bh, sun.y < bh.y);
+      // Ориентируем подпись от ближайшего соседа. При совпадении
+      // проекций порядок каталога определяет, чья подпись окажется выше.
+      const points = kinds.map(k => projectDisc(c, TARGETS[k].x, TARGETS[k].y));
+      const occupied = points.map(p => ({ x: p.x, y: p.y, w: 12, h: 12 }));
+      points.forEach((point, i) => {
+        let nearest = -1, distance2 = Infinity;
+        for (let j = 0; j < points.length; j++) {
+          if (j === i) continue;
+          const d = (point.x - points[j].x) ** 2 + (point.y - points[j].y) ** 2;
+          if (d < distance2) { nearest = j; distance2 = d; }
+        }
+        const other = points[nearest] || { x: Infinity, y: Infinity };
+        placeMarker(kinds[i], point, other, point.y < other.y || (point.y === other.y && i < nearest), occupied);
+      });
     }
 
     function drawGL() {
@@ -766,11 +802,16 @@
       const key = kind || '';
       if (key === infoKey) return;
       infoKey = key;
-      if (infoEl) infoEl.textContent = key ? INFO_MARKER[key] : INFO_DEFAULT;
+      if (infoEl) infoEl.textContent = key ? (origin === key ? 'Вы здесь. ' : '') + catalog[key].info : INFO_DEFAULT;
+      measureLabels();
+      forceDraw = true;
     }
     function syncMarkerUI() {
-      for (let i = 0; i < 2; i++) {
-        const kind = i === 0 ? 'bh' : 'sun';
+      if (goBtn) {
+        goBtn.hidden = !active || (active !== 'bh' && !catalog[active].create);
+        if (!goBtn.hidden) goBtn.setAttribute('aria-label', 'Отправиться — ' + catalog[active].title);
+      }
+      for (const kind of kinds) {
         const btn = markers[kind];
         if (!btn) continue;
         const on = active === kind;
@@ -781,24 +822,27 @@
     function bindMarker(kind) {
       const btn = markers[kind];
       if (!btn) return;
-      btn.addEventListener('pointerenter', function () { setInfo(kind); });
+      btn.addEventListener('pointerenter', function () { setInfo(active || kind); });
       btn.addEventListener('pointerleave', function () { setInfo(active); });
-      btn.addEventListener('focus', function () { focusMarker = true; setInfo(kind); });
+      btn.addEventListener('focus', function () { focusMarker = true; setInfo(active || kind); });
       btn.addEventListener('blur', function (e) {
         // Новый фокус берём из relatedTarget: при программном focus()
         // document.activeElement в момент blur ещё может указывать на старый маркер.
         const next = e.relatedTarget;
-        focusMarker = !!(next && (next === markers.bh || next === markers.sun));
+        focusMarker = kinds.some(k => markers[k] === next);
         setInfo(active);
       });
       btn.addEventListener('click', function () {
         active = active === kind ? '' : kind;
         syncMarkerUI();
-        setInfo(kind);
+        infoKey = null; // Высота панели меняется даже при том же тексте.
+        setInfo(active);
       });
     }
-    bindMarker('bh');
-    bindMarker('sun');
+    for (const kind of kinds) bindMarker(kind);
+    if (goBtn) goBtn.addEventListener('click', function () {
+      if (isOpen && active && opts.onTravel) opts.onTravel(active);
+    });
     if (closeBtn) {
       closeBtn.addEventListener('click', function () {
         if (opts.onClose) opts.onClose('button');
@@ -1038,33 +1082,42 @@
       }
       return true;
     }
-    function open(hold) {
+    function open(hold, restore) {
       if (!ensureInit()) return false;
       if (isOpen) return true;
       isOpen = true;
       resetBudgetAdapt();
       root.hidden = false;
-      measureLabels();
+      for (const kind of kinds) markers[kind].hidden = false;
       resize();
-      rot = rotT = 0; pitch = pitchT = BASE_PITCH; distance = distanceT = BASE_DIST;
-      manual = false;
+      if (!restore) {
+        rot = 0; pitch = BASE_PITCH; distance = BASE_DIST;
+        manual = false;
+        active = '';
+      }
+      // После перелёта не продолжаем старый бросок или незавершённый зум.
+      rotT = rot; pitchT = pitch; distanceT = distance;
       vRot = 0; vTilt = 0;
       hover = false; dragging = false; focusMarker = false; drag = null;
-      active = ''; infoKey = null;
+      infoKey = null;
       syncMarkerUI();
-      setInfo('');
+      setInfo(active);
       setDraggingClass(false);
-      markerLast.bh = ''; markerLast.sun = '';
+      invalidateMarkers();
       last = 0; nextFrameAt = 0; lastRafAt = 0; rafPeriod = 0;
       lastFpsCap = currentFpsCap(); forceDraw = true;
       draw();
       forceDraw = false;
       emitMotion(0, 0);
-      try { root.focus({ preventScroll: true }); } catch (e) { try { root.focus(); } catch (e2) {} }
-      // hold — карта раскрывается статично под варпом (rot=0, базовый наклон);
+      if (!root.inert) focusSelection();
+      // hold — карта раскрывается статично под варпом;
       // анимацию запустит resume(), когда варп закончит растворяться.
       if (!hold && !raf) raf = requestAnimationFrame(frame);
       return true;
+    }
+    function focusSelection() {
+      const focus = active && !markers[active].hidden ? markers[active] : root;
+      focus.focus({ preventScroll: true });
     }
     function resume() {
       if (!isOpen || raf) return false;
@@ -1118,7 +1171,7 @@
       const prevRot = rot, prevPitch = pitch, prevDist = distance;
       isOpen = true;
       rot = 0; pitch = BASE_PITCH; distance = BASE_DIST;
-      markerLast.bh = ''; markerLast.sun = '';
+      invalidateMarkers();
       resize(w0, h0);
       draw();
       const out = copyCanvas();
@@ -1176,8 +1229,7 @@
       distance = prevDist;
       return canvas;
     }
-    // Якорь точки назначения для зума варпа: сейчас это маркер ЧД ('bh'),
-    // позже — Солнечная система ('sun'). base=true — вид покоя (rot=0,
+    // base=true — вид покоя (rot=0,
     // базовый наклон), иначе — текущий поворот/наклон открытой карты.
     // ax/ay — координаты точки в диске (до поворота) для зум-камеры.
     function targetAnchor(kind, base, w0, h0) {
@@ -1189,7 +1241,7 @@
       const elevation = base ? BASE_PITCH : pitch;
       const dist = base ? BASE_DIST : distance;
       const cam = camera(w, h, elevation, base ? 0 : rot, dist);
-      const ax = d.r * Math.cos(d.angle), ay = d.r * Math.sin(d.angle);
+      const ax = d.x, ay = d.y;
       const p = projectDisc(cam, ax, ay);
       // Перспективная проекция прямой касательной к рукаву.
       const tangent = projectDisc(cam, ax + 0.01 * (ax - ay / ARM_WIND), ay + 0.01 * (ay + ax / ARM_WIND));
@@ -1253,6 +1305,8 @@
     const api = {
       prepare: prepare,
       open: open,
+      focusSelection: focusSelection,
+      setOrigin: setOrigin,
       resume: resume,
       snapshot: snapshot,
       capture: capture,
@@ -1285,7 +1339,7 @@
   window.BHMap = {
     create: create,
     TILT: BASE_TILT,
-    SUN_R: SUN_R,
-    BH_R: BH_R
+    SUN_R: catalog.sun?.r,
+    BH_R: catalog.bh.r
   };
 })();
