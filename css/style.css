@@ -2148,7 +2148,147 @@ body.bh-pseudo-lock { overflow: hidden; }
   min-height: 38px;
   padding: 7px 12px;
 }
-#solar-pick { color-scheme: dark; max-width: 100%; }
+#solar-pick {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  max-width:100%;
+  min-width:0;
+}
+#solar-target { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+#solar-pick::after, .solar-row [data-group]::after {
+  content:"";
+  display:inline-block;
+  flex:none;
+  width:6px; height:6px;
+  border:solid currentColor;
+  border-width:0 1.5px 1.5px 0;
+  transform:translateY(-2px) rotate(45deg);
+}
+#solar-related {
+  pointer-events:auto;
+  cursor:pointer;
+  background:none;
+  padding:7px 0;
+  border:0;
+  font:600 12px Manrope,sans-serif;
+  color:#bcdffe;
+  white-space:nowrap;
+}
+#solar-related:hover { color:white; }
+#solar-catalog {
+  --catalog-line:rgba(193,218,248,.14);
+  --catalog-accent:#a3dcff;
+  position:absolute;
+  z-index:8;
+  inset:0;
+  cursor:default;
+  background:linear-gradient(90deg,rgba(0,4,12,.33),transparent);
+}
+#solar-catalog[hidden], #solar-catalog [hidden], #solar-related[hidden] { display:none; }
+.solar-panel {
+  position:absolute;
+  bottom:62px;
+  left:16px;
+  display:flex;
+  flex-direction:column;
+  width:min(324px,calc(100% - 32px));
+  max-height:calc(100% - 76px);
+  padding:8px;
+  background:linear-gradient(145deg,#161f30fa,#090f1cfb);
+  color:#e8f2ff;
+  border:1px solid rgba(181,212,247,.25);
+  border-radius:17px;
+  box-shadow:0 14px 44px #01061388;
+  font:600 13px/1.35 Manrope,sans-serif;
+}
+.solar-panel button {
+  display:flex;
+  gap:11px;
+  align-items:center;
+  min-height:38px;
+  padding:0 10px;
+  border:0;
+  background:none;
+  color:inherit;
+  font:inherit;
+  cursor:pointer;
+  border-radius:9px;
+}
+.solar-panel svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+.solar-panel-head { display:flex; align-items:center; flex:none; padding-bottom:5px; }
+#solar-heading { text-align:left; font:700 15px/1.25 Manrope,sans-serif; margin:0 auto 0 7px; color:inherit; }
+#solar-up + #solar-heading { margin-left:3px; }
+.solar-panel-head button { color:#b3cae4; }
+.solar-find {
+  flex:none;
+  display:flex;
+  align-items:center;
+  gap:9px;
+  padding:0 10px;
+  margin:0 3px 7px;
+  border:1px solid var(--catalog-line);
+  border-radius:10px;
+  background:#050b168a;
+  color:#91abc8;
+}
+.solar-find:focus-within { border-color:#83beeb; }
+#solar-query {
+  background:none; border:none; padding:0; margin:0; width:100%; min-width:0; height:37px;
+  color:#f5f8fe; font:500 13px Manrope,sans-serif; outline:none; color-scheme:dark; user-select:text;
+}
+#solar-query::placeholder { color:#98acc4; }
+#solar-results { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#3b4e67 transparent; }
+#solar-empty { padding:18px 10px; text-align:center; color:#b3c4d7; }
+.solar-row { display:flex; align-items:center; min-height:39px; }
+.solar-row > [data-target] { flex:1; min-width:0; text-align:left; }
+.solar-row [data-group] { color:#a6bad1; font-size:11.5px; font-weight:550; }
+.solar-row [data-group]::after { transform:rotate(-45deg); }
+.solar-row [aria-current] { background:#283e56; color:var(--catalog-accent); }
+.solar-row [aria-current]::after {
+  content:""; width:9px; height:5px; border:solid currentColor; border-width:0 0 1.7px 1.7px;
+  transform:translateY(-2px) rotate(-45deg); margin-left:auto;
+}
+.solar-panel button:hover { background:#b3d6ff1a; color:white; }
+.solar-panel button:focus-visible { outline:2px solid var(--catalog-accent); outline-offset:-2px; }
+.solar-context { margin-left:auto; color:#98aec7; font-size:11px; font-weight:500; }
+.solar-icon {
+  display:inline-block;
+  flex:0 0 16px;
+  height:16px;
+  border-radius:50%;
+  position:relative;
+  background:radial-gradient(circle at 30% 26%,#fff5,transparent 39%,#02071ba8 91%),var(--orb,#abb3c2);
+}
+.solar-icon[data-id=""] { background:radial-gradient(circle,#ffe299 0 23%,transparent 26% 47%,#98bddc 49% 53%,transparent 57%); border:1px solid #6187b1; }
+.solar-icon[data-id=sun] { background:radial-gradient(circle at 40% 40%,#fff7b1,#ffa536 73%); box-shadow:0 0 10px #ffa62d61; }
+.solar-icon[data-id=venus],.solar-icon[data-id=titan] { --orb:#e4af68; }
+.solar-icon[data-id=earth] { --orb:linear-gradient(125deg,#2c80de 30%,#83c99a 34% 50%,#448bdf 54%); }
+.solar-icon[data-id=mars] { --orb:#d8774c; }
+.solar-icon[data-id=jupiter] { --orb:repeating-linear-gradient(15deg,#eac498 0 2px,#bd7b50 3px 4px,#ebdbc9 5px 7px); }
+.solar-icon[data-id=saturn] { --orb:#d9bd8b; }
+.solar-icon[data-id=saturn]::after { content:""; position:absolute; inset:5px -5px; border:1px solid #e6d3ad; border-radius:50%; transform:rotate(-25deg); }
+.solar-icon[data-id=uranus] { --orb:#8fdee3; }
+.solar-icon[data-id=neptune] { --orb:#426dea; }
+.solar-icon[data-id=belt] { border:3px dotted #ceb799; background:transparent; transform:rotate(-25deg) scale(1.25,.7); }
+.solar-icon[data-id=io] { --orb:radial-gradient(circle at 65% 35%,#88370a 11%,transparent 14%),#edc862; }
+.solar-icon[data-id=europa] { --orb:repeating-linear-gradient(45deg,#d9e3e5 0 4px,#ab896c 5px,#dfd4c8 6px 9px); }
+.solar-icon[data-id=ganymede],.solar-icon[data-id=triton] { --orb:#b99885; }
+.solar-icon[data-id=callisto],.solar-icon[data-id=umbriel] { --orb:#7b7170; }
+.solar-icon[data-id=enceladus],.solar-icon[data-id=tethys] { --orb:#d3efff; }
+.solar-icon[data-id=iapetus] { --orb:linear-gradient(110deg,#ccc5b7 48%,#54423c 56%); }
+.solar-icon:is([data-id=phobos],[data-id=deimos],[data-id=hyperion],[data-id=vesta],[data-id=pallas],[data-id=hygiea]) {
+  --orb:#948373; clip-path:polygon(5% 26%,44% 0,87% 16%,100% 62%,60% 100%,15% 86%);
+}
+@media (max-width:720px) {
+  #solar-related { display:none; }
+  .solar-panel { left:8px; width:min(360px,calc(100% - 16px)); bottom:50px; max-height:calc(100% - 57px); }
+  .solar-panel button { min-height:42px; }
+  #solar-query { font-size:16px; height:36px; }
+  #solar-query::placeholder { font-size:13px; }
+  #solar-pick { gap:7px; }
+  #solar-pick .solar-icon { flex-basis:13px; height:13px; }
+}
 #solar-detail { color: #b6c4d6; font-size: 12px; font-variant-numeric: tabular-nums; }
 #solar-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .solar-label {

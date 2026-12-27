@@ -150,14 +150,35 @@
                     <h2 class="bh-map-title" id="bh-destination-title"></h2>
                   </div>
                   <div class="solar-only solar-selection">
-                    <select id="solar-pick" aria-label="Наблюдать за объектом">
-                      <option value="">Вся система</option>
-                    </select>
+                    <button id="solar-pick" type="button" aria-controls="solar-catalog" aria-expanded="false" aria-haspopup="dialog">
+                      <span class="solar-icon" aria-hidden="true"></span><span id="solar-target">Вся система</span>
+                    </button>
+                    <button id="solar-related" type="button" hidden></button>
                     <span id="solar-detail"></span>
                   </div>
                   <button class="bh-btn bh-map-close" id="bh-destination-back" type="button">← Карта Галактики</button>
                 </header>
               </section>
+
+              <div id="solar-catalog" hidden>
+                <div class="solar-panel" role="dialog" aria-modal="true" aria-labelledby="solar-heading">
+                  <div class="solar-panel-head">
+                    <button id="solar-up" type="button" aria-label="Все объекты" hidden>
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+                    </button>
+                    <h3 id="solar-heading">Солнечная система</h3>
+                    <button id="solar-dismiss" type="button" aria-label="Закрыть список">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+                    </button>
+                  </div>
+                  <label class="solar-find">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg>
+                    <input type="search" id="solar-query" placeholder="Поиск по всем объектам" aria-label="Поиск по всем объектам" autocomplete="off" spellcheck="false">
+                  </label>
+                  <div id="solar-results" role="group" aria-labelledby="solar-heading"></div>
+                  <span id="solar-empty" role="status" hidden>Ничего не найдено</span>
+                </div>
+              </div>
 
               <!-- Общий варп между картой и объектами -->
               <canvas class="bh-warp-canvas" id="bh-warp-canvas" aria-hidden="true" hidden></canvas>

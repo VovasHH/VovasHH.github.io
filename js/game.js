@@ -1251,7 +1251,7 @@
     try { audio.sfxUnlock(); } catch (e) {}
     state.mapWarp = returning ? 'to-map' : 'to-object';
     const started = warpCtrl.play(returning ? 'in' : 'out', {
-      view, anchor, live: returning ? drawDestination(1) : null,
+      view, anchor, solar: visit.id === 'sun', live: returning ? drawDestination(1) : null,
       onReveal: function () {
         // Карта уже видна под полупрозрачным варпом, но ввод ещё заблокирован.
         el.map.inert = true;
@@ -1306,6 +1306,7 @@
     mapCtrl.setOrigin(mapOrigin);
     if (world) {
       if (state.settingsOpen) setSettingsOpen(false);
+      world.closeCatalog?.(false);
       world.cancel();
       switchWorld(null);
     }
@@ -1800,6 +1801,7 @@
     if (!el.settings) return false;
     if (state.settingsOpen === open && el.settings.hidden === !open) return false;
     state.settingsOpen = open;
+    if (open) world?.closeCatalog?.(false);
     if (open) el.settings.scrollTop = 0;
     if (open && el.viewport && el.settings.parentNode !== el.viewport) el.viewport.appendChild(el.settings);
     el.settings.hidden = !open;
@@ -1947,6 +1949,7 @@
   if (el.warnClose) el.warnClose.addEventListener('click', function () { hideWarn(true); });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape' && e.key !== 'Esc') return;
+    if (world?.closeCatalog?.()) { e.preventDefault(); return; }
     if (world && state.settingsOpen) { e.preventDefault(); setSettingsOpen(false); return; }
     if (state.mapOpen) { e.preventDefault(); closeMap(); return; }
     if (state.fullscreenPseudo) { e.preventDefault(); setPseudoFull(false); return; }
@@ -2144,10 +2147,8 @@
         state.warpCamOffset = 0;
       }
       let live = null;
-      let staticLive = true;
       if (info.needLive && visit) {
         live = drawDestination(info.stage === 'depart' ? 1 - info.p : info.p);
-        staticLive = false;
       } else if (info.needLive) {
         if (sim.phase === 'running' && !sim.paused) {
           updateFps(raw);
@@ -2162,12 +2163,15 @@
           updateWarn(dt);
           updateAudio(dt, false);
           live = renderCanvas;
-          staticLive = false;
+        } else if (sim.phase === 'running' && state.renderer) {
+          // На ручной паузе движется только камера, время и звук не запускаем.
+          renderFrame(buildFrame(0));
+          live = renderCanvas;
         } else {
           live = state.mapSimShot || null;
         }
       }
-      warpCtrl.render(live, staticLive);
+      warpCtrl.render(live);
       if (info.done) {
         warpCtrl.complete();
         setWarpSfx(null);

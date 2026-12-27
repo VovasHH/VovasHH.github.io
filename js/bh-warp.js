@@ -1,28 +1,13 @@
-// Кинематографичный варп-переход между симуляцией ЧД и картой Галактики
-// (этап 3, только тестовая ветка). Полноэкранный 2D-canvas поверх #bh-viewport.
-//
-// Новая хореография:
-//   'in'  (ЧД → карта): живой отъезд от ЧД (симуляция продолжает идти) →
-//        чистый варп без симуляции → крупный план настоящей карты у точки
-//        назначения (маркер ЧД) → плавный зум-аут до всей карты.
-//   'out' (карта → ЧД): наезд из текущего вида карты к той же точке
-//        назначения (кадры карты с зум-камерой) → обратный варп → живое
-//        появление ЧД.
-// Крупный план рисует сама карта (renderView в bh-map.js / bh-galaxy3d.js):
-// без процедурного «второго слоя» рукава.
-//
-// Варп больше не запускает собственный requestAnimationFrame: кадры ведёт
-// главный цикл game.js через tick()/render()/complete(). Это важно для WebGL2
-// с preserveDrawingBuffer:false — живой кадр симуляции читается сразу после
-// renderFrame(), пока буфер ещё не очищен композитингом.
+// Переход между картой и выбранной сценой. Направление in ведёт на карту.
+// Кадры подаёт game.js, пока живой WebGL-буфер ещё доступен для drawImage.
 (function () {
   'use strict';
 
   const TAU = Math.PI * 2;
   // Фазы в секундах. Открытие и закрытие — точное зеркало друг друга.
-  const T_DEPART = 1.35;
-  const T_WARP = 2.50;
-  const T_ZOOM = 2.35;
+  const T_DEPART = 1.15;
+  const T_WARP = 1.35;
+  const T_ZOOM = 1.50;
   const DURATION_IN = T_DEPART + T_WARP + T_ZOOM;
   const DURATION_OUT = DURATION_IN;
   const F_DEPART = T_DEPART / DURATION_IN;
@@ -30,13 +15,9 @@
   const F_ZOOM = T_ZOOM / DURATION_IN;
   const REVEAL_IN = F_DEPART + F_WARP; // карта открывается под зум-аутом
   const MAP_ZOOM = 3.0;                // крупный план ≈ 3× карты
-  // Единое окно движения камеры по карте: зум-аут ('in') начинается ещё в
-  // конце варпа, пока карта проявляется, а наезд ('out') продолжается первыми
-  // 26% варпа, пока крупный план растворяется. Скорость на стыках фаз
-  // непрерывна — без остановки и повторного разгона.
-  const MOVE_OVERLAP = 0.26 * T_WARP;
+  // Камера карты движется и во время её появления или растворения.
+  const MOVE_OVERLAP = 0.42 * T_WARP;
   const T_MOVE = T_ZOOM + MOVE_OVERLAP;
-  const SPEED_MIN = 0.18;
   const SPEED_MAX = 1.65;
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -52,58 +33,32 @@
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  function rgba(c, a) {
-    return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + clamp(a, 0, 1).toFixed(3) + ')';
-  }
-
-  function starColor(u) {
-    if (u < 0.48) return [204, 222, 255];
-    if (u < 0.70) return [184, 204 + Math.round((u - 0.48) * 80), 255];
-    if (u < 0.86) return [255, 234, 210];
-    if (u < 0.95) return [226, 208, 255];
-    return [255, 198, 226];
-  }
-  const GLOW_COLORS = {
-    blue: [112, 160, 255],
-    violet: [150, 112, 255],
-    rose: [255, 104, 160],
-    warm: [255, 188, 120],
-    gold: [255, 218, 138],
-    teal: [98, 220, 218],
-    white: [232, 240, 255],
-    dark: [8, 5, 16]
-  };
-  const glowCache = Object.create(null);
-  function glowSprite(name, soft) {
-    const key = name + (soft ? ':s' : ':h');
-    if (glowCache[key]) return glowCache[key];
-    const col = GLOW_COLORS[name] || GLOW_COLORS.white;
-    const s = 96;
+  // Запекаем хвост, яркое ядро и ореол один раз для каждого оттенка.
+  // Длина затем меняется вместе со скоростью, независимо от частоты кадров.
+  const trails = [];
+  function trail(index) {
+    if (trails[index]) return trails[index];
+    const color = ['118,173,255', '170,209,255', '255,202,145', '181,151,255'][index];
     const cv = document.createElement('canvas');
-    cv.width = s; cv.height = s;
+    cv.width = 128; cv.height = 16;
     const c = cv.getContext('2d');
     if (!c) return null;
-    const g = c.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-    if (name === 'dark') {
-      g.addColorStop(0, rgba(col, 0.78));
-      g.addColorStop(0.35, rgba(col, 0.46));
-      g.addColorStop(0.72, rgba(col, 0.14));
-      g.addColorStop(1, rgba(col, 0));
-    } else if (soft) {
-      g.addColorStop(0, rgba(col, 0.50));
-      g.addColorStop(0.38, rgba(col, 0.22));
-      g.addColorStop(0.72, rgba(col, 0.055));
-      g.addColorStop(1, rgba(col, 0));
-    } else {
-      g.addColorStop(0, rgba(col, 0.95));
-      g.addColorStop(0.13, rgba(col, 0.78));
-      g.addColorStop(0.36, rgba(col, 0.24));
-      g.addColorStop(0.70, rgba(col, 0.05));
-      g.addColorStop(1, rgba(col, 0));
-    }
+    const g = c.createLinearGradient(0, 0, 126, 0);
+    g.addColorStop(0, 'rgba(' + color + ',0)');
+    g.addColorStop(.58, 'rgba(' + color + ',.34)');
+    g.addColorStop(.94, 'rgb(' + color + ')');
+    g.addColorStop(1, '#fff');
     c.fillStyle = g;
-    c.fillRect(0, 0, s, s);
-    glowCache[key] = cv;
+    for (const width of [8, 3.5, 1.65]) {
+      c.globalAlpha = width === 8 ? .09 : width === 3.5 ? .32 : 1;
+      c.beginPath();
+      c.moveTo(0, 8);
+      c.lineTo(124, 8 - width);
+      c.lineTo(128, 8);
+      c.lineTo(124, 8 + width);
+      c.fill();
+    }
+    trails[index] = cv;
     return cv;
   }
 
@@ -132,7 +87,7 @@
     let cbDone = null;
     let stars = null;
     let starRng = null;
-    let featherDst = null;
+    let solar = false, glow = null;
 
     function ensureCtx() {
       if (ctx) return ctx;
@@ -143,8 +98,11 @@
       const host = canvas.parentElement || canvas;
       const w = Math.max(2, host.clientWidth || 2);
       const h = Math.max(2, host.clientHeight || 2);
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      if (w === W && h === H && dpr === DPR && stars) return;
+      const dpr = Math.min(w < 700 ? 1.25 : 2, window.devicePixelRatio || 1);
+      if (w === W && h === H && dpr === DPR) {
+        if (!stars) buildStars();
+        return;
+      }
       W = w; H = h; DPR = dpr;
       // При повороте телефона меняются пропорции карты и проекция цели.
       if (view && view.resize) anchor = normalizeAnchor(view.resize(W, H));
@@ -152,7 +110,7 @@
       canvas.height = Math.max(2, Math.round(h * dpr));
       canvas.style.width = w + 'px';
       canvas.style.height = h + 'px';
-      if (!stars) buildStars();
+      if (!stars || stars.length !== starCount()) buildStars();
     }
     function normalizeAnchor(a) {
       return {
@@ -166,24 +124,24 @@
     // У каждой звезды свой фиксированный угол и свой радиус на экране. На
     // открытии карты она летит к центру, на закрытии — от центра. Так нет
     // общего завихрения и слёта всех звёзд в одну точку.
-    function starMaxR() { return Math.hypot(W, H) * 0.55; }
+    function starCount() { return W < 700 ? 148 : 370; }
     function starRadial(r) { return 0.18 + 0.82 * clamp(r, 0, 1.2); }
     function buildStars() {
       const seed = (opts.seed || 20261220) ^ 0x9E3779B9;
       const rng = mulberry32(seed);
       starRng = mulberry32(seed ^ 0xA5A5A5A5);
-      const n = 190;
+      const n = starCount();
       stars = new Array(n);
       for (let i = 0; i < n; i++) {
         const u = rng();
         stars[i] = {
           a: rng() * TAU,
-          r: Math.sqrt(rng()) * 0.94,
-          stop: 0.015 + Math.pow(rng(), 1.45) * 0.21,
+          r: Math.pow(rng(), .91) * 1.04,
+          stop: .008 + rng() ** 2 * .085,
           sp: 0.60 + rng() * 0.95,
-          sz: 0.60 + rng() * 1.45,
-          bright: 0.42 + rng() * 0.62,
-          col: starColor(u),
+          sz: .55 + rng() ** 2 * 1.44,
+          bright: .38 + rng() * .66,
+          trail: trail(u < .39 ? 0 : u < .76 ? 1 : u < .92 ? 2 : 3),
           fade: 1
         };
       }
@@ -197,13 +155,10 @@
       const rng = starRng || Math.random;
       s.a = rng() * TAU;
       if (inward) {
-        // Летим к ЧД: звезда входит из-за края экрана и гаснет на своём
-        // случайном «промахе», не доходя до самого центра.
-        s.r = 1.02 + rng() * 0.22;
-        s.stop = 0.015 + Math.pow(rng(), 1.45) * 0.21;
+        s.r = 1.02 + rng() * .09;
+        s.stop = .008 + rng() ** 2 * .085;
       } else {
-        // Летим от ЧД: новое место — случайная точка по всему экрану.
-        s.r = Math.sqrt(rng()) * 0.94;
+        s.r = .014 + rng() ** 2 * .29;
         s.stop = 0;
       }
       s.fade = 0;
@@ -226,194 +181,75 @@
         }
       }
     }
-    function drawWarpStars(c, speed) {
-      if (!stars) return;
-      // Единственный «выключатель» звёзд — скорость: пока летим быстро, они
-      // видны поверх карты; на торможении speedGate плавно гасит их.
+    function drawWarpStars(c, speed, center) {
       const gate = speedGate(speed);
-      if (gate <= 0.003) return;
-      const cx = W / 2, cy = H / 2;
-      const RMAX = starMaxR();
-      const inward = dir === 'in';
-      const power = clamp((speed - 0.18) / 1.45, 0, 1);
-      const cap = Math.min(W, H) * (0.013 + 0.030 * power);
+      if (!stars || gate < .003) return;
+      const power = clamp(speed / SPEED_MAX, 0, 1);
+      const R = Math.hypot(W, H) * .55;
+      const sign = dir === 'in' ? -1 : 1;
+      const cap = Math.min(W, H) * (.02 + .17 * power * power);
       c.globalCompositeOperation = 'lighter';
-      c.lineCap = 'round';
-      for (let i = 0; i < stars.length; i++) {
-        const s = stars[i];
+      for (const s of stars) {
         const ca = Math.cos(s.a), sa = Math.sin(s.a);
-        const x1 = cx + ca * s.r * RMAX;
-        const y1 = cy + sa * s.r * RMAX;
-        // Хвост считается по скорости, а не по одному кадру: длина штриха
-        // не зависит от частоты обновления экрана и растёт вместе со скоростью.
-        const drift = speed * s.sp * starRadial(s.r) * 0.95 * 0.048;
-        const tailR = inward ? s.r + drift : Math.max(0, s.r - drift);
-        let x0 = cx + ca * tailR * RMAX;
-        let y0 = cy + sa * tailR * RMAX;
-        const ex = Math.abs(x1 - cx) / (W * 0.5);
-        const ey = Math.abs(y1 - cy) / (H * 0.5);
-        const edge = 1 - smooth(0.84, 1.02, Math.max(ex, ey));
-        const stopFade = inward ? smooth(s.stop, s.stop + 0.075, s.r) : 1;
-        const alpha = s.bright * gate * s.fade * edge * stopFade *
-          (0.40 + 0.72 * power);
-        if (alpha < 0.015) continue;
-        let len = Math.hypot(x1 - x0, y1 - y0);
-        if (len > cap) {
-          const k = cap / len;
-          x0 = x1 + (x0 - x1) * k;
-          y0 = y1 + (y0 - y1) * k;
-          len = cap;
-        }
-        const lw = s.sz * (0.62 + 0.86 * power);
-        if (len < 0.9) {
-          const rad = Math.max(0.45, s.sz * (0.42 + 0.26 * power));
-          c.fillStyle = rgba(s.col, alpha);
-          c.beginPath();
-          c.arc(x1, y1, rad, 0, TAU);
-          c.fill();
-        } else {
-          c.strokeStyle = rgba(s.col, alpha);
-          c.lineWidth = lw;
-          c.beginPath();
-          c.moveTo(x0, y0);
-          c.lineTo(x1, y1);
-          c.stroke();
-          // Мягкая искра на голове летящей звезды — как в прежнем варпе.
-          if (power > 0.28 && alpha > 0.24) {
-            const spr = glowSprite('white', true);
-            if (spr) {
-              const gs = lw * (7 + 9 * power);
-              c.globalAlpha = clamp(alpha * 0.40, 0, 0.52);
-              c.drawImage(spr, x1 - gs / 2, y1 - gs / 2, gs, gs);
-              c.globalAlpha = 1;
-            }
-          }
-        }
+        const x = center.x + ca * s.r * R, y = center.y + sa * s.r * R;
+        if (x < -cap || y < -cap || x > W + cap || y > H + cap) continue;
+        const fade = sign < 0 ? smooth(s.stop, s.stop + .09, s.r) : smooth(0, .14, s.r);
+        const alpha = s.bright * gate * s.fade * fade * (.36 + .64 * power);
+        if (alpha < .015 || !s.trail) continue;
+        const len = Math.min(cap, R * speed * s.sp * starRadial(s.r) * (.017 + .087 * power));
+        const width = Math.max(.85, s.sz * (.66 + s.r));
+        const dx = ca * sign * DPR, dy = sa * sign * DPR;
+        c.setTransform(dx, dy, -dy, dx, x * DPR, y * DPR);
+        c.globalAlpha = Math.min(1, alpha);
+        c.drawImage(s.trail, -len, -width * 3, len, width * 6);
       }
+      c.setTransform(DPR, 0, 0, DPR, 0, 0);
       c.globalAlpha = 1;
       c.globalCompositeOperation = 'source-over';
-    }
-    // Фон чистого варпа — почти чёрный: только едва заметный холодный
-    // виньеточный оттенок, без розово-фиолетового тумана.
-    function drawWarpBackdrop(c, speed, time) {
-      const vis = 0.55 * speedGate(speed);
-      if (vis <= 0.003) return;
-      const cx = W / 2, cy = H / 2;
-      const maxR = Math.hypot(W, H) * 0.70;
-      const dx = Math.sin(time * 0.13 + 0.4) * W * 0.012;
-      const dy = Math.cos(time * 0.11 + 0.8) * H * 0.010;
-      const g = c.createRadialGradient(cx + dx, cy + dy, 0, cx + dx, cy + dy, maxR);
-      g.addColorStop(0, 'rgba(8,13,30,' + (0.16 * vis).toFixed(3) + ')');
-      g.addColorStop(0.55, 'rgba(2,4,12,' + (0.07 * vis).toFixed(3) + ')');
-      g.addColorStop(1, 'rgba(0,0,0,0)');
-      c.fillStyle = g;
-      c.fillRect(0, 0, W, H);
     }
 
-    // ---- Кадры симуляции и карты ----
-    function drawShot(c, img, cx, cy, scale, alpha, rot, dx, dy) {
-      if (!img || !(alpha > 0.003)) return;
-      const iw = img.width, ih = img.height;
-      if (!(iw > 1 && ih > 1)) return;
-      const ia = iw / ih, ca = W / H;
-      let dw = W, dh = H;
-      if (ia > ca) dw = H * ia;
-      else if (ia < ca) dh = W / ia;
-      const w = dw * scale, h = dh * scale;
-      c.save();
-      c.globalAlpha = alpha;
-      c.translate(cx + (dx || 0), cy + (dy || 0));
-      if (rot) c.rotate(rot);
-      c.drawImage(img, -w / 2, -h / 2, w, h);
-      c.restore();
-      c.globalAlpha = 1;
-    }
-    // Мягкая эллиптическая маска для уменьшающегося/вырастающего кадра
-    // симуляции: края растворяются, а при scale → 1 маска исчезает.
-    function featheredShot(img, k) {
-      const iw = img.width, ih = img.height;
-      const fw = Math.max(2, Math.round(W * DPR)), fh = Math.max(2, Math.round(H * DPR));
-      if (!(iw > 1 && ih > 1)) return img;
-      if (!featherDst) featherDst = document.createElement('canvas');
-      if (featherDst.width !== fw || featherDst.height !== fh) {
-        featherDst.width = fw; featherDst.height = fh;
-      }
-      const c = featherDst.getContext('2d');
-      if (!c) return img;
-      c.setTransform(1, 0, 0, 1, 0, 0);
-      c.globalCompositeOperation = 'source-over';
-      c.globalAlpha = 1;
-      c.clearRect(0, 0, fw, fh);
-      const ia = iw / ih, ca = fw / fh;
-      let dw = fw, dh = fh;
-      if (ia > ca) dw = fh * ia; else if (ia < ca) dh = fw / ia;
-      c.drawImage(img, (fw - dw) / 2, (fh - dh) / 2, dw, dh);
-      c.globalCompositeOperation = 'destination-in';
-      c.setTransform(fw / 2, 0, 0, fh / 2, fw / 2, fh / 2);
-      const R = 1.45, kk = clamp(k, 0, 1);
-      const g = c.createRadialGradient(0, 0, 0, 0, 0, R);
-      g.addColorStop(0, 'rgba(0,0,0,1)');
-      g.addColorStop(0.58 / R, 'rgba(0,0,0,1)');
-      g.addColorStop(0.80 / R, 'rgba(0,0,0,' + (1 - 0.30 * kk).toFixed(3) + ')');
-      g.addColorStop(0.93 / R, 'rgba(0,0,0,' + (1 - 0.82 * kk).toFixed(3) + ')');
-      g.addColorStop(0.995 / R, 'rgba(0,0,0,' + (1 - kk).toFixed(3) + ')');
-      g.addColorStop(1, 'rgba(0,0,0,' + (1 - kk).toFixed(3) + ')');
+    // Ореол запекаем один раз на маршрут. Позиция и яркость меняются
+    // при наложении, поэтому не нужен градиент на весь экран каждый кадр.
+    function makeGlow() {
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 384;
+      const c = cv.getContext('2d');
+      if (!c) return null;
+      const g = c.createRadialGradient(192, 192, 0, 192, 192, 192);
+      g.addColorStop(0, solar ? '#fff5db' : '#f4faff');
+      g.addColorStop(.008, solar ? '#ffcb79' : '#9eceff');
+      g.addColorStop(.021, solar ? '#db8035' : '#5e91ea');
+      g.addColorStop(.042, solar ? '#864323' : '#355596');
+      g.addColorStop(.073, solar ? '#572c20' : '#20396d');
+      g.addColorStop(.12, solar ? '#352131' : '#152552');
+      g.addColorStop(.21, solar ? '#21192b' : '#0e1838');
+      g.addColorStop(.4, '#080d22');
+      g.addColorStop(.7, '#05081a');
+      g.addColorStop(1, '#02030a');
       c.fillStyle = g;
-      c.fillRect(-1, -1, 2, 2);
-      c.setTransform(1, 0, 0, 1, 0, 0);
-      c.globalCompositeOperation = 'source-over';
-      return featherDst;
+      c.fillRect(0, 0, 384, 384);
+      return cv;
     }
-    function drawLive(c, img, p, mode, staticLive) {
-      if (!img) return;
-      let scale, alpha, feather, rot, dx, dy;
-      if (mode === 'depart') {
-        if (staticLive) {
-          // Ручная пауза: живых кадров симуляции нет, поэтому остаётся
-          // прежний 2D-фолбэк — кадр отъезжает и растворяется.
-          const e = smooth(0, 1, p);
-          scale = 1 - 0.73 * e;
-          alpha = 1 - smooth(0.58, 0.985, p);
-          feather = smooth(0.03, 0.72, p);
-          rot = -0.035 * e;
-          dx = -W * 0.018 * e;
-          dy = -H * 0.012 * e;
-        } else {
-          // Камеру симуляции уводит game.js (warpCamOffset), поэтому кадр не
-          // сжимаем и не смещаем: он остаётся full-screen, а в конце плавно
-          // растворяется в варп-звёздах — без «уменьшающейся картинки».
-          scale = 1;
-          alpha = 1 - smooth(0.78, 0.995, p);
-          feather = 0;
-          rot = 0;
-          dx = 0;
-          dy = 0;
-        }
-      } else if (staticLive) {
-        // Ручная пауза при закрытии карты: камера не рендерит живые кадры,
-        // поэтому ЧД проявляется прежним 2D-ростом из центра.
-        const e = 1 - Math.pow(1 - p, 2.15);
-        scale = 0.27 + 0.73 * e;
-        alpha = smooth(0.02, 0.32, p);
-        feather = 1 - smooth(0.55, 0.95, p);
-        rot = -0.035 * (1 - e);
-        dx = -W * 0.018 * (1 - e);
-        dy = -H * 0.012 * (1 - e);
-      } else {
-        // Обратное приближение: game.js ведёт камеру от дальней точки к
-        // дистанции пользователя, поэтому кадр остаётся full-screen и лишь
-        // проявляется на варп-звёздах.
-        scale = 1;
-        alpha = smooth(0.02, 0.30, p);
-        feather = 0;
-        rot = 0;
-        dx = 0;
-        dy = 0;
-      }
-      if (alpha <= 0.003) return;
-      let shot = img;
-      if (feather > 0.01) shot = featheredShot(img, feather);
-      drawShot(c, shot, W / 2, H / 2, scale, alpha, rot, dx, dy);
+
+    function drawWarpBackdrop(c, speed, center) {
+      const power = speed / SPEED_MAX;
+      if (power < .01) return;
+      glow ||= makeGlow();
+      if (!glow) return;
+      const r = Math.hypot(W,H) * .55;
+      c.globalAlpha = power * power;
+      c.drawImage(glow, center.x-r, center.y-r, 2*r, 2*r);
+      c.globalAlpha = 1;
+    }
+
+    // Кадры карты и симуляции остаются в родных пропорциях.
+    function drawScene(c, img, alpha) {
+      if (!img || alpha < .003 || img.width < 2 || img.height < 2) return;
+      const scale = Math.max(W / img.width, H / img.height);
+      const w = img.width * scale, h = img.height * scale;
+      c.globalAlpha = alpha;
+      c.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+      c.globalAlpha = 1;
     }
     // Кадр самой карты от view.render(zoom, px, py): зум-камера рисует
     // крупный план у точки назначения в canvas карты, сюда он кладётся 1:1
@@ -422,14 +258,7 @@
       if (!view || typeof view.render !== 'function' || !(alpha > 0.003)) return false;
       let img = null;
       try { img = view.render(Z, P.x, P.y); } catch (e) { img = null; }
-      if (!img || !(img.width > 1) || !(img.height > 1)) return false;
-      const ia = img.width / img.height, ca = W / H;
-      let dw = W, dh = H;
-      if (ia > ca) dw = H * ia; else if (ia < ca) dh = W / ia;
-      c.globalAlpha = clamp(alpha, 0, 1);
-      c.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
-      c.globalAlpha = 1;
-      return true;
+      drawScene(c, img, alpha);
     }
 
     function stageIn(tau) {
@@ -465,30 +294,16 @@
         }
       };
     }
-    // Непрерывный профиль скорости через все фазы:
-    //   'in':  0.18 → 1.65 на отъезде, удержание в варпе до старта движения
-    //          карты, затем торможение 1.65 → 0 на зум-ауте;
-    //   'out': 0 → 1.65 на наезде и первых 26% варпа, спад до 0.5 к появлению
-    //          ЧД и далее 0.5 → 0.18 на самом появлении.
+    // Один профиль на оба направления. Время t отсчитывается от симуляции.
+    // На стыках с картой и симуляцией скорость изменяется плавно.
     function speedFor(tau) {
-      const t = tau * DURATION_IN;
-      if (dir === 'in') {
-        if (t < T_DEPART) return SPEED_MIN + (SPEED_MAX - SPEED_MIN) * smooth(0, 1, t / T_DEPART);
-        const moveStart = T_DEPART + T_WARP - MOVE_OVERLAP;
-        if (t < moveStart) return SPEED_MAX;
-        return SPEED_MAX * (1 - clamp((t - moveStart) / T_MOVE, 0, 1));
-      }
-      if (t < T_MOVE) return SPEED_MAX * clamp(t / T_MOVE, 0, 1);
-      const warpEnd = T_ZOOM + T_WARP;
-      if (t < warpEnd) {
-        const k = clamp((t - T_MOVE) / (warpEnd - T_MOVE), 0, 1);
-        return SPEED_MAX + (0.5 - SPEED_MAX) * smooth(0, 1, k);
-      }
-      const k2 = clamp((t - warpEnd) / T_DEPART, 0, 1);
-      return 0.5 + (SPEED_MIN - 0.5) * smooth(0, 1, k2);
+      const t = (dir === 'in' ? tau : 1 - tau) * DURATION_IN;
+      const thrust = smooth(0, T_DEPART + .18, t);
+      const brake = 1 - smooth(DURATION_IN - T_MOVE, DURATION_IN, t);
+      return SPEED_MAX * thrust * brake;
     }
 
-    function drawFrame(tau, live, staticLive) {
+    function drawFrame(tau, live) {
       const c = ctx;
       if (!c) return;
       c.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -496,57 +311,18 @@
       c.globalAlpha = 1;
       c.fillStyle = '#02030a';
       c.fillRect(0, 0, W, H);
-      let op = 1;
       const speed = speedFor(tau);
       const pose = mapPose(tau);
-
-      if (dir === 'in') {
-        const st = stageIn(tau);
-        if (st.key === 'depart') {
-          // Звёзды летят уже во время отъезда от ЧД: рисуем их поверх
-          // уходящего кадра, а не под ним. Пока скорость мала, speedGate
-          // прячет эффект; по мере разгона звёзды проявляются.
-          drawWarpBackdrop(c, speed, elapsed);
-          drawLive(c, live, st.p, 'depart', !!staticLive);
-          drawWarpStars(c, speed);
-        } else if (st.key === 'warp') {
-          drawWarpBackdrop(c, speed, elapsed);
-          // Карта проявляется на старте движения камеры (последние 26% варпа)
-          // и сразу идёт зум-аут: скорость уже максимальная на первом кадре.
-          drawMapView(c, pose.Z, pose.P, smooth(0.74, 0.98, st.p));
-          drawWarpStars(c, speed);
-        } else {
-          // Крупный план → полный вид карты: камера продолжает движение без
-          // остановки, звёзды гаснут по мере торможения (speedGate).
-          drawMapView(c, pose.Z, pose.P, 1);
-          drawWarpStars(c, speed);
-          op = 1 - smooth(0.955, 1, tau);
-        }
-      } else {
-        const st = stageOut(tau);
-        if (st.key === 'zoomIn') {
-          // Наезд из текущего вида карты к точке назначения: камера плавно
-          // разгоняется, звёзды появляются поверх по мере роста скорости.
-          drawMapView(c, pose.Z, pose.P, 1);
-          drawWarpStars(c, speed);
-        } else if (st.key === 'warp') {
-          // Движение камеры продолжается первыми 26% варпа, пока крупный план
-          // растворяется; звёзды летят наружу на пике скорости.
-          drawWarpBackdrop(c, speed, elapsed);
-          drawMapView(c, pose.Z, pose.P, 1 - smooth(0.02, 0.26, st.p));
-          drawWarpStars(c, speed);
-        } else {
-          // Обратное приближение: звёзды поверх проявляющейся ЧД, полёт от
-          // центра к краям; на замедлении speedGate гасит их.
-          drawWarpBackdrop(c, speed, elapsed);
-          drawLive(c, live, st.p, 'appear', !!staticLive);
-          drawWarpStars(c, speed);
-        }
-      }
-
-      c.globalAlpha = 1;
-      c.globalCompositeOperation = 'source-over';
-      canvas.style.opacity = op >= 0.999 ? '' : String(clamp(op, 0, 1).toFixed(3));
+      // Во время наезда точка схода следует за выбранным маркером карты.
+      const t = (dir === 'in' ? tau : 1 - tau) * DURATION_IN;
+      const mapAlpha = smooth(DURATION_IN - T_MOVE, T_DEPART + T_WARP, t);
+      const liveAlpha = 1 - smooth(.61 * T_DEPART, T_DEPART, t);
+      if (mapAlpha < 1 && liveAlpha < 1) drawWarpBackdrop(c, speed, pose.P);
+      if (mapAlpha > 0) drawMapView(c, pose.Z, pose.P, mapAlpha);
+      if (liveAlpha > 0) drawScene(c, live, liveAlpha);
+      drawWarpStars(c, speed, pose.P);
+      const op = dir === 'in' ? 1 - smooth(.95, 1, tau) : 1;
+      canvas.style.opacity = op >= .999 ? '' : String(op);
     }
 
     function tick(dt) {
@@ -583,11 +359,11 @@
       };
     }
 
-    function render(live, staticLive) {
+    function render(live) {
       if (!playing) return;
       resize();
       const tau = dur > 0 ? clamp(elapsed / dur, 0, 1) : 1;
-      drawFrame(tau, live || null, !!staticLive);
+      drawFrame(tau, live || null);
     }
 
     function complete() {
@@ -606,6 +382,9 @@
       if (!ensureCtx()) return false;
       if (playing) cancel();
       dir = direction === 'out' ? 'out' : 'in';
+      if (solar !== (o.solar === true)) glow = null;
+      solar = o.solar === true;
+      stars = null;
       const d = Number(o.duration);
       dur = isFinite(d) && d > 0 ? d : (dir === 'in' ? DURATION_IN : DURATION_OUT);
       view = o.view || null;
@@ -638,7 +417,7 @@
     function destroy() {
       cancel();
       ctx = null;
-      stars = null; starRng = null; view = null; featherDst = null;
+      stars = null; starRng = null; glow = null; view = null;
     }
 
     const api = {

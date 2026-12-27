@@ -45,9 +45,21 @@
     }`;
   const cachedSky=header+`
     uniform sampler2D backdrop;
+    uniform vec4 flight;
     void main() {
       vec3 ray=view*vec3(uv,1.);
       color=texture(backdrop,vec2(.5)+.5*ray.xy/ray.z);
+      if(flight.x<.005) return;
+      vec2 p=uv*vec2(flight.z,1.);
+      float r=length(p);
+      if(r<.06) return;
+      float lane=(atan(p.y,p.x)/6.2831853+.5)*flight.w;
+      float seed=hash(vec3(floor(lane),2.,7.));
+      float d=fract(flight.y*(.62+.45*seed)+hash(vec3(floor(lane),9.,1.))-.46*log(r));
+      float side=abs(fract(lane)-.25-.5*seed)*r;
+      float line=(1.-smoothstep(0.,.19,side))*(1.-smoothstep(0.,.12*flight.x,d));
+      float glow=flight.x*line*smoothstep(.06,.53,r)*(.14+.61*seed);
+      color.rgb+=vec3(.59,.78,1.)*glow;
     }`;
   const surface=header+`
     uniform vec3 center, light;
@@ -511,7 +523,8 @@
     // в экранных цветах RGBA8, без второй полноразмерной HDR-кубокарты.
     const skyTex=gl.createTexture(), skyFbo=gl.createFramebuffer();
     let skyW=0,skyH=0;
-    function drawSky(sky) {
+    function drawSky(frame) {
+      const sky=frame.sky;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,skyTex);
       if(sky.refresh) {
@@ -540,6 +553,7 @@
       gl.uniform4f(bg.u.box,0,0,1,1);
       gl.uniformMatrix3fv(bg.u.view,false,sky.warp);
       gl.uniform1i(bg.u.backdrop,0);
+      gl.uniform4f(bg.u.flight,frame.cruise,frame.phase,frame.width/frame.height,frame.mobile?128:256);
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     }
     const terrain=program(terrainVS,terrainFS),geometry=new Map();
@@ -620,7 +634,7 @@
       }
       gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      drawSky(frame.sky);
+      drawSky(frame);
       gl.enable(gl.BLEND);
       gl.enableVertexAttribArray(0);
       const path=use(line);

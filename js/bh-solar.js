@@ -83,6 +83,137 @@
     };
   }
 
+  function createCatalog(el,bodies,tour,choose) {
+    const panel=el('catalog'),pick=el('pick'),related=el('related');
+    const up=el('up'),search=el('query'),list=el('results'),title=el('heading');
+    const all={id:'',name:'Вся система'}, entries=[all,...bodies,tour];
+    const root=entries.filter(b=>!b.parent && !b.minor);
+    const children=new Map();
+    const parent=b=>b.minor?tour:b.parent;
+    for(const b of entries) {
+      const host=parent(b);
+      if(!host) continue;
+      if(!children.has(host)) children.set(host,[]);
+      children.get(host).push(b);
+    }
+    const normalize=s=>s.toLowerCase().trim().replaceAll('ё','е');
+    const name=b=>b===tour?'Пролёт через пояс':b.name;
+    const count=b=>{
+      const n=children.get(b).length;
+      return n+' '+(b===tour?'тела':n===1?'спутник':n<5?'спутника':'спутников');
+    };
+    let active=all,group=null;
+    function close(restore=true) {
+      if(panel.hidden) return false;
+      panel.hidden=true;
+      pick.setAttribute('aria-expanded','false');
+      if(restore) pick.focus({preventScroll:true});
+      return true;
+    }
+    function row(b,filter) {
+      const item=document.createElement('div'),action=document.createElement('button');
+      item.className='solar-row';
+      action.type='button';
+      action.dataset.target=b.id;
+      const icon=document.createElement('span');
+      icon.className='solar-icon';
+      icon.dataset.id=b.id;
+      icon.setAttribute('aria-hidden','true');
+      action.append(icon,document.createTextNode(b===tour && !group && !filter?b.name:name(b)));
+      if(active===b) action.setAttribute('aria-current','true');
+      action.onclick=()=>{
+        close();
+        choose(b.id);
+      };
+      item.append(action);
+      if(!filter && !group && children.has(b)) {
+        const open=document.createElement('button');
+        open.type='button';
+        open.dataset.group=b.id;
+        open.textContent=count(b);
+        open.setAttribute('aria-label','Открыть группу «'+b.name+'» · '+count(b));
+        open.onclick=()=>showGroup(b);
+        item.append(open);
+      } else {
+        const hint=filter?parent(b)?.name:b===group && b!==tour?'Планета':'';
+        if(hint) {
+          const note=document.createElement('span');
+          note.className='solar-context';
+          note.textContent=hint;
+          action.append(note);
+        }
+      }
+      return item;
+    }
+    function renderList() {
+      const query=normalize(search.value);
+      const results=query ? entries.filter(b=>normalize(b.name+' '+b.id+(b===tour?' пролёт':'')).includes(query))
+        : group?[group,...children.get(group)]:root;
+      up.hidden=!group && !query;
+      title.textContent=query?'Результаты поиска':group?.name||'Солнечная система';
+      list.replaceChildren(...results.map(b=>row(b,query)));
+      list.scrollTop=0;
+      el('empty').hidden=!!results.length;
+    }
+    function focusRow(button) {
+      button.focus({preventScroll:true});
+      const box=list.getBoundingClientRect(),row=button.getBoundingClientRect();
+      if(row.top<box.top) list.scrollTop+=row.top-box.top;
+      else if(row.bottom>box.bottom) list.scrollTop+=row.bottom-box.bottom;
+    }
+    function showGroup(b,previous=null) {
+      group=b;
+      search.value='';
+      renderList();
+      const host=previous && Array.from(list.querySelectorAll('[data-target]'))
+        .find(button=>button.dataset.target===previous.id);
+      focusRow(host || list.querySelector('[aria-current]') || list.querySelector('button'));
+    }
+    function open(b) {
+      panel.hidden=false;
+      pick.setAttribute('aria-expanded','true');
+      showGroup(b);
+      if(!matchMedia('(pointer:coarse)').matches) search.focus({preventScroll:true});
+    }
+    function sync(b) {
+      active=b||all;
+      el('target').textContent=name(active);
+      pick.firstElementChild.dataset.id=active.id;
+      pick.setAttribute('aria-label','Выбор объекта · '+name(active));
+      const host=parent(active);
+      related.hidden=!host && !children.has(active);
+      if(host) related.textContent='← '+host.name;
+      else if(!related.hidden) related.textContent=count(active)+' ›';
+    }
+    pick.onclick=()=>open(parent(active)||(children.has(active)?active:null));
+    related.onclick=()=>parent(active)?choose(parent(active).id):open(active);
+    up.onclick=()=>showGroup(null,group);
+    search.oninput=renderList;
+    panel.onclick=e=>{if(e.target===panel) close();};
+    el('dismiss').onclick=()=>close();
+    panel.onkeydown=e=>{
+      if(e.isComposing) return;
+      const rows=Array.from(list.querySelectorAll('button[data-target]'));
+      const i=rows.findIndex(b=>b.parentElement.contains(e.target));
+      if(e.key==='Tab') {
+        const tabs=Array.from(panel.querySelectorAll('button:not([hidden]),input'));
+        if(e.shiftKey && e.target===tabs[0]) tabs.at(-1).focus();
+        else if(!e.shiftKey && e.target===tabs.at(-1)) tabs[0].focus();
+        else return;
+      } else if(e.key==='ArrowDown' || e.key==='ArrowUp') {
+        const next=e.key==='ArrowDown'?i+1:i<0?rows.length-1:i-1;
+        if(rows[next]) focusRow(rows[next]);
+        else search.focus({preventScroll:true});
+      } else if(e.key==='Enter' && e.target===search) rows[0]?.click();
+      else if(e.key==='ArrowRight' && i>=0) rows[i].nextElementSibling?.click();
+      else if(e.key==='ArrowLeft' && i>=0 && !up.hidden) up.click();
+      else return;
+      e.preventDefault();
+    };
+    sync(null);
+    return {close,sync};
+  }
+
   function create(controls) {
     const prepareSky=createSky(controls);
     const {rotation,inertia,reduced,quality}=controls;
@@ -150,8 +281,7 @@
     let drag=null, span=0;
     const buttons=new Map();
     labels.replaceChildren();
-    pick.length=1;
-    pick.add(new Option('Пролёт через пояс','belt'));
+    const catalog=createCatalog(el,bodies,field.tour,id=>id?select(id):resetCamera());
     for (const body of bodies) {
       const btn=document.createElement('button');
       btn.type='button'; btn.className='solar-label'; btn.hidden=true;
@@ -159,7 +289,6 @@
       btn.dataset.body=body.id;
       btn.addEventListener('click',()=>select(body.id));
       labels.appendChild(btn); buttons.set(body,btn);
-      pick.add(new Option(body.name,body.id));
     }
     function syncScale(value) {
       scaleTarget=clamp(value,0,1);
@@ -208,13 +337,34 @@
       setPhysics(false);
       syncScale(1);
     }
+    function rangeFor(body,wide) {
+      return body ? body.r*(body.type===6 ? 10 : 7.6) : wide;
+    }
+    function flightTo(target) {
+      if(reduced() || !lastFrame) return null;
+      const {origin,distance,wide,cruise,phase}=lastFrame;
+      // При смене цели стартуем с уже показанного кадра. При обычном
+      // старте продолжаем следить за движением исходного тела на орбите.
+      const from=flight ? null : focus;
+      const goal=target?.p || ZERO;
+      const span=Math.hypot(...goal.map((v,i)=>v-origin[i]));
+      const end=rangeFor(target,wide);
+      const local=focus && target && (focus.parent||focus)===(target.parent||target);
+      const travel=Math.log1p(span/Math.sqrt(distance*end));
+      const scaleChange=Math.abs(Math.log(distance/end));
+      const cost=travel+.38*scaleChange;
+      const duration=local ? clamp(.46+.115*cost,.46,.94) : clamp(.84+.108*cost,.84,1.85);
+      const power=local ? 0 : ease(clamp((cost-1.1)/3.3,0,1));
+      return {from,start:origin.slice(),distance,duration,t:0,arc:local?1.12:2.55,
+        power,initial:cruise,phase};
+    }
     function select(id) {
       if (id && !byId[id]) return false;
-      flight=!reduced() && lastFrame ? {
-        from:flight ? null : focus, start:lastFrame.origin, distance:lastFrame.distance, t:0
-      } : null;
-      focus=byId[id] || null;
-      pick.value=id;
+      const target=byId[id] || null;
+      flight=flightTo(target);
+      focus=target;
+      catalog.close(false);
+      catalog.sync(focus);
       zoomT=zoom=1;
       vy=vp=0; yawT=yaw; pitchT=pitch;
       if(focus?.minor || focus===field.tour) belt.checked=true;
@@ -232,7 +382,6 @@
       dirty=true;
       return true;
     }
-    pick.onchange=()=>select(pick.value);
     function resetCamera() {
       select('');
       yawT=.35+TAU*Math.round((yaw-.35)/TAU);
@@ -349,21 +498,28 @@
       const matrix=[cy,-sy*sp,-sy*cp, 0,cp,-sp, -sy,-cy*sp,-cy*cp];
       const extent=byId.neptune.axis;
       const wide=Math.max(2.42,3.01*min/width)*extent;
-      let distance=zoom*(focus ? focus.r*(focus.type===6 ? 10 : 7.6) : wide);
+      let distance=zoom*rangeFor(focus,wide);
       let origin=focus ? focus.p : ZERO;
       // Дуга в координатах «центр, дистанция». При длинном перелёте сначала
       // отъезжаем от текущей планеты, переводим взгляд и приближаем новую.
       // Иначе при реальных пропорциях почти весь перелёт видна пустота.
-      function flyFrom(start,near,t) {
-        const span=2.8*Math.hypot(...origin.map((v,i)=>v-start[i]));
+      function flyFrom(start,near,t,arc) {
+        const span=arc*Math.hypot(...origin.map((v,i)=>v-start[i]));
         const length=Math.acosh(1+((near-distance)**2+span**2)/(2*near*distance));
         if(length<1e-7) return;
         const a=Math.sinh((1-t)*length)/near, b=Math.sinh(t*length)/distance;
         origin=origin.map((v,i)=>mix(start[i],v,b/(a+b)));
         distance=Math.sinh(length)/(a+b);
       }
-      if(flight) flyFrom(flight.from?.p || flight.start,flight.distance,ease(flight.t));
-      if(proximity<1) flyFrom(ZERO,wide*18,ease(proximity));
+      let cruise=0,phase=0;
+      if(flight) {
+        const t=ease(flight.t);
+        flyFrom(flight.from?.p || flight.start,flight.distance,t,flight.arc);
+        cruise=mix(flight.initial,flight.power,ease(Math.min(1,flight.t*3)))*
+          ease(Math.min(1,(1-flight.t)*3));
+        phase=flight.phase+t*1.65;
+      }
+      if(proximity<1) flyFrom(ZERO,wide*18,ease(proximity),2.55);
       for(const b of bodies){
         b.v=project(b.p.map((v,i)=>(v-origin[i])/distance),matrix);
         b.rad=b.r/distance;
@@ -377,6 +533,7 @@
       const sun=byId.sun;
       if(state.physics && sun.visible && sun.px*dpr>8 && !plasma) plasma=window.BHSolarPhysics.create(mobile);
       const frame={matrix,lens,bodies,lines:tracks(origin,distance),dpr,width,height,origin,distance,
+        wide,cruise,phase,
         focus,mobile,quality:mode,activity,physics:state.physics,plasma,flat:renderer.mode==='Canvas 2D',
         clouds:(days%13)/13,steps:mode==='light'?5:mobile?6:mode==='medium'?8:12};
       for(const b of bodies) {
@@ -407,7 +564,7 @@
         const bw=small?65:76;
         let y=b.y+Math.max(3,b.px)+5;
         let x=clamp(b.x,bw/2+3,width-bw/2-3);
-        let show=names.checked && b.visible && !(focus===b && b.px>18) &&
+        let show=names.checked && lastFrame.cruise<.26 && b.visible && !(focus===b && b.px>18) &&
           (!b.minor || b.px>1.3 || focus===field.tour) &&
           b.px<height*.13 && b.x>=0 && b.x<width &&
           b.y>46 && b.y<height-55 && (!b.parent || b.px>1.3 && (focus===b.parent || focus?.parent===b.parent));
@@ -448,9 +605,14 @@
         dirty=true;
       }
       const still=reduced();
+      let turn=still?1:rotation.follow(dt);
       if(flight){
-        flight.t+=dt/(scale<.5 ? 1.8 : 1.12);
-        if(flight.t>=1 || still) flight=null;
+        const prev=ease(flight.t);
+        flight.t=Math.min(1,flight.t+dt/flight.duration);
+        // Поворот и движение приходят к цели на одном кадре. Угол мышью
+        // можно корректировать даже по пути к движущемуся спутнику.
+        turn=still || flight.t===1 ? 1 : (ease(flight.t)-prev)/Math.max(1e-12,1-prev);
+        if(flight.t===1 || still) flight=null;
         dirty=true;
       }
       if(still || !inertia()) vy=vp=0;
@@ -461,9 +623,7 @@
         if(Math.abs(vy)+Math.abs(vp)<.002) vy=vp=0;
       }
       const prevYaw=yaw, prevPitch=pitch, prevZoom=zoom;
-      const k=still?1:rotation.follow(dt);
       function follow(v,t,s) {return Math.abs(t-v)<.000001?t:mix(v,t,s);}
-      const turn=flight ? 1-Math.exp(-7*dt) : k;
       yaw=follow(yaw,yawT,turn); pitch=follow(pitch,pitchT,turn);
       zoom=follow(zoom,zoomT,still?1:1-Math.exp(-9*dt));
       const next=follow(scale,scaleTarget,still?1:1-Math.exp(-10*dt));
@@ -475,10 +635,11 @@
     }
     return {
       get canvas(){return canvas;},
-      render,tick,select,cancel,resetSettings,resetCamera,state,speedLabels,
+      render,tick,select,cancel,resetSettings,resetCamera,state,speedLabels,closeCatalog:catalog.close,
       get mode(){return renderer.mode;},
       get motion(){return audioMotion;},
       get info(){return {days,scale,focus:focus?.id||'',yaw,pitch,zoom,flight:!!flight,rate:rates[state.speed],
+        flightDuration:flight?.duration||0,cruise:lastFrame?.cruise||0,
         distance:lastFrame?.distance,mode:renderer.mode,physics:state.physics,plasmaStep:plasma?.version||0,
         sky:lastFrame?.sky?.info,
         textures:renderer.report?.(),activity,mobile:lastFrame?.mobile,dpr:lastFrame?.dpr,
