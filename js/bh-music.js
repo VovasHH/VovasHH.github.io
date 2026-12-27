@@ -1,7 +1,7 @@
 // Звук симуляции состоит из двух частей:
-// 1) плейлист треков (сейчас один — «Sorrow», audio/sorrow.flac; играет по кругу).
+// 1) плейлист из content/tracks.json, играет по кругу.
 //    Громкость треков выровнена по интегральной громкости (LUFS, EBU R128):
-//    у каждой записи в TRACKS указаны измеренные lufs и peak (true peak, dBFS),
+//    у каждой записи указаны lufs и peak (оценка пика в дБ),
 //    а гейн считается автоматически под цель TARGET_LUFS с запасом по пику.
 //    В покое трек идёт чистым (только усиление); при приближении камеры к чёрной
 //    дыре на тракте музыки плавно закрывается lowpass и добавляется лёгкий подъём
@@ -16,18 +16,6 @@
 (function () {
   'use strict';
 
-  // Плейлист. Чтобы добавить трек: положить файл в audio/ (mp3/m4a/ogg/flac),
-  // измерить громкость: ffmpeg -i файл -af ebur128=peak=true -f null -
-  // (нужны «Integrated loudness I» и «True peak Peak»), затем добавить запись
-  // в TRACKS: lufs — интегральная громкость (LUFS), peak — истинный пик (dBFS).
-  // Гейн считается в gainForTrack(): приведение к TARGET_LUFS и лимит по пику TP_MAX_DB.
-  const TRACKS = [
-    {
-      id: 'sorrow', title: 'Sorrow', artist: 'Xdrian',
-      url: 'audio/sorrow.flac', lufs: -10.3, peak: 0.7,
-      href: 'https://www.tiktok.com/@xdriangm', handle: '@xdriangm'
-    }
-  ];
   const TARGET_LUFS = -14;       // общая цель выравнивания громкости, LUFS
   const TP_MAX_DB = -1;          // максимальный истинный пик после усиления, dBFS
   const FADE_IN = 1.2;
@@ -67,14 +55,33 @@
     let musicVolume = 0.8, effectsVolume = 0.8;
     let lastUpdate = 0;
     // Плейлист (с рассчитанным гейном) и состояние переключения треков.
-    const tracks = TRACKS.map(function (t) {
-      const copy = {};
-      for (const k in t) copy[k] = t[k];
-      copy.gain = gainForTrack(t);
-      return copy;
-    });
+    const tracks = [];
     let trackIndex = 0, loadedIndex = -1, switching = false;
+    let failedTracks = 0;
     let switchTimer = 0, switchSafety = 0;
+    // Забираем только список. При медленной сети запуск симуляции и эффектов
+    // не ждёт ответа, а сама музыка подключается с учётом текущей паузы.
+    async function readPlaylist() {
+      try {
+        const res = await fetch(window.SITE_CONFIG.tracksPath, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        if (disposed) return;
+        for (const t of data.tracks) {
+          if (!t || !/^audio\/[\w.-]+\.(mp3|m4a|flac|ogg)$/i.test(t.url)) continue;
+          const href = /^https:\/\/(?:[\w-]+\.)*tiktok\.com\//i.test(t.href) ? t.href : '';
+          tracks.push({ ...t, href, gain: gainForTrack(t) });
+        }
+        if (media && tracks.length) {
+          loadTrack();
+          applyMusicLevel(0.05, true);
+          if (wantPlay) tryPlay();
+        }
+      } catch (err) {
+        console.warn('Плейлист недоступен:', err.message);
+      }
+    }
+    readPlaylist();
     // Сглаженные параметры: интенсивность, близость, орбита, направление,
     // скорость приближения и «вес» (масса) чёрной дыры.
     let cur = 0.34, proxCur = 0, orbitCur = 0, dirCur = 0, approachCur = 0, weightCur = 0.33;
@@ -747,18 +754,22 @@
       master.gain.value = 0.0001;
       master.connect(ctx.destination);
 
-      // Трек: потоковый аудиофайл с бесконечным повтором; при смене трека
-      // источник подменяется после короткого затухания (см. switchTo).
+      // Один трек повторяется нативно, несколько — по очереди через ended.
       media = new window.Audio();
       media.preload = 'auto';
-      media.loop = true;
       media.autoplay = false;
       try { media.playsInline = true; } catch (e) {}
       try { media.setAttribute('playsinline', ''); } catch (e) {}
       media.addEventListener('error', function () {
+        if (disposed || !media) return;
         if (switching) finishSwitch();
+        if (++failedTracks < tracks.length) switchTo(trackIndex + 1);
+      }, false);
+      media.addEventListener('ended', function () {
+        if (!disposed && !switching) switchTo(trackIndex + 1);
       }, false);
       media.addEventListener('playing', function () {
+        failedTracks = 0;
         if (switching && loadedIndex === trackIndex) finishSwitch();
       }, false);
       loadTrack();
@@ -817,18 +828,21 @@
       document.addEventListener('touchstart', retryHandler, true);
     }
     function tryPlay() {
-      if (!media || disposed || !wantPlay) return;
+      if (!media || disposed || !wantPlay || !tracks.length) return;
       let p = null;
+      const requested = loadedIndex;
       try { p = media.play(); } catch (e) { p = null; }
       if (p && typeof p.catch === 'function') {
-        p.catch(function () {
-          if (wantPlay && !disposed) bindRetry();
+        p.catch(function (error) {
+          if (requested !== loadedIndex || disposed || error.name === 'AbortError') return;
+          if (wantPlay && error.name === 'NotAllowedError') bindRetry();
           if (switching) finishSwitch();
         });
       }
     }
     function loadTrack() {
-      if (!media) return;
+      if (!media || !tracks.length) return;
+      media.loop = tracks.length === 1;
       const tr = currentTrack();
       loadedIndex = trackIndex;
       try {
@@ -863,7 +877,9 @@
       if (!media) return true; // звук ещё не запускали — выбор запомнен
       const playingNow = started && wantPlay && !media.paused;
       if (!playingNow) {
-        loadTrack();
+        abortSwitch(false);
+        if (loadedIndex !== trackIndex) loadTrack();
+        applyMusicLevel(SWITCH_FADE_UP, true);
         if (wantPlay) tryPlay();
         return true;
       }
@@ -965,7 +981,8 @@
       if (musicShelf) ramp(musicShelf.gain, 5.0 * proxCur, t, 0.25);
 
       // 2. Гул ЧД: глубина и громкость растут с близостью и массой; тон слегка проседает.
-      if (droneGain) ramp(droneGain.gain, 0.085 + 0.20 * proxCur + 0.06 * weightCur + 0.03 * s, t, 0.4);
+      // У планет оставляем музыку и отклик камеры, без низкого гула ЧД.
+      if (droneGain) ramp(droneGain.gain, info && info.solar ? 0.0001 : 0.085 + 0.20 * proxCur + 0.06 * weightCur + 0.03 * s, t, 0.4);
       if (droneFilter) ramp(droneFilter.frequency, 220 + 150 * proxCur + 80 * weightCur + 60 * s, t, 0.4);
       if (droneLfo) ramp(droneLfo.osc.frequency, 0.038 + 0.018 * s, t, 0.5);
       for (let i = 0; i < droneOscs.length; i++) ramp(droneOscs[i].detune, -90 * proxCur, t, 0.5);
@@ -1056,7 +1073,7 @@
       next: function () { return switchTo(trackIndex + 1); },
       prev: function () { return switchTo(trackIndex - 1); },
       select: switchTo,
-      get track() { return trackInfo(currentTrack()); },
+      get track() { return tracks.length ? trackInfo(currentTrack()) : null; },
       get trackIndex() { return trackIndex; },
       get trackCount() { return tracks.length; },
       get switching() { return switching; },

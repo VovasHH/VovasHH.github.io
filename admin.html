@@ -11,6 +11,7 @@
   <script src="js/config.js" defer></script>
   <script src="js/site.js" defer></script>
   <script src="js/vendor/mediabunny.min.js" defer></script>
+  <script src="js/admin-music.js" defer></script>
   <script src="js/admin.js" defer></script>
 </head>
 <body data-page="admin">
@@ -37,7 +38,8 @@
     <section class="panel admin-login" id="admin-login">
       <span class="eyebrow">вход</span>
       <h1 class="admin-title">Подключение к GitHub</h1>
-      <p class="muted">Админка публикует посты напрямую в твой репозиторий. Токен хранится только в этом браузере и отправляется только на api.github.com.</p>
+      <p class="muted">Сохранение меняет сайт в ветке main. Токен хранится только в этом браузере и отправляется только на api.github.com.</p>
+      <a class="btn btn-ghost btn-sm" href="?demo=1" id="demo-link" hidden>Открыть локальную копию без токена</a>
       <ol class="admin-steps">
         <li>Открой <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub → Fine-grained tokens → Generate new token</a>.</li>
         <li><strong>Repository access</strong> → <strong>Only select repositories</strong> → выбери репозиторий сайта.</li>
@@ -56,13 +58,20 @@
 
     <!-- Сама админка -->
     <section id="admin-app" hidden>
-      <div class="panel admin-topbar">
-        <div><strong id="repo-label">owner/repo</strong><span class="muted"> · ветка <span id="branch-label">main</span></span></div>
-        <button class="btn btn-ghost btn-sm" id="logout-btn" type="button">Выйти</button>
+      <div class="admin-topbar">
+        <div class="admin-tabs" role="group" aria-label="Раздел админки">
+          <button type="button" class="btn btn-primary" aria-controls="profile-panel" aria-pressed="false">Профиль</button>
+          <button type="button" class="btn btn-primary" aria-controls="posts-panel" aria-pressed="true">Посты</button>
+          <button type="button" class="btn btn-primary" aria-controls="music-panel" aria-pressed="false">Музыка</button>
+        </div>
+        <div class="admin-session">
+          <div><strong id="repo-label"></strong><span class="muted" id="branch-label"></span></div>
+          <button class="btn btn-ghost btn-sm" id="logout-btn" type="button">Выйти</button>
+        </div>
       </div>
 
       <!-- Профиль на главной: аватарка, описание и кнопки соцсетей -->
-      <div class="panel profile-panel">
+      <div class="panel profile-panel" id="profile-panel" hidden>
         <h2 class="admin-h2">Главная страница — профиль</h2>
         <p class="muted small profile-hint">Аватарка, описание и кнопки TikTok / Steam на первом экране.</p>
         <form class="form" id="profile-form" autocomplete="off">
@@ -101,9 +110,9 @@
         </form>
       </div>
 
-      <div class="admin-grid">
+      <div class="admin-grid" id="posts-panel">
         <div class="panel">
-          <h2 class="admin-h2">Новый пост</h2>
+          <h2 class="admin-h2" id="post-heading">Новый пост</h2>
           <form class="form" id="post-form" autocomplete="off">
             <label class="field">
               <span>Заголовок</span>
@@ -129,18 +138,34 @@
             </div>
 
             <label class="field">
-              <span>Файл с компьютера (картинка сожмётся в WebP, видео — до 45 МБ и сжимается как в TikTok)</span>
+              <span id="file-label">Файл · изображение или видео до 45 МБ</span>
               <input id="f-file" type="file" accept="image/*,video/*">
             </label>
-            <p class="muted small form-hint">Видео браузер сжимает сам — длинная сторона до 1280 px, 30 fps, ~2.5–3.2 Мбит/с (MP4 H.264/AAC, звук AAC 128 кбит/с). Картинка и звук перекодируются синхронно, без записи в реальном времени, поэтому рассинхрона нет. В плеере сначала играет сжатая версия, кнопка «Оригинал» включает полное качество. Если сжать не удалось или файл не стал легче, загрузится только оригинал.</p>
-
             <label class="field">
-              <span>…или прямая ссылка на картинку / видео (.mp4, .webm)</span>
+              <span>Или прямая ссылка на медиа</span>
               <input id="f-url" type="url" placeholder="https://…">
             </label>
-
+            <div id="compress-options" hidden>
+              <label class="check"><input id="f-compress" type="checkbox" checked>Сжимать видео</label>
+              <p class="muted small" id="compress-hint">MP4 до 1280 px, 30 кадров/с. Оригинал останется доступен в плеере.</p>
+              <p class="form-msg" id="compress-msg" role="status"></p>
+            </div>
             <div class="admin-preview" id="admin-preview" hidden></div>
-
+            <div class="cover-layout">
+            <div id="poster-options" hidden>
+              <strong>Обложка видео</strong>
+              <div class="admin-actions">
+                <button class="btn btn-ghost btn-sm" type="button" id="poster-auto">Автоматически</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="poster-frame">Взять текущий кадр</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="poster-upload">Своя картинка…</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="poster-restore" hidden>Вернуть обложку</button>
+                <input id="f-poster" type="file" accept="image/*" hidden>
+              </div>
+              <p class="muted small">Перемотай видео выше и нажми «Взять текущий кадр».</p>
+              <p class="form-msg" id="poster-msg" role="status"></p>
+            </div>
+            <div id="card-preview" aria-label="Карточка на сайте"></div>
+            </div>
             <label class="field">
               <span>Описание</span>
               <textarea id="f-desc" rows="3" maxlength="500" placeholder="Пара слов о работе"></textarea>
@@ -156,20 +181,61 @@
               <input id="f-external" type="url" placeholder="https://…">
             </label>
 
+            <label class="field">
+              <span>Дата публикации</span>
+              <input id="f-date" type="date" required>
+            </label>
             <label class="check">
               <input id="f-featured" type="checkbox">
               <span>Показать в «Избранном» на главной</span>
             </label>
 
-            <button class="btn btn-primary" id="publish-btn" type="submit">Опубликовать</button>
+            <div class="admin-actions">
+              <button class="btn btn-primary" id="publish-btn" type="submit">Опубликовать</button>
+              <button class="btn btn-ghost" id="post-cancel" type="button" hidden>Отмена</button>
+            </div>
             <p class="form-msg" id="post-msg" role="status"></p>
           </form>
         </div>
 
         <div class="panel">
-          <h2 class="admin-h2">Опубликованные посты</h2>
-          <p class="muted small" style="margin: 0">Изменения сразу коммитятся в репозиторий и появляются на сайте после обновления GitHub Pages (~1 минута).</p>
+          <h2 class="admin-h2">Опубликованные посты <span id="post-count"></span></h2>
+          <p class="muted small">На главной видны до трёх последних работ из избранного.</p>
           <ul class="admin-posts" id="admin-posts"></ul>
+          <p class="form-msg" id="posts-msg" role="status"></p>
+        </div>
+      </div>
+
+      <div class="admin-grid" id="music-panel" hidden>
+        <div class="panel">
+          <h2 class="admin-h2" id="track-heading">Новый трек</h2>
+          <form class="form" id="track-form" autocomplete="off">
+            <label class="field">
+              <span>Аудиофайл · MP3, FLAC, M4A, OGG</span>
+              <input type="file" id="t-file" accept=".mp3,.flac,.m4a,.ogg" required>
+            </label>
+            <p class="muted small form-hint">До 45 МБ и 15 минут · моно или стерео. Громкость выровняется при воспроизведении.</p>
+            <audio id="track-preview" controls preload="metadata" hidden></audio>
+            <p class="form-msg" id="analysis-msg" role="status"></p>
+            <div class="field-row">
+              <label class="field"><span>Название</span><input id="t-title" maxlength="80" required></label>
+              <label class="field"><span>Исполнитель</span><input id="t-artist" maxlength="80" required></label>
+            </div>
+            <label class="field"><span>TikTok автора (необязательно)</span>
+              <input id="t-href" type="url" placeholder="https://www.tiktok.com/@…">
+            </label>
+            <div class="admin-actions">
+              <button type="submit" class="btn btn-primary" id="track-save">Добавить трек</button>
+              <button type="button" class="btn btn-ghost" id="track-cancel" hidden>Отмена</button>
+            </div>
+            <p class="form-msg" id="track-msg" role="status"></p>
+          </form>
+        </div>
+        <div class="panel">
+          <h2 class="admin-h2">Плейлист симуляции <span id="track-count"></span></h2>
+          <p class="muted small">Воспроизведение идёт по кругу. Стрелки сразу сохраняют порядок треков.</p>
+          <ol class="admin-posts" id="admin-tracks"></ol>
+          <p class="form-msg" id="tracks-msg" role="status"></p>
         </div>
       </div>
     </section>

@@ -6,11 +6,11 @@
 (function () {
   'use strict';
 
-  const COMMON = String.raw`
+  const COMMON_HEAD = String.raw`
 struct Globals {
   camPos: vec4f,   // xyz, tanHalfFov
   camRight: vec4f, // xyz, aspect
-  camUp: vec4f,    // xyz, unused
+  camUp: vec4f,    // xyz, w = skyOn (1 — запечённая кубокарта, 0 — аналитика)
   camFwd: vec4f,   // xyz, unused
   p0: vec4f,       // time, mass, spin, diskOuter
   p1: vec4f,       // diskBrightness, diskTemperature, fill, quasar
@@ -21,11 +21,49 @@ struct Globals {
   p6: vec4f,       // tp, rin, omRef, gPhase
 };
 @group(0) @binding(0) var<uniform> G: Globals;
+// Таблица шума 64³ (R16F, repeat + linear) создаётся рендерером один раз.
+@group(0) @binding(1) var noiseTex: texture_3d<f32>;
+@group(0) @binding(2) var noiseSamp: sampler;
 
 struct VOut {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
 };
+
+// Value-noise по 3D-текстуре: та же формула с smoothstep-весами, что и по
+// восьми hash31, но вместо арифметики углов — одна выборка текстуры. Координата
+// (floor(p) + u + 0.5) / 64 ставит линейную интерполяцию ровно на долю u
+// (центры текселей — на полшага), repeat замыкает решётку по модулю 64.
+fn vnoise(p: vec3f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return textureSampleLevel(noiseTex, noiseSamp, (i + u + 0.5) * (1.0 / 64.0), 0.0).r;
+}
+
+fn fbm(p0: vec3f, oct: i32) -> f32 {
+  var p = p0;
+  var amp = 0.5;
+  var sum = 0.0;
+  let o = clamp(oct, 1, 6);
+  for (var i = 0; i < 6; i = i + 1) {
+    if (i >= o) { break; }
+    sum += amp * vnoise(p);
+    p = p * 2.03 + vec3f(17.3, 9.1, 33.7);
+    amp *= 0.52;
+  }
+  return sum;
+}
+
+`;
+
+  // Общие функции неба и тоновой компрессии для ЧД, кубокарты и Солнечной системы.
+  const SKY_A = String.raw`
+fn aces(x: vec3f) -> vec3f {
+  let a = x * (2.51 * x + 0.03);
+  let b = x * (2.43 * x + 0.59) + 0.14;
+  return clamp(a / b, vec3f(0.0), vec3f(1.0));
+}
 
 fn hash31(p: vec3f) -> f32 {
   var q = fract(p * 0.1031);
@@ -39,7 +77,9 @@ fn hash33(p: vec3f) -> vec3f {
   return fract((q.xxy + q.yzz) * q.zyx);
 }
 
-fn vnoise(p: vec3f) -> f32 {
+// Аналитический value-noise (как в main) и fbm для неба: рисунок облаков и
+// пыли совпадает с main (координаты не замыкаются по модулю 64).
+fn vnoiseA(p: vec3f) -> f32 {
   let i = floor(p);
   let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
@@ -60,26 +100,22 @@ fn vnoise(p: vec3f) -> f32 {
   return mix(nxy0, nxy1, u.z);
 }
 
-fn fbm(p0: vec3f, oct: i32) -> f32 {
+fn fbmA(p0: vec3f, oct: i32) -> f32 {
   var p = p0;
   var amp = 0.5;
   var sum = 0.0;
   let o = clamp(oct, 1, 6);
   for (var i = 0; i < 6; i = i + 1) {
     if (i >= o) { break; }
-    sum += amp * vnoise(p);
+    sum += amp * vnoiseA(p);
     p = p * 2.03 + vec3f(17.3, 9.1, 33.7);
     amp *= 0.52;
   }
   return sum;
 }
+`;
 
-fn aces(x: vec3f) -> vec3f {
-  let a = x * (2.51 * x + 0.03);
-  let b = x * (2.43 * x + 0.59) + 0.14;
-  return clamp(a / b, vec3f(0.0), vec3f(1.0));
-}
-
+  const COMMON_A = String.raw`
 // Чёрнотельная палитра: от тёмно-оранжевого края через золото к тёплому
 // белому и голубовато-белому в самых горячих внутренних областях.
 fn diskPalette(t: f32) -> vec3f {
@@ -172,7 +208,9 @@ fn photonRing(p0: vec3f, v0: vec3f, h2: f32, spin: f32, bright: f32,
   }
   return col * emis * shape;
 }
+`;
 
+  const SKY_B = String.raw`
 // Звёзды в ячейках сетки: у каждой звезды своя яркость (степенное
 // распределение — много слабых, мало ярких), радиус, цвет по температуре
 // (голубовато-белые → белые → жёлтые → оранжевые → красноватые) и мягкий
@@ -266,14 +304,14 @@ fn skyProc(dir: vec3f, oct: i32, detail: f32) -> vec3f {
   // пылевые прожилки вытягиваются вдоль галактического диска.
   let q1 = vec3f(gp.x, gp.y * 1.9, gp.z);
   let q2 = vec3f(gp.x, gp.y * 2.8, gp.z);
-  let n1 = fbm(q1 * 2.5 + vec3f(3.1, 1.7, 0.4), oct);
-  let n2 = fbm(q1 * 5.3 + vec3f(0.0, 5.2, 1.3), max(oct - 1, 1));
-  let n3 = fbm(q2 * 6.6 + vec3f(1.9, 0.3, 4.1), max(oct - 2, 2));
+  let n1 = fbmA(q1 * 2.5 + vec3f(3.1, 1.7, 0.4), oct);
+  let n2 = fbmA(q1 * 5.3 + vec3f(0.0, 5.2, 1.3), max(oct - 1, 1));
+  let n3 = fbmA(q2 * 6.6 + vec3f(1.9, 0.3, 4.1), max(oct - 2, 2));
   let rift = smoothstep(0.43, 0.63, n3) * exp(-lat2 / 0.013);
   let riftCore = smoothstep(0.40, 0.62, 0.55 * n2 + 0.45 * n3) * exp(-lat2 / 0.007);
   var riftFine = 0.0;
   if (detail > 0.5) {
-    let n4 = fbm(q2 * 12.4 + vec3f(4.3, 2.1, 7.7), max(oct - 3, 2));
+    let n4 = fbmA(q2 * 12.4 + vec3f(4.3, 2.1, 7.7), max(oct - 3, 2));
     riftFine = smoothstep(0.46, 0.66, n4) * exp(-lat2 / 0.008);
   }
   let dustK = (1.0 - 0.86 * rift) * (1.0 - 0.42 * riftCore) * (1.0 - 0.62 * riftFine);
@@ -322,7 +360,9 @@ fn skyProc(dir: vec3f, oct: i32, detail: f32) -> vec3f {
   col += vec3f(0.95, 0.86, 0.76) * galaxyGlow(dir, ga2, vec3f(0.3, 1.0, 0.0), 0.42, 0.013, -0.50) * 0.040;
   return col;
 }
+`;
 
+  const COMMON_B = String.raw`
 // Турбулентность диска живёт ограниченное время. Два поколения со сдвигом по
 // фазе плавно сменяют друг друга, поэтому дифференциальное кеплеровское
 // вращение не накапливает закрутку: «пышные» волокна и сгустки сохраняются на
@@ -424,8 +464,20 @@ fn diskSample(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter
   let angSB = -(gPhase + dom * lagSB);
   let caSB = cos(angSB);
   let saSB = sin(angSB);
-  let la = diskLayer(p.x * caSA - p.z * saSA, p.x * saSA + p.z * caSA, rho, time, oct, detail);
-  let lb = diskLayer(p.x * caSB - p.z * saSB, p.x * saSB + p.z * caSB, rho, time, oct, detail);
+  // У стыка поколений вес одного из них близок к нулю: при |вес| < 0.004
+  // второе поколение не считаем (вклад в шум меньше 0.4% — не виден).
+  var la: DiskLayer;
+  var lb: DiskLayer;
+  if (wSA < 0.004) {
+    lb = diskLayer(p.x * caSB - p.z * saSB, p.x * saSB + p.z * caSB, rho, time, oct, detail);
+    la = lb;
+  } else if (wSB < 0.004) {
+    la = diskLayer(p.x * caSA - p.z * saSA, p.x * saSA + p.z * caSA, rho, time, oct, detail);
+    lb = la;
+  } else {
+    la = diskLayer(p.x * caSA - p.z * saSA, p.x * saSA + p.z * caSA, rho, time, oct, detail);
+    lb = diskLayer(p.x * caSB - p.z * saSB, p.x * saSB + p.z * caSB, rho, time, oct, detail);
+  }
 
   let lane = wSA * la.lane + wSB * lb.lane;
   let turb = wSA * la.turb + wSB * lb.turb;
@@ -446,8 +498,18 @@ fn diskSample(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter
   let angFB = -(gPhase + dom * lagFB);
   let caFB = cos(angFB);
   let saFB = sin(angFB);
-  let fa = diskFast(p.x * caFA - p.z * saFA, p.x * saFA + p.z * caFA, rho, n1m, n2m, time, detail);
-  let fb = diskFast(p.x * caFB - p.z * saFB, p.x * saFB + p.z * caFB, rho, n1m, n2m, time, detail);
+  var fa: DiskFast;
+  var fb: DiskFast;
+  if (wFA < 0.004) {
+    fb = diskFast(p.x * caFB - p.z * saFB, p.x * saFB + p.z * caFB, rho, n1m, n2m, time, detail);
+    fa = fb;
+  } else if (wFB < 0.004) {
+    fa = diskFast(p.x * caFA - p.z * saFA, p.x * saFA + p.z * caFA, rho, n1m, n2m, time, detail);
+    fb = fa;
+  } else {
+    fa = diskFast(p.x * caFA - p.z * saFA, p.x * saFA + p.z * caFA, rho, n1m, n2m, time, detail);
+    fb = diskFast(p.x * caFB - p.z * saFB, p.x * saFB + p.z * caFB, rho, n1m, n2m, time, detail);
+  }
 
   let fiber = wFA * fa.fiber + wFB * fb.fiber;
   let grain = wFA * fa.grain + wFB * fb.grain;
@@ -556,8 +618,15 @@ fn diskGlow(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter: 
   let wB = ph * ph * (3.0 - 2.0 * ph);
   let hx = (x - 1.12) / 0.30;
   let hot = exp(-hx * hx);
-  let dens = (1.0 - wB) * diskGlowDens(p, rho, -(gPhase + dom * lagA), time, hot, detail)
-           + wB * diskGlowDens(p, rho, -(gPhase + dom * lagB), time, hot, detail);
+  var dens: f32;
+  if (wB < 0.004) {
+    dens = diskGlowDens(p, rho, -(gPhase + dom * lagA), time, hot, detail);
+  } else if (wB > 0.996) {
+    dens = diskGlowDens(p, rho, -(gPhase + dom * lagB), time, hot, detail);
+  } else {
+    dens = (1.0 - wB) * diskGlowDens(p, rho, -(gPhase + dom * lagA), time, hot, detail)
+         + wB * diskGlowDens(p, rho, -(gPhase + dom * lagB), time, hot, detail);
+  }
   let freq = diskShift(p, rayDir, rho, spin);
   let tp = G.p6.x;
   let tc = tn * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
@@ -613,6 +682,10 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
 }
 `;
 
+  // SKY общий для сцены (COMMON) и запекания кубокарты (BAKE).
+  const SKY = SKY_A + SKY_B;
+  const COMMON = COMMON_HEAD + SKY + COMMON_A + COMMON_B;
+
   const VS = String.raw`
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> VOut {
   let x = f32((vi << 1u) & 2u) * 2.0 - 1.0;
@@ -625,6 +698,9 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
 `;
 
   const SCENE = String.raw`
+@group(0) @binding(3) var skyTex: texture_cube<f32>;
+@group(0) @binding(4) var skySamp: sampler;
+
 @fragment fn fs(input: VOut) -> @location(0) vec4f {
   let ndc = vec2f(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0);
   let tanH = G.camPos.w;
@@ -721,9 +797,20 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
     p += v * dl;
   }
 
+  // Небо: запечённая HDR-кубокарта (мобильные профили, один сэмпл по направлению
+  // луча) или аналитический skyProc (десктоп и fallback). Ветка по G.camUp.w
+  // однородна (uniform), поэтому textureSample вне неоднородного потока.
+  let needSky = !captured && trans > 0.0005;
+  let skyDir = normalize(v);
+  var skyCol = vec3f(0.0);
+  if (G.camUp.w > 0.5) {
+    skyCol = textureSample(skyTex, skySamp, skyDir).rgb;
+  } else if (needSky) {
+    skyCol = skyProc(skyDir, oct, detail);
+  }
   // Небо и фотонное кольцо считаем только для лучей, где они ещё заметны.
-  if (!captured && trans > 0.0005) {
-    col += skyProc(normalize(v), oct, detail) * trans;
+  if (needSky) {
+    col += skyCol * trans;
   }
   if (trans > 0.003) {
     col += photonRing(G.camPos.xyz, rd, h2, spin, dBright, fill, quasar, dust, detail) * trans;
@@ -832,10 +919,72 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
 }
 `;
 
+  // Запекание неба в 6 граней HDR-кубокарты (RGBA16F). Uniform: (oct, detail, face, 0).
+  // Небо берётся из общего чанка SKY — того же, что в шейдере сцены.
+  const BAKE = SKY + String.raw`
+@group(0) @binding(0) var<uniform> B: vec4f;
+
+struct BakeOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+};
+
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> BakeOut {
+  let x = f32((vi << 1u) & 2u) * 2.0 - 1.0;
+  let y = f32(vi & 2u) * 2.0 - 1.0;
+  var o: BakeOut;
+  o.pos = vec4f(x, y, 0.0, 1.0);
+  o.uv = vec2f(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  return o;
+}
+
+@fragment fn fs(input: BakeOut) -> @location(0) vec4f {
+  let s = input.uv.x * 2.0 - 1.0;
+  let t = input.uv.y * 2.0 - 1.0;
+  let f = i32(B.z);
+  var d = vec3f(0.0);
+  if (f == 0) { d = vec3f(1.0, -t, -s); }
+  else if (f == 1) { d = vec3f(-1.0, -t, s); }
+  else if (f == 2) { d = vec3f(s, 1.0, t); }
+  else if (f == 3) { d = vec3f(s, -1.0, -t); }
+  else if (f == 4) { d = vec3f(s, -t, 1.0); }
+  else { d = vec3f(-s, -t, -1.0); }
+  return vec4f(skyProc(normalize(d), i32(B.x), B.y), 1.0);
+}
+`;
+
+  const MIP = String.raw`
+// Даунсэмпл мипа кубокарты: одна выборка 2×2 (линейная) из предыдущего мипа.
+@group(0) @binding(0) var srcTex: texture_2d<f32>;
+@group(0) @binding(1) var srcSamp: sampler;
+
+struct MipOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+};
+
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> MipOut {
+  let x = f32((vi << 1u) & 2u) * 2.0 - 1.0;
+  let y = f32(vi & 2u) * 2.0 - 1.0;
+  var o: MipOut;
+  o.pos = vec4f(x, y, 0.0, 1.0);
+  o.uv = vec2f(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  return o;
+}
+
+@fragment fn fs(input: MipOut) -> @location(0) vec4f {
+  let c = textureSampleLevel(srcTex, srcSamp, input.uv, 0.0).rgb;
+  return vec4f(c, 1.0);
+}
+`;
+
   window.BHWgsl = {
+    sky: SKY,
     scene: function () { return COMMON + VS + SCENE; },
     bright: function () { return COMMON + VS + BRIGHT; },
     blur: function () { return COMMON + VS + BLUR; },
-    composite: function () { return COMMON + VS + COMPOSITE; }
+    composite: function () { return COMMON + VS + COMPOSITE; },
+    bake: function () { return BAKE; },
+    mip: function () { return MIP; }
   };
 })();

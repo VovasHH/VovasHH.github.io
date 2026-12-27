@@ -16,19 +16,13 @@ void main() {
 }
 `;
 
-  const sceneFrag = `#version 300 es
-precision highp float;
-precision highp int;
-out vec4 fragColor;
-in vec2 vUv;
-
-uniform vec2 uRes;
-uniform vec3 uCamPos, uCamRight, uCamUp, uCamFwd;
-uniform float uTanH, uAspect;
-uniform float uTime, uMass, uSpin, uDiskOuter, uDBright, uFill, uQuasar;
-uniform vec4 uAux;
-uniform float uFlash, uExplosion, uDust, uExposure, uGrain, uSeed, uDetail;
-uniform int uSteps, uOctaves;
+  // Общие функции неба и тоновой компрессии для ЧД, кубокарты и Солнечной системы.
+  const skyGlsl = `
+vec3 aces(vec3 x) {
+  vec3 a = x * (2.51 * x + 0.03);
+  vec3 b = x * (2.43 * x + 0.59) + 0.14;
+  return clamp(a / b, 0.0, 1.0);
+}
 
 float hash31(vec3 p) {
   vec3 q = fract(p * 0.1031);
@@ -40,7 +34,7 @@ vec3 hash33(vec3 p) {
   q += dot(q, q.yxz + 33.33);
   return fract((q.xxy + q.yzz) * q.zyx);
 }
-float vnoise(vec3 p) {
+float vnoiseA(vec3 p) {
   vec3 i = floor(p);
   vec3 f = fract(p);
   vec3 u = f * f * (3.0 - 2.0 * f);
@@ -58,6 +52,186 @@ float vnoise(vec3 p) {
   float nx11 = mix(n011, n111, u.x);
   return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
 }
+float fbmA(vec3 p, int oct) {
+  float amp = 0.5;
+  float sum = 0.0;
+  int o = clamp(oct, 1, 6);
+  for (int i = 0; i < 6; i++) {
+    if (i >= o) break;
+    sum += amp * vnoiseA(p);
+    p = p * 2.03 + vec3(17.3, 9.1, 33.7);
+    amp *= 0.52;
+  }
+  return sum;
+}
+vec3 starField(vec2 uv, float density, float seed, float sizeK) {
+  vec2 base = floor(uv);
+  vec2 fuv = fract(uv);
+  vec3 acc = vec3(0.0);
+  for (int j = -1; j <= 1; j++) {
+    for (int k = -1; k <= 1; k++) {
+      vec2 cell = base + vec2(float(k), float(j));
+      vec3 h = hash33(vec3(cell, seed));
+      if (h.x > density) continue;
+      vec2 center = vec2(float(k) + 0.5, float(j) + 0.5) + (h.yz - 0.5) * 0.66;
+      float d = length(fuv - center);
+      float rad = (0.013 + 0.027 * h.y * h.y) * sizeK;
+      float dd = d * d;
+      float rr = rad * rad;
+      float core = exp(-dd / rr);
+      float hero = smoothstep(0.84, 0.995, h.z);
+      float hz2 = h.z * h.z;
+      float bright = hz2 * h.z * 2.8 + 0.12;
+      float glow = 0.055 * exp(-dd / (rr * 5.0));
+      float t = fract(h.y * 5.17 + h.z * 3.71 + seed * 0.137);
+      vec3 tint = mix(vec3(0.64, 0.77, 1.00), vec3(0.93, 0.95, 1.00), smoothstep(0.00, 0.28, t));
+      tint = mix(tint, vec3(1.00, 0.92, 0.78), smoothstep(0.28, 0.58, t));
+      tint = mix(tint, vec3(1.00, 0.74, 0.52), smoothstep(0.58, 0.84, t));
+      tint = mix(tint, vec3(1.00, 0.58, 0.40), smoothstep(0.84, 1.00, t));
+      acc += tint * (core * (0.76 + 0.24 * core) + glow * (1.0 + 1.6 * hero)) * bright;
+      acc += tint * hero * 0.30 * exp(-dd / (rr * 22.0));
+    }
+  }
+  return acc;
+}
+vec3 starLayer(vec2 starUV, float scale, float density, float seed, float sizeK) {
+  return starField(starUV * scale, density, seed, sizeK);
+}
+float galaxyGlow(vec3 dir, vec3 c, vec3 axis, float ratio, float size, float tilt) {
+  vec3 t1 = normalize(cross(axis, c));
+  vec3 t2 = cross(c, t1);
+  float f0 = dot(dir, c);
+  float ok = step(0.05, f0);
+  float f = max(f0, 0.05);
+  vec2 uv = vec2(dot(dir, t1), dot(dir, t2)) / f;
+  float ct = cos(tilt), st = sin(tilt);
+  uv = vec2(uv.x * ct - uv.y * st, uv.x * st + uv.y * ct);
+  float rr = (uv.x * uv.x) / (size * size) + (uv.y * uv.y) / (size * size * ratio * ratio);
+  return ok * (exp(-rr * 2.2) + 0.9 * exp(-rr * 12.0));
+}
+vec3 skyProc(vec3 dir, int oct, float detail) {
+  vec3 col = vec3(0.00055, 0.00075, 0.0020);
+  // Координаты звёздных слоёв общие для всех слоёв: один atan/asin/cos.
+  float starLon = atan(dir.x, dir.z);
+  float starLat = asin(clamp(dir.y, -1.0, 1.0));
+  vec2 starUV = vec2(starLon * max(cos(starLat), 0.14), starLat);
+  // Галактический базис: gc — направление на центр Галактики (в кадре по
+  // умолчанию левее и выше ЧД), gn — полюс, gx — вдоль плоскости диска.
+  vec3 gc = normalize(vec3(-0.674, -0.094, -0.733));
+  vec3 gn = normalize(vec3(0.34, 0.84, -0.42));
+  vec3 gx = normalize(cross(gn, gc));
+  float h = clamp(dot(dir, gn), -1.0, 1.0);
+  float lat2 = h * h;
+  float dc = dot(dir, gc);
+  float dx = dot(dir, gx);
+  float lon = atan(dx, dc);
+  float latb = asin(h);
+  vec3 gp = vec3(dc, h, dx);
+  float disc = exp(-lat2 / 0.020);
+  float halo = exp(-lat2 / 0.085);
+  // Балдж в центре Галактики (l = 0, b = 0), вытянут вдоль плоскости:
+  // компактное яркое ядро (~3°), тёплый балдж (~8°) и слабое широкое гало.
+  float bx = lon * sqrt(max(1.0 - lat2, 0.0)) * 0.82;
+  float by = latb * 1.25;
+  float bd2 = bx * bx + by * by;
+  float bulge = exp(-bd2 / (2.0 * 0.125 * 0.125));
+  float bcore = exp(-bd2 / (2.0 * 0.048 * 0.048));
+  float bwide = exp(-bd2 / (2.0 * 0.34 * 0.34));
+  // Анизотропный шум: по широте сжатее, чем вдоль плоскости, — облака и
+  // пылевые прожилки вытягиваются вдоль галактического диска.
+  vec3 q1 = vec3(gp.x, gp.y * 1.9, gp.z);
+  vec3 q2 = vec3(gp.x, gp.y * 2.8, gp.z);
+  float n1 = fbmA(q1 * 2.5 + vec3(3.1, 1.7, 0.4), oct);
+  float n2 = fbmA(q1 * 5.3 + vec3(0.0, 5.2, 1.3), max(oct - 1, 1));
+  float n3 = fbmA(q2 * 6.6 + vec3(1.9, 0.3, 4.1), max(oct - 2, 2));
+  float rift = smoothstep(0.43, 0.63, n3) * exp(-lat2 / 0.013);
+  float riftCore = smoothstep(0.40, 0.62, 0.55 * n2 + 0.45 * n3) * exp(-lat2 / 0.007);
+  float riftFine = 0.0;
+  if (detail > 0.5) {
+    float n4 = fbmA(q2 * 12.4 + vec3(4.3, 2.1, 7.7), max(oct - 3, 2));
+    riftFine = smoothstep(0.46, 0.66, n4) * exp(-lat2 / 0.008);
+  }
+  float dustK = (1.0 - 0.86 * rift) * (1.0 - 0.42 * riftCore) * (1.0 - 0.62 * riftFine);
+  float dust2 = (1.0 - 0.70 * rift) * (1.0 - 0.62 * riftFine);
+  // Облака Млечного Пути: холодные снаружи, тёплые и плотнее к балджу.
+  float clouds = smoothstep(0.26, 0.78, 0.60 * n1 + 0.40 * n2);
+  float cloud = disc * (0.22 + 0.95 * clouds);
+  float warm = clamp(bcore * 1.20 + bulge * 0.35 + 0.18 * n2, 0.0, 1.0);
+  vec3 mwCol = mix(vec3(0.14, 0.19, 0.36), vec3(0.60, 0.48, 0.33), warm);
+  col += mwCol * cloud * dustK * (0.32 + 0.18 * bulge);
+  col += vec3(0.06, 0.09, 0.19) * halo * (0.25 + 0.75 * n1) * 0.16;
+  // Тёплый балдж/ядро с неоднородной фактурой и пылевыми полосами поверх.
+  float tex = 0.55 + 0.75 * (0.55 * n1 + 0.45 * n2);
+  vec3 bulgeCol = vec3(1.50, 0.84, 0.42) * (bulge * 0.30 + bcore * 0.58 + bwide * 0.022) * tex;
+  bulgeCol *= (1.0 - 0.72 * rift) * (1.0 - 0.50 * riftCore) * (1.0 - 0.45 * riftFine);
+  col += bulgeCol;
+  // Розоватая дымка областей HII вдоль диска.
+  float hii = smoothstep(0.55, 0.70, 0.55 * n2 + 0.45 * n3) * smoothstep(0.30, 0.72, n1) * disc * dust2;
+  col += vec3(0.85, 0.28, 0.30) * hii * (0.060 + 0.040 * bulge);
+  // Тёплая пылевая подсветка у плоскости.
+  col += vec3(0.26, 0.14, 0.22) * exp(-lat2 / 0.012) * smoothstep(0.42, 0.85, n2) * dust2 * 0.075;
+  // Звёзды: россыпь по всему небу + сгущение к диску (и меньше в пылевых
+  // разломах), разные масштабы, яркости и цвета.
+  float starBand = disc * (1.0 - 0.60 * rift) * (1.0 - 0.35 * riftCore);
+  col += starLayer(starUV, 9.0, 0.19, 1.0, 0.92) * 1.18;
+  col += starLayer(starUV, 23.0, 0.13, 7.0, 1.10) * 0.86;
+  col += starLayer(starUV, 51.0, 0.075, 13.0, 1.32) * 0.58;
+  col += starLayer(starUV, 37.0, 0.15, 29.0, 1.12) * (0.10 + 3.1 * starBand) * 0.62;
+  if (detail > 0.5) {
+    col += starLayer(starUV, 71.0, 0.10, 41.0, 1.12) * (0.12 + 2.2 * starBand) * 0.46;
+  }
+  // Пара шаровых скоплений в гало Галактики.
+  float d1 = acos(clamp(dot(dir, normalize(vec3(0.054, 0.140, -0.988))), -1.0, 1.0));
+  float d2 = acos(clamp(dot(dir, normalize(vec3(-0.713, -0.520, -0.478))), -1.0, 1.0));
+  float u1 = d1 / 0.0055, v1 = d1 / 0.0150;
+  float u2 = d2 / 0.0065, v2 = d2 / 0.0180;
+  float gran = 0.55 + 0.45 * (0.55 * n2 + 0.45 * n3);
+  col += vec3(0.95, 0.86, 0.70) * (exp(-u1 * u1) * 0.090 + exp(-v1 * v1) * 0.022 +
+                                  exp(-u2 * u2) * 0.075 + exp(-v2 * v2) * 0.018) * gran;
+  // Две далёкие слабые галактики в тёмных углах кадра по умолчанию.
+  vec3 ga1 = normalize(vec3(0.164, -0.435, -0.883));
+  vec3 ga2 = normalize(vec3(0.206, -0.114, -0.973));
+  col += vec3(0.80, 0.84, 1.00) * galaxyGlow(dir, ga1, vec3(0.0, 1.0, 0.2), 0.36, 0.020, 0.85) * 0.050;
+  col += vec3(0.95, 0.86, 0.76) * galaxyGlow(dir, ga2, vec3(0.3, 1.0, 0.0), 0.42, 0.013, -0.50) * 0.040;
+  return col;
+}
+`;
+
+  const sceneFrag = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler3D;
+precision highp samplerCube;
+out vec4 fragColor;
+in vec2 vUv;
+
+uniform vec2 uRes;
+uniform vec3 uCamPos, uCamRight, uCamUp, uCamFwd;
+uniform float uTanH, uAspect;
+uniform float uTime, uMass, uSpin, uDiskOuter, uDBright, uFill, uQuasar;
+uniform vec4 uAux;
+uniform float uFlash, uExplosion, uDust, uExposure, uGrain, uSeed, uDetail;
+uniform int uSteps, uOctaves;
+// Таблица шума 64³ (R16F, repeat + linear) создаётся рендерером один раз.
+uniform sampler3D uNoise;
+// Запечённая HDR-кубокарта неба (RGBA16F + мипы) для мобильных профилей;
+// uSkyOn = 0 — аналитический skyProc (десктоп и fallback без float-FBO).
+uniform samplerCube uSky;
+uniform float uSkyOn;
+${skyGlsl}
+
+
+
+// Value-noise по 3D-текстуре: та же формула с smoothstep-весами, что и по
+// восьми hash31, но вместо арифметики углов — одна выборка текстуры. Координата
+// (floor(p) + u + 0.5) / 64 ставит линейную интерполяцию ровно на долю u
+// (центры текселей — на полшага), repeat замыкает решётку по модулю 64.
+float vnoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  vec3 u = f * f * (3.0 - 2.0 * f);
+  return textureLod(uNoise, (i + u + 0.5) * (1.0 / 64.0), 0.0).r;
+}
 float fbm(vec3 p, int oct) {
   float amp = 0.5;
   float sum = 0.0;
@@ -70,11 +244,10 @@ float fbm(vec3 p, int oct) {
   }
   return sum;
 }
-vec3 aces(vec3 x) {
-  vec3 a = x * (2.51 * x + 0.03);
-  vec3 b = x * (2.43 * x + 0.59) + 0.14;
-  return clamp(a / b, 0.0, 1.0);
-}
+// Аналитический value-noise (как в main) и fbm для неба: рисунок облаков и
+// пыли совпадает с main (координаты не замыкаются по модулю 64).
+
+
 vec3 diskPalette(float t) {
   float x = clamp(t, 0.0, 2.0);
   vec3 c0 = vec3(0.50, 0.065, 0.012);
@@ -157,145 +330,18 @@ vec3 photonRing(vec3 p0, vec3 v0, float h2, float spin, float bright,
 // распределение — много слабых, мало ярких), радиус, цвет по температуре
 // (голубовато-белые → белые → жёлтые → оранжевые → красноватые) и мягкий
 // ореол у редких ярких «героев».
-vec3 starField(vec2 uv, float density, float seed, float sizeK) {
-  vec2 base = floor(uv);
-  vec2 fuv = fract(uv);
-  vec3 acc = vec3(0.0);
-  for (int j = -1; j <= 1; j++) {
-    for (int k = -1; k <= 1; k++) {
-      vec2 cell = base + vec2(float(k), float(j));
-      vec3 h = hash33(vec3(cell, seed));
-      if (h.x > density) continue;
-      vec2 center = vec2(float(k) + 0.5, float(j) + 0.5) + (h.yz - 0.5) * 0.66;
-      float d = length(fuv - center);
-      float rad = (0.013 + 0.027 * h.y * h.y) * sizeK;
-      float dd = d * d;
-      float rr = rad * rad;
-      float core = exp(-dd / rr);
-      float hero = smoothstep(0.84, 0.995, h.z);
-      float hz2 = h.z * h.z;
-      float bright = hz2 * h.z * 2.8 + 0.12;
-      float glow = 0.055 * exp(-dd / (rr * 5.0));
-      float t = fract(h.y * 5.17 + h.z * 3.71 + seed * 0.137);
-      vec3 tint = mix(vec3(0.64, 0.77, 1.00), vec3(0.93, 0.95, 1.00), smoothstep(0.00, 0.28, t));
-      tint = mix(tint, vec3(1.00, 0.92, 0.78), smoothstep(0.28, 0.58, t));
-      tint = mix(tint, vec3(1.00, 0.74, 0.52), smoothstep(0.58, 0.84, t));
-      tint = mix(tint, vec3(1.00, 0.58, 0.40), smoothstep(0.84, 1.00, t));
-      acc += tint * (core * (0.76 + 0.24 * core) + glow * (1.0 + 1.6 * hero)) * bright;
-      acc += tint * hero * 0.30 * exp(-dd / (rr * 22.0));
-    }
-  }
-  return acc;
-}
-vec3 starLayer(vec2 starUV, float scale, float density, float seed, float sizeK) {
-  return starField(starUV * scale, density, seed, sizeK);
-}
+
+
 // Далёкая галактика: крошечный наклонный эллипс со слабым ядром в стороне от
 // центра c; axis задаёт плоскость диска (перпендикулярен c), ratio — сжатие.
-float galaxyGlow(vec3 dir, vec3 c, vec3 axis, float ratio, float size, float tilt) {
-  vec3 t1 = normalize(cross(axis, c));
-  vec3 t2 = cross(c, t1);
-  float f0 = dot(dir, c);
-  float ok = step(0.05, f0);
-  float f = max(f0, 0.05);
-  vec2 uv = vec2(dot(dir, t1), dot(dir, t2)) / f;
-  float ct = cos(tilt), st = sin(tilt);
-  uv = vec2(uv.x * ct - uv.y * st, uv.x * st + uv.y * ct);
-  float rr = (uv.x * uv.x) / (size * size) + (uv.y * uv.y) / (size * size * ratio * ratio);
-  return ok * (exp(-rr * 2.2) + 0.9 * exp(-rr * 12.0));
-}
+
 // Процедурное небо: тёмный холодный фон, наклонная полоса Млечного Пути с
 // облаками, тёплым балджем в центре Галактики, тёмными пылевыми разломами,
 // розовыми областями HII, слоями звёзд по цвету/яркости, парой шаровых
 // скоплений и далёких галактик. Всё в мировых координатах: небо закреплено в
 // мире и плавно плывёт при вращении камеры вокруг ЧД. oct/detail управляют
 // числом октав шума и мелких слоёв (на слабых устройствах дешевле).
-vec3 skyProc(vec3 dir, int oct, float detail) {
-  vec3 col = vec3(0.00055, 0.00075, 0.0020);
-  // Координаты звёздных слоёв общие для всех слоёв: один atan/asin/cos.
-  float starLon = atan(dir.x, dir.z);
-  float starLat = asin(clamp(dir.y, -1.0, 1.0));
-  vec2 starUV = vec2(starLon * max(cos(starLat), 0.14), starLat);
-  // Галактический базис: gc — направление на центр Галактики (в кадре по
-  // умолчанию левее и выше ЧД), gn — полюс, gx — вдоль плоскости диска.
-  vec3 gc = normalize(vec3(-0.674, -0.094, -0.733));
-  vec3 gn = normalize(vec3(0.34, 0.84, -0.42));
-  vec3 gx = normalize(cross(gn, gc));
-  float h = clamp(dot(dir, gn), -1.0, 1.0);
-  float lat2 = h * h;
-  float dc = dot(dir, gc);
-  float dx = dot(dir, gx);
-  float lon = atan(dx, dc);
-  float latb = asin(h);
-  vec3 gp = vec3(dc, h, dx);
-  float disc = exp(-lat2 / 0.020);
-  float halo = exp(-lat2 / 0.085);
-  // Балдж в центре Галактики (l = 0, b = 0), вытянут вдоль плоскости:
-  // компактное яркое ядро (~3°), тёплый балдж (~8°) и слабое широкое гало.
-  float bx = lon * sqrt(max(1.0 - lat2, 0.0)) * 0.82;
-  float by = latb * 1.25;
-  float bd2 = bx * bx + by * by;
-  float bulge = exp(-bd2 / (2.0 * 0.125 * 0.125));
-  float bcore = exp(-bd2 / (2.0 * 0.048 * 0.048));
-  float bwide = exp(-bd2 / (2.0 * 0.34 * 0.34));
-  // Анизотропный шум: по широте сжатее, чем вдоль плоскости, — облака и
-  // пылевые прожилки вытягиваются вдоль галактического диска.
-  vec3 q1 = vec3(gp.x, gp.y * 1.9, gp.z);
-  vec3 q2 = vec3(gp.x, gp.y * 2.8, gp.z);
-  float n1 = fbm(q1 * 2.5 + vec3(3.1, 1.7, 0.4), oct);
-  float n2 = fbm(q1 * 5.3 + vec3(0.0, 5.2, 1.3), max(oct - 1, 1));
-  float n3 = fbm(q2 * 6.6 + vec3(1.9, 0.3, 4.1), max(oct - 2, 2));
-  float rift = smoothstep(0.43, 0.63, n3) * exp(-lat2 / 0.013);
-  float riftCore = smoothstep(0.40, 0.62, 0.55 * n2 + 0.45 * n3) * exp(-lat2 / 0.007);
-  float riftFine = 0.0;
-  if (detail > 0.5) {
-    float n4 = fbm(q2 * 12.4 + vec3(4.3, 2.1, 7.7), max(oct - 3, 2));
-    riftFine = smoothstep(0.46, 0.66, n4) * exp(-lat2 / 0.008);
-  }
-  float dustK = (1.0 - 0.86 * rift) * (1.0 - 0.42 * riftCore) * (1.0 - 0.62 * riftFine);
-  float dust2 = (1.0 - 0.70 * rift) * (1.0 - 0.62 * riftFine);
-  // Облака Млечного Пути: холодные снаружи, тёплые и плотнее к балджу.
-  float clouds = smoothstep(0.26, 0.78, 0.60 * n1 + 0.40 * n2);
-  float cloud = disc * (0.22 + 0.95 * clouds);
-  float warm = clamp(bcore * 1.20 + bulge * 0.35 + 0.18 * n2, 0.0, 1.0);
-  vec3 mwCol = mix(vec3(0.14, 0.19, 0.36), vec3(0.60, 0.48, 0.33), warm);
-  col += mwCol * cloud * dustK * (0.32 + 0.18 * bulge);
-  col += vec3(0.06, 0.09, 0.19) * halo * (0.25 + 0.75 * n1) * 0.16;
-  // Тёплый балдж/ядро с неоднородной фактурой и пылевыми полосами поверх.
-  float tex = 0.55 + 0.75 * (0.55 * n1 + 0.45 * n2);
-  vec3 bulgeCol = vec3(1.50, 0.84, 0.42) * (bulge * 0.30 + bcore * 0.58 + bwide * 0.022) * tex;
-  bulgeCol *= (1.0 - 0.72 * rift) * (1.0 - 0.50 * riftCore) * (1.0 - 0.45 * riftFine);
-  col += bulgeCol;
-  // Розоватая дымка областей HII вдоль диска.
-  float hii = smoothstep(0.55, 0.70, 0.55 * n2 + 0.45 * n3) * smoothstep(0.30, 0.72, n1) * disc * dust2;
-  col += vec3(0.85, 0.28, 0.30) * hii * (0.060 + 0.040 * bulge);
-  // Тёплая пылевая подсветка у плоскости.
-  col += vec3(0.26, 0.14, 0.22) * exp(-lat2 / 0.012) * smoothstep(0.42, 0.85, n2) * dust2 * 0.075;
-  // Звёзды: россыпь по всему небу + сгущение к диску (и меньше в пылевых
-  // разломах), разные масштабы, яркости и цвета.
-  float starBand = disc * (1.0 - 0.60 * rift) * (1.0 - 0.35 * riftCore);
-  col += starLayer(starUV, 9.0, 0.19, 1.0, 0.92) * 1.18;
-  col += starLayer(starUV, 23.0, 0.13, 7.0, 1.10) * 0.86;
-  col += starLayer(starUV, 51.0, 0.075, 13.0, 1.32) * 0.58;
-  col += starLayer(starUV, 37.0, 0.15, 29.0, 1.12) * (0.10 + 3.1 * starBand) * 0.62;
-  if (detail > 0.5) {
-    col += starLayer(starUV, 71.0, 0.10, 41.0, 1.12) * (0.12 + 2.2 * starBand) * 0.46;
-  }
-  // Пара шаровых скоплений в гало Галактики.
-  float d1 = acos(clamp(dot(dir, normalize(vec3(0.054, 0.140, -0.988))), -1.0, 1.0));
-  float d2 = acos(clamp(dot(dir, normalize(vec3(-0.713, -0.520, -0.478))), -1.0, 1.0));
-  float u1 = d1 / 0.0055, v1 = d1 / 0.0150;
-  float u2 = d2 / 0.0065, v2 = d2 / 0.0180;
-  float gran = 0.55 + 0.45 * (0.55 * n2 + 0.45 * n3);
-  col += vec3(0.95, 0.86, 0.70) * (exp(-u1 * u1) * 0.090 + exp(-v1 * v1) * 0.022 +
-                                  exp(-u2 * u2) * 0.075 + exp(-v2 * v2) * 0.018) * gran;
-  // Две далёкие слабые галактики в тёмных углах кадра по умолчанию.
-  vec3 ga1 = normalize(vec3(0.164, -0.435, -0.883));
-  vec3 ga2 = normalize(vec3(0.206, -0.114, -0.973));
-  col += vec3(0.80, 0.84, 1.00) * galaxyGlow(dir, ga1, vec3(0.0, 1.0, 0.2), 0.36, 0.020, 0.85) * 0.050;
-  col += vec3(0.95, 0.86, 0.76) * galaxyGlow(dir, ga2, vec3(0.3, 1.0, 0.0), 0.42, 0.013, -0.50) * 0.040;
-  return col;
-}
+
 // Турбулентность диска живёт ограниченное время. Два поколения со сдвигом по
 // фазе плавно сменяют друг друга, поэтому дифференциальное кеплеровское
 // вращение не накапливает закрутку: «пышные» волокна и сгустки сохраняются на
@@ -390,8 +436,20 @@ vec4 diskSample(vec3 p, float rho, vec3 rayDir, float time, float spin, float di
   float angSB = -(gPhase + dom * lagSB);
   float caSB = cos(angSB);
   float saSB = sin(angSB);
-  DiskLayer la = diskLayer(p.x * caSA - p.z * saSA, p.x * saSA + p.z * caSA, rho, time, oct, detail);
-  DiskLayer lb = diskLayer(p.x * caSB - p.z * saSB, p.x * saSB + p.z * caSB, rho, time, oct, detail);
+  // У стыка поколений вес одного из них близок к нулю: при |вес| < 0.004
+  // второе поколение не считаем (вклад в шум меньше 0.4% — не виден).
+  DiskLayer la;
+  DiskLayer lb;
+  if (wSA < 0.004) {
+    lb = diskLayer(p.x * caSB - p.z * saSB, p.x * saSB + p.z * caSB, rho, time, oct, detail);
+    la = lb;
+  } else if (wSB < 0.004) {
+    la = diskLayer(p.x * caSA - p.z * saSA, p.x * saSA + p.z * caSA, rho, time, oct, detail);
+    lb = la;
+  } else {
+    la = diskLayer(p.x * caSA - p.z * saSA, p.x * saSA + p.z * caSA, rho, time, oct, detail);
+    lb = diskLayer(p.x * caSB - p.z * saSB, p.x * saSB + p.z * caSB, rho, time, oct, detail);
+  }
 
   float lane = wSA * la.lane + wSB * lb.lane;
   float turb = wSA * la.turb + wSB * lb.turb;
@@ -412,8 +470,18 @@ vec4 diskSample(vec3 p, float rho, vec3 rayDir, float time, float spin, float di
   float angFB = -(gPhase + dom * lagFB);
   float caFB = cos(angFB);
   float saFB = sin(angFB);
-  DiskFast fa = diskFast(p.x * caFA - p.z * saFA, p.x * saFA + p.z * caFA, rho, n1m, n2m, time, detail);
-  DiskFast fb = diskFast(p.x * caFB - p.z * saFB, p.x * saFB + p.z * caFB, rho, n1m, n2m, time, detail);
+  DiskFast fa;
+  DiskFast fb;
+  if (wFA < 0.004) {
+    fb = diskFast(p.x * caFB - p.z * saFB, p.x * saFB + p.z * caFB, rho, n1m, n2m, time, detail);
+    fa = fb;
+  } else if (wFB < 0.004) {
+    fa = diskFast(p.x * caFA - p.z * saFA, p.x * saFA + p.z * caFA, rho, n1m, n2m, time, detail);
+    fb = fa;
+  } else {
+    fa = diskFast(p.x * caFA - p.z * saFA, p.x * saFA + p.z * caFA, rho, n1m, n2m, time, detail);
+    fb = diskFast(p.x * caFB - p.z * saFB, p.x * saFB + p.z * caFB, rho, n1m, n2m, time, detail);
+  }
 
   float fiber = wFA * fa.fiber + wFB * fb.fiber;
   float grain = wFA * fa.grain + wFB * fb.grain;
@@ -512,8 +580,15 @@ vec3 diskGlow(vec3 p, float rho, vec3 rayDir, float time, float spin, float disk
   float wB = ph * ph * (3.0 - 2.0 * ph);
   float hx = (x - 1.12) / 0.30;
   float hot = exp(-hx * hx);
-  float dens = (1.0 - wB) * diskGlowDens(p, rho, -(gPhase + dom * lagA), time, hot, detail)
-             + wB * diskGlowDens(p, rho, -(gPhase + dom * lagB), time, hot, detail);
+  float dens;
+  if (wB < 0.004) {
+    dens = diskGlowDens(p, rho, -(gPhase + dom * lagA), time, hot, detail);
+  } else if (wB > 0.996) {
+    dens = diskGlowDens(p, rho, -(gPhase + dom * lagB), time, hot, detail);
+  } else {
+    dens = (1.0 - wB) * diskGlowDens(p, rho, -(gPhase + dom * lagA), time, hot, detail)
+         + wB * diskGlowDens(p, rho, -(gPhase + dom * lagB), time, hot, detail);
+  }
   float freq = diskShift(p, rayDir, rho, spin);
   float tp = uAux.x;
   float tc = tn * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
@@ -645,8 +720,18 @@ void main() {
     v += vec3(p.z, 0.0, -p.x) * (uSpin * 0.10 * dl / (r2 * r + 0.6));
     p += v * dl;
   }
-  // Небо и фотонное кольцо считаем только для лучей, где они ещё заметны.
-  if (!captured && trans > 0.0005) col += skyProc(normalize(v), uOctaves, uDetail) * trans;
+  // Небо: запечённая HDR-кубокарта (мобильные профили) или аналитический skyProc
+  // (десктоп и fallback); считаем только для лучей, где небо ещё заметно.
+  if (!captured && trans > 0.0005) {
+    vec3 skyDir = normalize(v);
+    vec3 skyCol;
+    if (uSkyOn > 0.5) {
+      skyCol = texture(uSky, skyDir).rgb;
+    } else {
+      skyCol = skyProc(skyDir, uOctaves, uDetail);
+    }
+    col += skyCol * trans;
+  }
   if (trans > 0.003) {
     col += photonRing(uCamPos, rd, h2, uSpin, uDBright, uFill, uQuasar, uDust, uDetail) * trans;
   }
@@ -669,5 +754,39 @@ void main() {
 }
 `;
 
-  window.BHGlsl = { sceneVert, sceneFrag };
+  // Запекание неба: аналитическая формула main в 6 граней HDR-кубокарты.
+  const bakeVert = `#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+  vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+  const bakeFrag = `#version 300 es
+precision highp float;
+precision highp int;
+out vec4 fragColor;
+in vec2 vUv;
+// uBake: x = октавы, y = detail, z = грань (+X,-X,+Y,-Y,+Z,-Z).
+uniform vec3 uBake;
+${skyGlsl}
+void main() {
+  // vUv.y = 0 — низ FBO (строка 0 текстуры грани), t растёт вверх по FBO.
+  // Направления согласованы с правилами выборки кубической карты в GL.
+  float s = vUv.x * 2.0 - 1.0;
+  float t = vUv.y * 2.0 - 1.0;
+  int f = int(uBake.z + 0.5);
+  vec3 d;
+  if (f == 0) d = vec3(1.0, -t, -s);
+  else if (f == 1) d = vec3(-1.0, -t, s);
+  else if (f == 2) d = vec3(s, 1.0, t);
+  else if (f == 3) d = vec3(s, -1.0, -t);
+  else if (f == 4) d = vec3(s, -t, 1.0);
+  else d = vec3(-s, -t, -1.0);
+  fragColor = vec4(skyProc(normalize(d), int(uBake.x + 0.5), uBake.y), 1.0);
+}`;
+
+  window.BHGlsl = { sky: skyGlsl, sceneVert, sceneFrag, bakeVert, bakeFrag };
 })();

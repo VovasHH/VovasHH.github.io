@@ -1,10 +1,6 @@
-// 3D-галактика для карты (этап 3, только тестовая ветка): WebGL2 без библиотек.
-// Точки (звёзды, скопления, HII-области, пыль, гало) лежат в 3D-координатах диска;
-// ортографическая камера повторяет проекцию маркеров в js/bh-map.js (наклон
-// диска = sin угла подъёма), поэтому DOM-маркеры точно ложатся на 3D-сцену.
-// Свечение балджа/рукавов — аналитический полноэкранный слой, bloom — bright-pass
-// и гауссовы размытия на четверти разрешения. Контекст создаётся только при
-// create() (лениво, из prepare()/open() карты), а не при загрузке страницы.
+// 3D-карта на WebGL2. Камера и проекция маркеров — в js/bh-map.js.
+// Гибридный рендер: интегрируем свет и поглощение вдоль луча через объём
+// диска и ядра, затем проецируем отдельные звёзды с учётом пыли перед ними.
 (function () {
   'use strict';
 
@@ -52,8 +48,7 @@
   };
 
   // ---- Частицы: ровно budget штук на сцену (детерминированно от seed) ----
-  // Формат точки: x,y,z, r,g,b,a, size, kind. Для аддитивных слоёв a = 0,
-  // для пыли rgb — тёмный тон, a — сила поглощения (blend ONE, ONE_MINUS_SRC_ALPHA).
+  // Формат точки: x,y,z, r,g,b,a, size, kind. Для аддитивных слоёв a = 0.
   // kind: 0 мягкое облако, 1 звезда (ядро+ореол), 2 очень мягкое, 3 чёткая точка.
   function buildParticles(budget, seed) {
     const n = Math.max(2000, budget | 0);
@@ -61,20 +56,15 @@
     const cnt = {};
     cnt.bg = Math.round(clamp(n * 0.006, 48, 280));
     cnt.halo = Math.round(n * 0.032);
-    cnt.dust = Math.round(n * 0.07);
     cnt.haze = Math.max(16, Math.round(n * 0.014));
     cnt.hii = Math.max(22, Math.round(n * 0.013));
     cnt.clusters = Math.round(n * 0.045);
     cnt.bulge = Math.round(n * 0.21);
     cnt.disk = Math.round(n * 0.16);
-    cnt.arms = n - (cnt.bg + cnt.halo + cnt.dust + cnt.haze + cnt.hii +
+    cnt.arms = n - (cnt.bg + cnt.halo + cnt.haze + cnt.hii +
       cnt.clusters + cnt.bulge + cnt.disk);
 
-    const back = [], front = [], dust = [], halo = [], bg = [];
-    function push(arr, x, y, z, col, inten, size, kind, alpha) {
-      const a = alpha || 0;
-      arr.push(x, y, z, col[0] * inten, col[1] * inten, col[2] * inten, a, size, kind);
-    }
+    const stars = [], bg = [];
     function sampleArm() {
       const minor = rng() < 0.28;
       let base, r0;
@@ -85,14 +75,13 @@
         base = rng() < 0.5 ? ARM_BASE : ARM_BASE + Math.PI;
         r0 = ARM_R0;
       }
-      const r = 0.1 + 0.98 * Math.pow(rng(), 0.78);
-      const rr = clamp(r + gauss(rng) * 0.035, r0 * 0.85, 1.14);
-      const ang = armAngle(base, rr, r0) + gauss(rng) * (0.055 + 0.085 * rr);
+      const r = 0.12 + 0.93 * rng();
+      const rr = clamp(r + gauss(rng) * 0.062, r0 * 0.85, 1.17);
+      const ang = armAngle(base, rr, r0) + gauss(rng) * (0.19 + 0.095 * rr);
       return { x: rr * Math.cos(ang), y: rr * Math.sin(ang), r: rr };
     }
-    function addStar(arr, x, y, z, col, inten, size, kind) {
-      if (z < 0) push(back, x, y, z, col, inten, size, kind, 0);
-      else push(front, x, y, z, col, inten, size, kind, 0);
+    function addStar(x, y, z, col, inten, size, kind) {
+      stars.push(x, y, z, col[0] * inten, col[1] * inten, col[2] * inten, 0, size, kind);
     }
 
     // 1. Балдж: 3D-эллипсоид + вытянутая перемычка (бар) в плоскости диска.
@@ -103,20 +92,19 @@
         const rr = Math.sqrt(x * x + y * y + z * z * 1.6);
         if (rr > 0.34) { const k = 0.34 / rr; x *= k; y *= k; z *= k; }
         col = mixc([1.0, 0.84, 0.62], [1.0, 0.66, 0.40], rng());
-        inten = 0.30 + rng() * 0.62;
+        inten = 0.035 + Math.pow(rng(), 4) * 0.30;
       } else {
-        const along = clamp(gauss(rng) * 0.23, -0.62, 0.62);
+        const along = clamp(gauss(rng) * 0.15, -0.46, 0.46);
         const across = gauss(rng) * 0.058;
         x = along * Math.cos(BAR_ANGLE) - across * Math.sin(BAR_ANGLE);
         y = along * Math.sin(BAR_ANGLE) + across * Math.cos(BAR_ANGLE);
         z = gauss(rng) * 0.042;
         col = mixc([1.0, 0.82, 0.58], [1.0, 0.92, 0.78], rng());
-        inten = 0.26 + rng() * 0.56;
+        inten = 0.035 + Math.pow(rng(), 4) * 0.28;
       }
       const size = rng() < 0.58 ? 0.85 + rng() * 1.25 : 1.0 + rng() * 1.15;
       const kind = rng() < 0.42 ? 3 : 1;
-      if (z < 0) push(back, x, y, z, col, inten, size, kind, 0);
-      else push(front, x, y, z, col, inten, size, kind, 0);
+      addStar(x, y, z, col, inten, size, kind);
     }
 
     // 2. Старый звёздный диск: экспоненциальный профиль, тёплые жёлтые звёзды.
@@ -124,25 +112,25 @@
       const r = clamp(-0.30 * Math.log(1 - rng() * 0.95), 0.02, 1.13);
       const a = rng() * TAU;
       const x = r * Math.cos(a), y = r * Math.sin(a);
-      const z = gauss(rng) * (0.014 + 0.030 * Math.exp(-r * 2.2));
+      const z = gauss(rng) * (0.032 + 0.034 * Math.exp(-r * 2.2));
       const col = mixc(r < 0.42 ? COL.warm : COL.gold, COL.blue, rng() * (r < 0.42 ? 0.22 : 0.42));
-      const inten = 0.20 + rng() * 0.48;
+      const inten = 0.05 + Math.pow(rng(), 4) * 0.40;
       const size = 0.9 + rng() * 1.35;
-      addStar(back, x, y, z, col, inten, size, rng() < 0.38 ? 3 : 1);
+      addStar(x, y, z, col, inten, size, rng() < 0.38 ? 3 : 1);
     }
 
     // 3. Молодые звёзды в рукавах: голубые/белые, тонкий слой по высоте.
     for (let i = 0; i < cnt.arms; i++) {
       const s = sampleArm();
       const x = s.x + gauss(rng) * 0.012, y = s.y + gauss(rng) * 0.012;
-      const z = gauss(rng) * (0.010 + 0.022 * s.r);
+      const z = gauss(rng) * (0.014 + 0.016 * s.r);
       let col;
       if (s.r < 0.24) col = mixc(COL.warm, COL.pale, rng() * 0.5);
       else if (s.r < 0.52) col = mixc(COL.pale, COL.blue, 0.25 + rng() * 0.55);
       else col = mixc(COL.blue, COL.pale, rng() * 0.4);
-      const inten = 0.30 + rng() * 0.62;
+      const inten = (0.094 + Math.pow(rng(), 3) * 0.74) * clamp((1.13 - s.r) * 3.5, 0, 1);
       const size = (1.0 + rng() * 1.35) * (s.r < 0.3 ? 1.1 : 1);
-      addStar(back, x, y, z, col, inten, size, rng() < 0.35 ? 3 : 1);
+      addStar(x, y, z, col, inten, size, rng() < 0.35 ? 3 : 1);
     }
 
     // 4. Голубые скопления (OB-ассоциации) в рукавах.
@@ -152,10 +140,10 @@
       const z = gauss(rng) * 0.014;
       const col = mixc([0.56, 0.72, 1.0], COL.white, rng() * 0.5);
       const soft = rng() < 0.11;
-      const inten = (0.45 + rng() * 0.62) * (soft ? 0.6 : 1);
-      let size = soft ? 6 + rng() * 8 : 2.4 + rng() * 4.2;
+      const inten = (0.16 + Math.pow(rng(), 3) * 1.1) * (soft ? 0.24 : 1) * clamp((1.12 - s.r) * 4, 0, 1);
+      let size = soft ? 5 + rng() * 7 : 1.75 + rng() * 2.5;
       if (!soft && rng() < 0.07) size *= 1.7;
-      addStar(back, x, y, z, col, inten, size, soft ? 0 : 1);
+      addStar(x, y, z, col, inten, size, soft ? 0 : 1);
     }
 
     // 5. Розовые HII-области в рукавах.
@@ -166,36 +154,23 @@
       const z = gauss(rng) * 0.012;
       const t = rng();
       const col = t < 0.66 ? COL.pink : (t < 0.9 ? COL.magenta : COL.violet);
-      let inten = 0.095 + rng() * 0.19;
-      let size = 6 + rng() * 14;
+      let inten = (0.045 + rng() * 0.155) * clamp((1.08 - s.r) * 4, 0, 1);
+      let size = 2.5 + rng() * 5;
       if (rng() < 0.1) { size *= 1.8; inten *= 0.7; }
-      addStar(back, x, y, z, col, inten, size, 0);
+      addStar(x, y, z, col, inten, size, 0);
     }
 
-    // 6. Мягкая дымка вдоль рукавов (всегда в дальнем слое, за пылью).
+    // 6. Мягкая дымка вдоль рукавов.
     for (let i = 0; i < cnt.haze; i++) {
       const s = sampleArm();
       const t = clamp(s.r * 1.15, 0, 1);
       const col = t > 0.58 ? COL.blue : (t > 0.28 ? COL.pale : COL.warm);
-      const inten = 0.032 + rng() * 0.060;
-      const size = 26 + rng() * 46;
-      push(back, s.x, s.y, gauss(rng) * 0.008, col, inten, size, 2, 0);
+      const inten = (0.017 + rng() * 0.029) * clamp((1.13 - s.r) * 3.5, 0, 1);
+      const size = 19 + rng() * 34;
+      addStar(s.x, s.y, gauss(rng) * 0.021, col, inten, size, 2);
     }
 
-    // 7. Тёмные пылевые полосы у внутреннего края рукавов (в плоскости диска).
-    for (let i = 0; i < cnt.dust; i++) {
-      const s = sampleArm();
-      const ang = Math.atan2(s.y, s.x) - 0.10 + (rng() - 0.5) * 0.11;
-      const rr = clamp(s.r + (rng() - 0.5) * 0.036, 0.06, 1.1);
-      const x = rr * Math.cos(ang), y = rr * Math.sin(ang);
-      const z = gauss(rng) * 0.008;
-      const strength = 0.14 + rng() * 0.28;
-      let size = 13 + rng() * 40;
-      if (rng() < 0.08) size *= 1.35;
-      dust.push(x, y, z, 0.022, 0.013, 0.015, strength, size, 2);
-    }
-
-    // 8. Гало: старые звёзды и шаровые скопления вокруг диска.
+    // 7. Гало: старые звёзды и шаровые скопления вокруг диска.
     for (let i = 0; i < cnt.halo; i++) {
       const r3 = 0.18 + Math.abs(gauss(rng)) * 0.56;
       const a = rng() * TAU;
@@ -203,27 +178,21 @@
       const sxy = Math.sqrt(Math.max(0, 1 - cz * cz));
       const x = r3 * sxy * Math.cos(a), y = r3 * sxy * Math.sin(a), z = r3 * cz * 0.85;
       const col = mixc([1.0, 0.88, 0.72], [0.82, 0.82, 0.94], rng());
-      const inten = 0.14 + rng() * 0.28;
-      let size = 1.6 + rng() * 2.8;
+      const inten = 0.06 + Math.pow(rng(), 3) * 0.36;
+      let size = 1.2 + rng() * 1.65;
       if (rng() < 0.1) size *= 1.6;
-      halo.push(x, y, z, col[0] * inten, col[1] * inten, col[2] * inten, 0, size, 1);
+      addStar(x, y, z, col, inten, size, 1);
     }
 
-    // 9. Звёзды дальнего фона (экранные координаты, малый обратный параллакс).
+    // 8. Звёзды дальнего фона (экранные координаты).
     for (let i = 0; i < cnt.bg; i++) {
       const fx = rng(), fy = rng();
       const col = rng() < 0.5 ? [0.88, 0.92, 1.0] : [1.0, 0.93, 0.82];
       const inten = 0.22 + rng() * 0.62;
-      bg.push(fx * 2 - 1, 1 - fy * 2, col[0] * inten, col[1] * inten, col[2] * inten, 0, 0.8 + rng() * 1.6, 1);
+      bg.push(fx * 2 - 1, 1 - fy * 2, col[0] * inten, col[1] * inten, col[2] * inten, 0, 0.8 + rng() * 1.6);
     }
 
-    const genCount = cnt.bg + cnt.halo + cnt.dust + cnt.haze + cnt.hii +
-      cnt.clusters + cnt.bulge + cnt.disk + cnt.arms;
-    return {
-      back: new Float32Array(back), front: new Float32Array(front), dust: new Float32Array(dust),
-      halo: new Float32Array(halo), bg: new Float32Array(bg),
-      count: genCount
-    };
+    return { stars: new Float32Array(stars), bg: new Float32Array(bg), count: n };
   }
   // ---- GLSL (WebGL2, GLSL ES 3.00) ----
   const VS_QUAD = `#version 300 es
@@ -235,7 +204,11 @@ void main() {
 }`;
 
   const NOISE_GLSL = `
-float hash21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+float hash21(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
@@ -259,12 +232,13 @@ void main() {
   vec2 c = uv - vec2(0.5, 0.47);
   c.x *= uRes.x / max(uRes.y, 1.0);
   float r = length(c);
-  vec3 col = mix(vec3(0.030, 0.028, 0.066), vec3(0.010, 0.010, 0.024), smoothstep(0.04, 0.70, r));
-  col = mix(col, vec3(0.004, 0.004, 0.011), smoothstep(0.55, 1.15, r));
+  vec3 col = mix(vec3(0.023, 0.032, 0.056), vec3(0.006, 0.009, 0.019), smoothstep(0.1, 1.0, r));
   float n = fbm(c * 2.6 + 3.1);
   float n2 = fbm(c * 4.4 - 1.7);
-  col += vec3(0.030, 0.016, 0.058) * smoothstep(0.42, 0.86, n) * (0.25 + 0.75 * smoothstep(0.95, 0.15, r));
-  col += vec3(0.010, 0.022, 0.046) * smoothstep(0.50, 0.92, n2) * smoothstep(1.0, 0.1, r);
+  col += vec3(0.031, 0.019, 0.012) * smoothstep(0.42, 0.86, n);
+  col += vec3(0.008, 0.016, 0.032) * smoothstep(0.50, 0.92, n2);
+  float stars = hash21(gl_FragCoord.xy);
+  col += vec3(0.23,0.27,0.34) * pow(stars, 540.0);
   outColor = vec4(col, 1.0);
 }`;
 
@@ -279,16 +253,12 @@ void main() {
   outColor = texelFetch(uTex, ivec2(gl_FragCoord.xy), 0);
 }`;
 
-  // Аналитическое свечение галактики: балдж (круглый на экране), бар, диск и
-  // логарифмические рукава в плоскости диска + мягкие пылевые полосы.
-  const FS_GLOW = `#version 300 es
+  // В текстуре плотности RGBA8: старые звёзды с перемычкой, молодые
+  // скопления, оптическая толщина пыли и локальные области HII.
+  const FS_DENSITY = `#version 300 es
 precision highp float;
 in vec2 vClip;
 out vec4 outColor;
-uniform vec2 uLensInv;
-uniform vec2 uOff;
-uniform vec2 uRot;
-uniform float uTilt;
 ${NOISE_GLSL}
 const float ARM_BASE = ${num(ARM_BASE)};
 const float ARM_WIND = ${num(ARM_WIND)};
@@ -296,65 +266,149 @@ const float ARM_R0 = ${num(ARM_R0)};
 const float MINOR_R0 = ${num(MINOR_R0)};
 const float BAR_ANGLE = ${num(BAR_ANGLE)};
 void main() {
-  vec2 scr = vClip * uLensInv - uOff;
-  float rf = length(scr);
-  vec2 s = vec2(scr.x, -scr.y / uTilt);
-  vec2 g = vec2(s.x * uRot.x + s.y * uRot.y, -s.x * uRot.y + s.y * uRot.x);
+  vec2 g = vClip * 1.25;
   float r = length(g);
-  float th = atan(g.y, g.x);
+  if (r > 1.21) { outColor = vec4(0.0); return; }
+  // Деформация координат по нескольким масштабам создаёт ветвление
+  // волокон. Шум привязан к рукавам и не меняется при движении камеры.
+  vec2 flow = vec2(fbm(g * 5.3), fbm(g * 5.3 + 47.8)) - 0.4375;
+  vec2 u = g + 0.067 * flow;
+  u += 0.022 * (vec2(fbm(u * 23.0 + 7.5), fbm(u * 23.0 - 13.1)) - 0.4375);
+  float cloud = fbm(u * 12.0 + 2.7);
+  float knots = fbm(u * 52.0 + 5.2);
+  float fine = fbm(u * 174.0 - 4.8);
+  float speck = hash21(gl_FragCoord.xy);
+  float rr = max(length(u), 0.09);
+  float phase = atan(u.y, u.x) - ARM_BASE - log(rr / ARM_R0) / ARM_WIND;
+  float side = phase - 1.5707963 + log(MINOR_R0 / ARM_R0) / ARM_WIND;
+  float spiral = sin(phase);
+  float spur = sin(side + flow.x * 1.1 + (cloud-0.44) * 0.44);
+  float major = exp(-7.0 * spiral * spiral);
+  float minor = exp(-10.0 * spur * spur) * smoothstep(0.16,0.39,r);
+  float envelope = (1.0 - smoothstep(0.67,1.14,rr)) * smoothstep(0.105,0.265,rr);
+  float arms = major + minor * 0.56 + 0.2 * exp(-1.6 * spiral * spiral);
+  float gas = cloud*0.42 + knots*0.35 + fine*0.23;
+  float clumps = 0.14 + 1.45 * smoothstep(0.31, 0.65, gas);
+  float young = envelope * (0.048 + arms) * clumps * (0.53 + 0.85 * speck) * exp(-0.74*r);
+  float hii = smoothstep(0.57,0.74,knots*0.59 + fine*0.23 + cloud*0.18)
+              * envelope * arms;
 
-  float lr = log(max(r, 0.03) / ARM_R0) / ARM_WIND;
-  float mArm = 0.5 + 0.5 * cos(2.0 * (th - ARM_BASE - lr));
-  float mainArms = mArm * mArm * mArm;
-  float lr2 = log(max(r, MINOR_R0) / MINOR_R0) / ARM_WIND;
-  float nArm = 0.5 + 0.5 * cos(2.0 * (th - (ARM_BASE + 1.5707963) - lr2));
-  float nArm2 = nArm * nArm;
-  float minorArms = nArm2 * nArm2;
-  float env = smoothstep(0.055, 0.19, r) * (1.0 - smoothstep(0.78, 1.18, r)) * exp(-r * 1.05);
-  float n1 = fbm(g * 6.5 + 2.3);
-  float n2 = fbm(g * 13.0 - 4.1);
-  float n3 = fbm(g * 27.0 + 9.7);
-  float clump = smoothstep(0.40, 0.78, n2 * 0.65 + n3 * 0.45);
-  float armB = (mainArms * (0.50 + 0.75 * n1) + minorArms * 0.48 * (0.45 + 0.65 * n1)) * env;
-
-  // Пылевые полосы идут по внутреннему краю рукавов и разрываются клочьями:
-  // гасят свет и одновременно краснят его (межзвёздное покраснение).
-  float dustPh = th - ARM_BASE - (lr - 0.40);
-  float dArm = 0.5 + 0.5 * cos(2.0 * dustPh);
-  float dArm2 = dArm * dArm;
-  float dustArms = dArm2 * dArm2 * dArm *
-    smoothstep(0.10, 0.32, r) * (1.0 - smoothstep(0.74, 1.05, r));
-  float dustAmt = clamp(dustArms * (0.35 + 0.85 * n2) * (0.55 + 0.45 * clump), 0.0, 1.0);
-  float dustMask = 1.0 - 0.53 * dustAmt;
-  vec3 redden = mix(vec3(1.0), vec3(0.95, 0.70, 0.50), dustAmt * 0.9);
-
+  float lane = sin(phase - 0.31 - (knots - 0.44)*0.20);
+  float split = sin(side - 0.25 + 0.42 * flow.y);
+  float thread = exp(-27.0*lane*lane) + 0.46*exp(-20.0*split*split);
+  float dust = (thread + 0.26*arms + 0.12) * smoothstep(0.21,0.67,gas)
+               * smoothstep(0.045,0.20,r) * (1.0-smoothstep(0.6,1.06,rr));
   float cb = cos(BAR_ANGLE), sb = sin(BAR_ANGLE);
   vec2 b = vec2(g.x * cb + g.y * sb, -g.x * sb + g.y * cb);
-  float bar = exp(-b.x * b.x / 0.085 - b.y * b.y / 0.012);
+  float bar = exp(-b.x*b.x/0.079 - b.y*b.y/0.004);
+  float old = (exp(-r*3.35) * (0.55 + 0.35*cloud + 0.19*speck) + 0.63*bar)
+              * (1.0 - smoothstep(0.75,1.19,r));
+  outColor = vec4(old, young, dust, hii);
+}`;
 
-  vec3 col = vec3(0.0);
-  // Холодный ореол старого гало и тёплое рассеянное свечение вокруг балджа.
-  float haloCool = exp(-rf * 1.55) * 0.075 + exp(-rf * 3.4) * 0.05;
-  col += vec3(0.42, 0.34, 0.86) * haloCool;
-  col += vec3(1.0, 0.72, 0.48) * exp(-rf * 4.6) * 0.10;
+  // Координаты в системе Галактики: ось z перпендикулярна диску.
+  // Один профиль пыли для звёзд и газа с обеих сторон диска.
+  const VOLUME_GLSL = `
+uniform sampler2D uDensity;
+uniform highp sampler3D uClouds;
+uniform vec2 uRot;
+uniform float uTilt;
+uniform float uCosTilt;
+uniform float uPerspective;
+vec3 toGalaxy(vec3 p) {
+  return vec3(dot(p.xy, uRot), dot(p.xy, vec2(-uRot.y,uRot.x)), p.z);
+}
+vec3 eyePosition() {
+  return toGalaxy(vec3(0.0,uCosTilt,uTilt)) / uPerspective;
+}
+// Трёхлинейный шум с двумя пространственными масштабами. Форма облаков
+// остаётся привязана к диску при любом положении наблюдателя.
+vec2 clouds(vec3 p) {
+  return vec2(textureLod(uClouds, p * vec3(0.36,0.36,0.59), 0.0).r,
+              textureLod(uClouds, p * 1.24 + 0.19, 0.0).r) - 0.5;
+}
+vec2 fieldUV(vec3 p, vec2 n) {
+  return 0.5 + 0.4*(p.xy + p.z*n*1.1);
+}
+float extinction(vec3 p, float dust, vec2 n) {
+  float z = p.z + 0.031*n.x + 0.009*n.y;
+  return 118.0 * dust * exp(-z*z*2050.0) * max(0.06,1.0+2.1*n.x+1.3*n.y);
+}
+const vec3 reddening = vec3(0.72,1.0,1.39);
+`;
 
-  // Старый звёздный диск: экспоненциальный профиль с флоккулентностью.
-  float diskOld = exp(-r * 3.3) * (0.70 + 0.55 * n1) * smoothstep(0.02, 0.14, r);
-  col += vec3(0.96, 0.78, 0.60) * diskOld * 0.105 * dustMask * redden;
-
-  // Молодые рукава: голубое неразрешённое свечение, яркие гребни и сгустки.
-  float armVis = armB * smoothstep(0.09, 0.40, r) * dustMask;
-  col += vec3(0.42, 0.60, 1.0) * armVis * 0.48 * redden;
-  col += vec3(0.84, 0.88, 1.0) * armVis * armVis * 0.72 * clump;
-  col += vec3(1.0, 0.80, 0.62) * armB * 0.15 * (1.0 - smoothstep(0.12, 0.52, r)) * dustMask;
-
-  // Балдж (3D-эллипсоид — на экране круглый) и перемычка-бар; пыль диска
-  // частично экранирует внешние части балджа, но не ядро.
-  float bulge = exp(-rf * 4.7) * 1.05 + exp(-rf * 2.2) * 0.23;
-  float core = exp(-rf * rf * 1050.0) * 0.82 + exp(-rf * rf * 135.0) * 0.56;
-  float bDust = mix(1.0, dustMask, smoothstep(0.10, 0.32, rf) * 0.62);
-  col += (vec3(1.0, 0.74, 0.46) * bulge * 0.78 + vec3(1.0, 0.90, 0.74) * core * 0.88) * bDust;
-  col += vec3(1.0, 0.80, 0.56) * bar * 0.52;
+  // Луч проходит вперёд от камеры до дальней границы объёма. Параметр
+  // отсчитываем от ближайшей к ядру точки луча, что удобно при виде с ребра.
+  const FS_GLOW = `#version 300 es
+precision highp float;
+in vec2 vClip;
+out vec4 outColor;
+${VOLUME_GLSL}
+uniform vec2 uLensInv;
+uniform vec2 uOff;
+uniform vec2 uRoll;
+uniform float uSteps;
+uniform float uLod;
+void main() {
+  vec2 q = (vClip - uOff) * uLensInv;
+  vec2 s = vec2(dot(q,uRoll), dot(q,vec2(-uRoll.y,uRoll.x)));
+  vec3 eye = eyePosition();
+  vec3 ray = normalize(toGalaxy(vec3(s.x,s.y*uTilt,-s.y*uCosTilt)) - eye);
+  vec3 nearCore = eye - ray*dot(eye,ray);
+  float r2 = dot(nearCore,nearCore);
+  vec3 col = vec3(0.074,0.077,0.099)*exp(-2.2*length(s));
+  // Пересечение ограничивающей сферы с полосой |z| <= 0.205.
+  float chord = sqrt(max(0.0, 1.48 - r2));
+  float dz = abs(ray.z) < 0.00001 ? 0.00001 : ray.z;
+  vec2 bounds = (vec2(-0.205,0.205) - nearCore.z) / dz;
+  float start = max(-chord,min(bounds.x,bounds.y));
+  float end = min(chord,max(bounds.x,bounds.y));
+  if (end <= start) { outColor = vec4(col,0.0); return; }
+  float steps = uSteps * mix(0.52,1.0,smoothstep(0.38,1.9,end-start));
+  // Сгущаем пробы около тонкой пылевой полосы. Когда луч параллелен
+  // диску или пересекает лишь край, шаги остаются равномерными.
+  float zMid = nearCore.z + ray.z * (start+end)*0.5;
+  float focus = 0.72 * smoothstep(0.13,0.38,abs(ray.z)*(end-start))
+                * (1.0-smoothstep(0.0,0.095,abs(zMid)));
+  vec3 hash = fract(gl_FragCoord.xyx * vec3(0.1031,0.1030,0.0973));
+  hash += dot(hash,hash.yzx+33.33);
+  float jitter = fract((hash.x+hash.y)*hash.z);
+  float tau = 0.0;
+  // Интегрируем узкий пик яркости ядра отдельно, чтобы он не пропадал
+  // между шагами на слабых GPU. Поглощение до центра берём из того же луча.
+  float coreTau = 0.0;
+  float t0 = start;
+  for (int i=0; i<72; ++i) {
+    if (float(i) >= steps || tau > 8.0) break;
+    float u = min(1.0,(float(i)+1.0)/steps)*2.0-1.0;
+    float t1 = mix(start,end,0.5+0.5*mix(u,u*u*u,focus));
+    float ds = t1-t0;
+    if (ds < 0.000001) break;
+    float t = 0.5*(t0+t1);
+    t0 = t1;
+    vec3 p = nearCore + ray*(t + (jitter-0.5)*ds*0.78);
+    jitter = fract(jitter+0.618034);
+    vec2 n = clouds(p);
+    vec4 field = textureLod(uDensity, fieldUV(p,n), uLod);
+    float r = length(p.xy);
+    float z = p.z + 0.024*n.x;
+    float cluster = max(0.04,0.81 - n.x*2.35 + n.y*1.65);
+    float young = field.g * exp(-z*z*1350.0)*cluster;
+    float old = field.r * exp(-p.z*p.z*260.0);
+    vec3 hot = mix(vec3(1.0,0.79,0.57),vec3(0.43,0.68,1.0),smoothstep(0.16,0.46,r));
+    vec3 cool = mix(vec3(1.0,0.73,0.48),vec3(0.73,0.78,0.92),smoothstep(0.19,0.85,r));
+    vec3 light = 2.85*old*cool + (13.0+9.0*smoothstep(0.2,0.65,r))*young*hot;
+    light += vec3(43.0,6.6,14.0)*field.a*exp(-z*z*2450.0)*cluster;
+    vec3 b = nearCore + ray*t;
+    float d2 = dot(b,b) + 0.75*b.z*b.z;
+    light += vec3(1.0,0.70,0.46) * (1.29*exp(-d2*29.0) + 5.2*exp(-d2*152.0))
+             * (1.0-smoothstep(0.135,0.205,abs(b.z)));
+    float dtau = ds * extinction(p,field.b,n);
+    col += light * ds * exp(-reddening*(tau+0.5*dtau));
+    tau += dtau;
+    coreTau += dtau * clamp(0.5-t/ds,0.0,1.0);
+  }
+  col += vec3(2.4,2.1,1.72) * exp(-r2*1500.0 - reddening*coreTau);
   outColor = vec4(col, 0.0);
 }`;
   const VS_POINT = `#version 300 es
@@ -363,29 +417,41 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec4 aColor;
 layout(location = 2) in float aSize;
 layout(location = 3) in float aKind;
-uniform vec2 uRot;
-uniform float uTilt;
-uniform float uCosTilt;
+${VOLUME_GLSL}
 uniform vec2 uScale;
 uniform vec2 uCamPan;
-uniform vec2 uParallax;
-uniform vec2 uRes;
+uniform vec2 uRoll;
 uniform float uSizeScale;
 uniform float uMaxPoint;
-uniform float uFlexBase;
-uniform float uFlexY;
 out vec4 vColor;
 out float vKind;
 void main() {
   float X = aPos.x * uRot.x - aPos.y * uRot.y;
   float Y = aPos.x * uRot.y + aPos.y * uRot.x;
-  vec2 ndc = vec2(X * uScale.x, (aPos.z * uCosTilt - Y * uTilt) * uScale.y);
-  float flex = uFlexBase + uFlexY * Y;
-  ndc += uCamPan;
-  ndc += vec2(uParallax.x / uRes.x, -uParallax.y / uRes.y) * 2.0 * flex;
-  gl_Position = vec4(ndc, 0.0, 1.0);
-  gl_PointSize = clamp(aSize * uSizeScale, 1.0, uMaxPoint);
-  vColor = aColor;
+  float depth = Y*uCosTilt + aPos.z*uTilt;
+  float w = 1.0 - uPerspective*depth;
+  float magnification = 1.0 / max(0.04, w);
+  vec2 projected = X*uRoll + (Y*uTilt - aPos.z*uCosTilt)*vec2(-uRoll.y,uRoll.x);
+  gl_Position = vec4(projected * uScale + uCamPan*w, 0.0, w);
+  gl_PointSize = clamp(aSize * uSizeScale * min(4.0,magnification), 1.0, uMaxPoint);
+  // Учитываем только пыль между этой звездой и камерой. Ограничиваем
+  // участок луча толщиной пылевого диска даже при взгляде снизу.
+  vec3 toEye = eyePosition() - aPos;
+  vec3 dir = normalize(toEye);
+  vec2 hit = (vec2(-0.055,0.055)-aPos.z) / (abs(dir.z)<0.00001 ? 0.00001 : dir.z);
+  float a = max(0.0,min(hit.x,hit.y));
+  float b = min(length(toEye),max(hit.x,hit.y));
+  float tau = 0.0;
+  if (b > a) {
+    float ds = (b-a)/6.0;
+    for (int j=0; j<6; ++j) {
+      vec3 p = aPos + dir*(a+(float(j)+0.5)*ds);
+      vec2 n = clouds(p);
+      float dust = textureLod(uDensity,fieldUV(p,n),1.0).b;
+      tau += ds * extinction(p,dust,n);
+    }
+  }
+  vColor = vec4(aColor.rgb * exp(-reddening*tau),0.0);
   vKind = aKind;
 }`;
 
@@ -411,13 +477,12 @@ precision highp float;
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec4 aColor;
 layout(location = 2) in float aSize;
-uniform vec2 uOffset;
 uniform float uSizeScale;
 uniform float uMaxPoint;
 out vec4 vColor;
 out float vKind;
 void main() {
-  gl_Position = vec4(aPos + uOffset, 0.0, 1.0);
+  gl_Position = vec4(aPos, 0.0, 1.0);
   gl_PointSize = clamp(aSize * uSizeScale, 1.0, uMaxPoint);
   vColor = aColor;
   vKind = 1.0;
@@ -474,7 +539,7 @@ void main() {
   c = mix(vec3(l), c, 1.10);
   vec2 q = uv - 0.5;
   q.x *= uAspect.x;
-  float vig = smoothstep(0.96, 0.30, length(q));
+  float vig = 1.0 - smoothstep(0.30, 0.96, length(q));
   c *= 0.84 + 0.16 * vig;
   float d = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
   c += d * (1.0 / 255.0);
@@ -512,7 +577,8 @@ void main() {
 
     let destroyed = false;
     let hdr = false;
-    let scene = null, bloomA = null, bloomB = null, bgCache = null;
+    let scene = null, bloomA = null, bloomB = null, bgCache = null, density = null;
+    let clouds = null, raySteps = 48;
     let bgDirty = true, bgRebuilds = 0;
     let quad = null;
     let layers = null;
@@ -601,6 +667,44 @@ void main() {
       return true;
     }
 
+    // Небольшой периодический объём шума (256 КиБ), общий для всех ракурсов.
+    function makeClouds() {
+      const rng = mulberry32(seed ^ 0x321d);
+      const data = new Uint8Array(64 * 64 * 64);
+      for (let i = 0; i < data.length; i++) data[i] = rng() * 256;
+      clouds = gl.createTexture();
+      if (!clouds) throw new Error('cloud texture');
+      gl.bindTexture(gl.TEXTURE_3D, clouds);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, 64, 64, 64, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.bindTexture(gl.TEXTURE_3D, null);
+    }
+
+    // Структура Галактики зависит только от качества. Поворот, зум,
+    // смена размера окна и адаптивный бюджет не требуют новой генерации.
+    function prepareDensity(quality) {
+      const size = quality === 'heavy' ? 2048 : quality === 'medium' ? 1024 : 512;
+      if (density && density.w === size) return true;
+      dropTarget(density);
+      density = makeTarget(size, size, false);
+      if (!density) return false;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, density.fbo);
+      gl.viewport(0, 0, size, size);
+      gl.disable(gl.BLEND);
+      gl.useProgram(progs.density.p);
+      useQuad();
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, density.tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 5);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.bindVertexArray(null);
+      return true;
+    }
+
     function dropLayers() {
       if (!layers) return;
       for (const k in layers) {
@@ -637,8 +741,7 @@ void main() {
       dropLayers();
       const data = buildParticles(budget, seed);
       layers = {
-        back: uploadLayer(data.back, false), front: uploadLayer(data.front, false),
-        dust: uploadLayer(data.dust, false), halo: uploadLayer(data.halo, false),
+        stars: uploadLayer(data.stars, false),
         bg: uploadLayer(data.bg, true)
       };
       curCount = data.count;
@@ -646,6 +749,9 @@ void main() {
 
     function cleanup() {
       dropLayers();
+      dropTarget(density);
+      density = null;
+      if (clouds) { gl.deleteTexture(clouds); clouds = null; }
       dropTarget(scene); dropTarget(bloomA); dropTarget(bloomB); dropTarget(bgCache);
       scene = bloomA = bloomB = bgCache = null;
       if (quad) { try { gl.deleteVertexArray(quad.vao); gl.deleteBuffer(quad.vbo); } catch (e) {} quad = null; }
@@ -655,6 +761,7 @@ void main() {
       progs = {
         bg: makeProg(VS_QUAD, FS_BG),
         bgBlit: makeProg(VS_QUAD, FS_BG_BLIT),
+        density: makeProg(VS_QUAD, FS_DENSITY),
         glow: makeProg(VS_QUAD, FS_GLOW),
         points: makeProg(VS_POINT, FS_POINT),
         bgStars: makeProg(VS_BGSTAR, FS_POINT),
@@ -682,6 +789,7 @@ void main() {
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.CULL_FACE);
       gl.disable(gl.BLEND);
+      makeClouds();
     } catch (err) {
       cleanup();
       try { const ext = gl.getExtension('WEBGL_lose_context'); if (ext) ext.loseContext(); } catch (e) {}
@@ -700,6 +808,9 @@ void main() {
         curW = cw; curH = ch;
       }
       const q = quality || 'heavy';
+      if (!prepareDensity(q)) return null;
+      const steps = q === 'heavy' ? 64 : q === 'medium' ? 44 : 30;
+      raySteps = Math.round(steps * Math.sqrt(clamp(scale || 1, 0.4, 1)));
       const budget = scaleBudget(budgetFor(q, w, h, dpr, coarse), scale);
       if (budget !== curBudget || q !== curQuality || !!coarse !== curCoarse || !layers) {
         rebuildParticles(budget);
@@ -723,26 +834,20 @@ void main() {
       const cw = canvas.width, ch = canvas.height;
       if (cw !== curW || ch !== curH) return false;
       const W = cam.W, H = cam.H, R = cam.R;
-      const pxg = cam.pxg || 0, pyg = cam.pgy || 0;
       const cosR = cam.cosRot, sinR = cam.sinRot;
       const tilt = cam.tilt, cosTilt = cam.cosTilt;
       lastCam = cam;
       frames++;
-      // Зум-камера крупного плана (варп): точка диска (ax, ay) остаётся в
-      // экранной точке (tx, ty) при масштабе ×zoom. Без полей — обычный вид.
+      // Начало координат диска с учётом зума варпа задаёт bh-map.js.
       const zoom = (cam.zoom > 0 && isFinite(cam.zoom)) ? cam.zoom : 1;
-      const ax = isFinite(cam.ax) ? cam.ax : 0, ay = isFinite(cam.ay) ? cam.ay : 0;
-      const tx = isFinite(cam.tx) ? cam.tx : W / 2, ty = isFinite(cam.ty) ? cam.ty : H / 2;
-      const Xc = ax * cosR - ay * sinR, Yc = ax * sinR + ay * cosR;
       const Rz = R * zoom;
       const sizeScale = clamp(R / 240, 0.72, 1.35) * (ch / H) *
         (1 + 0.10 * clamp(Math.log(Math.max(1, zoom)), 0, 1.2));
-      const kx = 2 * Rz / W, ky = 2 * Rz / H;
-      const screenX = 2 * tx / W - 1, screenY = 1 - 2 * ty / H;
-      const panX = screenX - Xc * kx;
-      const panY = screenY + Yc * tilt * ky;
+      // Направление Y в CSS противоположно направлению Y в WebGL.
+      const kx = 2 * Rz / W, ky = -2 * Rz / H;
+      const panX = 2 * cam.ox / W - 1, panY = 1 - 2 * cam.oy / H;
 
-      // 1. Сцена в offscreen-таргет: фон → аналитическое свечение → звёзды.
+      // 1. Сцена в offscreen-таргет: фон → объём → звёзды.
       gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fbo);
       gl.viewport(0, 0, cw, ch);
       gl.disable(gl.BLEND);
@@ -779,16 +884,27 @@ void main() {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
       gl.useProgram(progs.glow.p);
+      gl.bindTexture(gl.TEXTURE_2D, density.tex);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_3D, clouds);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(U(progs.glow, 'uDensity'), 0);
+      gl.uniform1i(U(progs.glow, 'uClouds'), 1);
+      gl.uniform1f(U(progs.glow, 'uSteps'), raySteps);
+      const lod = Math.log2(density.w * 0.4 * W / (Rz * cw)) - 0.35;
+      gl.uniform1f(U(progs.glow, 'uLod'), Math.max(0, 1 - raySteps / 50, lod));
       gl.uniform2f(U(progs.glow, 'uLensInv'), 1 / kx, 1 / ky);
-      gl.uniform2f(U(progs.glow, 'uOff'), screenX / kx - Xc, screenY / ky + Yc * tilt);
+      gl.uniform2f(U(progs.glow, 'uOff'), panX, panY);
       gl.uniform2f(U(progs.glow, 'uRot'), cosR, sinR);
+      gl.uniform2f(U(progs.glow, 'uRoll'), cam.rollX, cam.rollY);
+      gl.uniform1f(U(progs.glow, 'uPerspective'), cam.perspective);
       gl.uniform1f(U(progs.glow, 'uTilt'), tilt);
+      gl.uniform1f(U(progs.glow, 'uCosTilt'), cosTilt);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-      // Дальний фон: экранные звёзды с обратным параллаксом -0.3.
+      // Дальний фон: экранные звёзды.
       if (layers.bg) {
         gl.useProgram(progs.bgStars.p);
-        gl.uniform2f(U(progs.bgStars, 'uOffset'), -pxg * 0.3 * 2 / W, pyg * 0.3 * 2 / H);
         gl.uniform1f(U(progs.bgStars, 'uSizeScale'), sizeScale);
         gl.uniform1f(U(progs.bgStars, 'uMaxPoint'), maxPoint);
         useLayer(layers.bg);
@@ -797,50 +913,20 @@ void main() {
 
       const PP = progs.points;
       gl.useProgram(PP.p);
+      gl.uniform1i(U(PP, 'uDensity'), 0);
+      gl.uniform1i(U(PP, 'uClouds'), 1);
       gl.uniform1f(U(PP, 'uTilt'), tilt);
       gl.uniform1f(U(PP, 'uCosTilt'), cosTilt);
       gl.uniform2f(U(PP, 'uScale'), kx, ky);
       gl.uniform2f(U(PP, 'uCamPan'), panX, panY);
-      gl.uniform2f(U(PP, 'uParallax'), pxg, pyg);
-      gl.uniform2f(U(PP, 'uRes'), W, H);
+      gl.uniform2f(U(PP, 'uRoll'), cam.rollX, cam.rollY);
+      gl.uniform1f(U(PP, 'uPerspective'), cam.perspective);
       gl.uniform1f(U(PP, 'uSizeScale'), sizeScale);
       gl.uniform1f(U(PP, 'uMaxPoint'), maxPoint);
 
-      // Гало: 3D-облако вокруг диска, вращается медленнее (rot * 0.4).
-      if (layers.halo) {
-        const hr = (cam.rot || 0) * 0.4;
-        useLayer(layers.halo);
-        gl.uniform2f(U(PP, 'uRot'), Math.cos(hr), Math.sin(hr));
-        gl.uniform1f(U(PP, 'uFlexBase'), 0.3);
-        gl.uniform1f(U(PP, 'uFlexY'), 0);
-        gl.drawArrays(gl.POINTS, 0, layers.halo.count);
-      }
-      // Дальняя половина диска (z < 0): рукава, балдж, HII, дымка.
-      if (layers.back) {
-        useLayer(layers.back);
-        gl.uniform2f(U(PP, 'uRot'), cosR, sinR);
-        gl.uniform1f(U(PP, 'uFlexBase'), 0.72);
-        gl.uniform1f(U(PP, 'uFlexY'), 0.3);
-        gl.drawArrays(gl.POINTS, 0, layers.back.count);
-      }
-      // Пылевые полосы: поглощение света под собой.
-      if (layers.dust) {
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        useLayer(layers.dust);
-        gl.uniform2f(U(PP, 'uRot'), cosR, sinR);
-        gl.uniform1f(U(PP, 'uFlexBase'), 0.72);
-        gl.uniform1f(U(PP, 'uFlexY'), 0.3);
-        gl.drawArrays(gl.POINTS, 0, layers.dust.count);
-        gl.blendFunc(gl.ONE, gl.ONE);
-      }
-      // Ближняя половина диска (z >= 0).
-      if (layers.front) {
-        useLayer(layers.front);
-        gl.uniform2f(U(PP, 'uRot'), cosR, sinR);
-        gl.uniform1f(U(PP, 'uFlexBase'), 0.72);
-        gl.uniform1f(U(PP, 'uFlexY'), 0.3);
-        gl.drawArrays(gl.POINTS, 0, layers.front.count);
-      }
+      gl.uniform2f(U(PP, 'uRot'), cosR, sinR);
+      useLayer(layers.stars);
+      gl.drawArrays(gl.POINTS, 0, layers.stars.count);
       gl.disable(gl.BLEND);
 
       // 2. Bloom: bright-pass на 1/4 разрешения + гауссово размытие H/V ×2.

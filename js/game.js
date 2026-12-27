@@ -31,7 +31,9 @@
     inertia: $('bh-set-inertia'), inertiaOut: $('bh-val-inertia'),
     map: $('bh-map'), mapHint: $('bh-map-open'), mapClose: $('bh-map-close'),
     mapStage: $('bh-map-stage'), mapCanvas: $('bh-map-canvas'),
-    mapBh: $('bh-map-bh'), mapSun: $('bh-map-sun'), mapInfo: $('bh-map-info'),
+    mapInfo: $('bh-map-info'), destination: $('bh-destination'),
+    destinationView: $('bh-destination-view'), destinationBack: $('bh-destination-back'),
+    destinationTitle: $('bh-destination-title'), destinationLabel: $('bh-destination-label'),
     warpCanvas: $('bh-warp-canvas'),
     sliders: {}
   };
@@ -70,10 +72,31 @@
   // Инерция камеры: после отпускания цель продолжает вращаться с трением, а
   // плавный вид догоняет её с задержкой — камера ощущается тяжёлой и не
   // встаёт колом в момент отпускания.
-  const FOLLOW = 17.0;        // скорость подтягивания вида, 1/с
   const FOLLOW_DIST = 9.0;    // плавность зума, 1/с
-  const FRICTION_BASE = 3.6;  // базовое трение инерции, 1/с (e-fold ~0.28 с)
-  const MAX_VTHETA = 3.2, MAX_VPHI = 2.2; // предельные угловые скорости, рад/с
+  // Общая механика вращения ЧД и карты. Пределы наклона задаёт сама сцена.
+  const rotation = {
+    yaw: dx => -dx * 0.006,
+    pitch: dy => dy * 0.0045,
+    follow: dt => 1 - Math.exp(-dt * 17),
+    decay: (dt, k) => Math.exp(-dt * (k > 0.001 ? 3.6 / k : 1000)),
+    sample(g, t, theta, phi) {
+      g.samples.push({ t, theta, phi });
+      while (g.samples.length > 2 && t - g.samples[0].t > 140) g.samples.shift();
+    },
+    // Угловая скорость за последние ~140 мс. Пауза перед отпусканием гасит бросок.
+    release(samples, now) {
+      if (samples.length < 2) return null;
+      const last = samples[samples.length - 1];
+      if (now - last.t >= 110) return null;
+      const first = samples.find(s => last.t - s.t >= 24) || samples[0];
+      const span = (last.t - first.t) / 1000;
+      if (span < 0.008) return null;
+      return {
+        theta: clamp((last.theta - first.theta) / span, -3.2, 3.2),
+        phi: clamp((last.phi - first.phi) / span, -2.2, 2.2)
+      };
+    }
+  };
   const camT = { theta: CAM_DEFAULT.theta, phi: CAM_DEFAULT.phi, dist: CAM_DEFAULT.dist };
   const cam = { theta: CAM_DEFAULT.theta, phi: CAM_DEFAULT.phi, dist: CAM_DEFAULT.dist };
   let vTheta = 0, vPhi = 0; // угловая скорость цели камеры после отпускания
@@ -107,6 +130,38 @@
   };
   let mapCtrl = null;
   let warpCtrl = null;
+  // Визит вложен в сеанс карты: снимок ЧД и причина паузы живут до возврата к ЧД.
+  let visit = null;
+  let mapOrigin = 'bh';
+  // Состояние интерактивной локации остаётся в памяти вкладки между визитами.
+  const sceneCache = new Map();
+  let world = null;
+  function activePaused() {
+    return world ? world.state.paused || state.settingsOpen || state.sceneHidden : sim.paused;
+  }
+  function switchWorld(scene) {
+    world = scene;
+    el.app.classList.toggle('is-solar', !!world);
+    el.app.classList.toggle('is-map-open', !world && state.mapOpen);
+    el.renderer.textContent = world ? world.mode : rendererLabel();
+    el.renderer.title = world ? 'Солнечная система' : rendererTitle();
+    syncQualityUI();
+    if (el.toast) el.toast.classList.remove('is-show');
+    el.speed.querySelectorAll('button[data-speed]').forEach((btn, i) => {
+      btn.textContent = world ? world.speedLabels[i] : SPEEDS[i] + '×';
+      btn.title = world ? ['Реальное время','Час за секунду','Сутки за секунду','30 суток за секунду','Год за секунду'][i] : '';
+    });
+    resetFrameClock();
+    syncPauseState();
+  }
+  function setWorldPause(value) {
+    const before = activePaused();
+    world.state.paused = value;
+    if (!value && state.settingsOpen) setSettingsOpen(false);
+    else syncPauseState();
+    if (before && !activePaused()) relightSpeed();
+    return before !== activePaused();
+  }
   const qualityParam = params.get('quality');
   state.qualityMode = Object.prototype.hasOwnProperty.call(QUALITY_LABELS, qualityParam) && qualityParam ? qualityParam : 'heavy';
   {
@@ -153,6 +208,11 @@
     return (cores >= 8 && mem >= 8) ? 'heavy' : 'medium';
   }
   function describeQuality() {
+    if (world) {
+      const count = window.BHSolarBelt.count(state.resolvedQuality, !state.desktop || el.viewport.clientWidth<540);
+      return world.mode + ' · ' + QUALITY_LABELS[state.resolvedQuality] + ' · до ' + count +
+        ' астероидов. На тяжёлом качестве при приближении на компьютере доступны карты 4K и 8K.';
+    }
     const table = qualityTable();
     const q = table[state.resolvedQuality] || null;
     const kind = effectiveKind() === 'webgl' ? 'WebGL2' : 'WebGPU';
@@ -334,6 +394,7 @@
       state.renderer.resize(w, h, dpr, state.resolvedQuality, state.desktop ? 1 : 0, state.renderScale);
       state.frameDirty = true;
     }
+    if (visit && !state.mapWarp) drawDestination(1);
   }
   function freshCanvas() {
     const old = $('bh-canvas') || renderCanvas;
@@ -474,7 +535,10 @@
     state.ready = true;
     state.resolvedQuality = resolveQuality(state.qualityMode);
     resetDynamicScale();
-    if (el.renderer) { el.renderer.textContent = rendererLabel(); el.renderer.title = rendererTitle(); }
+    if (el.renderer) {
+      el.renderer.textContent = world ? world.mode : rendererLabel();
+      el.renderer.title = world ? 'Солнечная система' : rendererTitle();
+    }
     resizeAll();
     syncQualityUI();
     syncControls();
@@ -498,6 +562,7 @@
   // ---- HUD и предупреждение о низком FPS ----
   const hudCache = { phase: '', fps: -1 };
   function phaseBadge() {
+    if (world) return activePaused() ? { tag: 'пауза', dp: 'paused' } : { tag: 'Солнечная система', dp: 'running' };
     if (sim.phase === 'running') {
       if (sim.paused) return { tag: 'пауза', dp: 'paused' };
       return { tag: 'аккреция', dp: 'running' };
@@ -521,8 +586,10 @@
     if (el.islandArtist) el.islandArtist.textContent = t.artist || '';
     if (el.islandLink) {
       if (t.href) el.islandLink.setAttribute('href', t.href);
+      else el.islandLink.removeAttribute('href');
       el.islandLink.setAttribute('aria-label',
-        'Сейчас играет: ' + t.title + ' — ' + t.artist + '. Открыть TikTok автора ' + (t.handle || t.artist));
+        'Сейчас играет: ' + t.title + ' — ' + t.artist +
+        (t.href ? '. Открыть TikTok автора ' + (t.handle || t.artist) : ''));
     }
     el.island.classList.toggle('is-single', !multi);
     if (el.islandPrev) { el.islandPrev.hidden = !multi; el.islandPrev.disabled = !multi; }
@@ -531,7 +598,7 @@
   function syncIsland() {
     if (!el.island) return;
     syncIslandTrack();
-    const on = sim.phase === 'running' && !sim.paused && !state.muted && !state.fatal &&
+    const on = sim.phase === 'running' && !activePaused() && !state.muted && !state.fatal &&
       state.musicVolume > 0 && audio.started && audio.state === 'running' && !!audio.playing;
     if (on === state.islandOn) return;
     state.islandOn = on;
@@ -743,13 +810,13 @@
   function syncControls() {
     if (!el.play) return;
     el.play.disabled = sim.phase !== 'running';
-    el.play.textContent = sim.paused ? 'Продолжить' : 'Пауза';
-    el.play.setAttribute('aria-pressed', sim.paused ? 'true' : 'false');
+    el.play.textContent = activePaused() ? 'Продолжить' : 'Пауза';
+    el.play.setAttribute('aria-pressed', activePaused() ? 'true' : 'false');
     // До запуска и на паузе метеорит скорости холодный (не горит): is-paused на #bh-app.
-    if (el.app) el.app.classList.toggle('is-paused', sim.phase !== 'running' || sim.paused);
+    if (el.app) el.app.classList.toggle('is-paused', sim.phase !== 'running' || activePaused());
     if (el.speed) {
       Array.prototype.forEach.call(el.speed.querySelectorAll('button[data-speed]'), function (b) {
-        const on = Number(b.dataset.speed) === sim.timeScale;
+        const on = Number(b.dataset.speed) === (world ? SPEEDS[world.state.speed] : sim.timeScale);
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
@@ -791,6 +858,7 @@
     return true;
   }
   function resetSettings() {
+    if (world) { world.resetSettings(); return; }
     sim.resetSettings();
     syncSettingsUI();
     state.grace = 0;
@@ -804,11 +872,12 @@
   function setSpeed(n) {
     const v = Number(n);
     if (SPEEDS.indexOf(v) < 0) return false;
-    const changed = v !== sim.timeScale;
-    sim.timeScale = v;
+    const changed = v !== (world ? SPEEDS[world.state.speed] : sim.timeScale);
+    if (world) world.state.speed = SPEEDS.indexOf(v);
+    else sim.timeScale = v;
     // До запуска и на паузе метеорит не летит и не горит — просто переезжает к
     // новому пункту; при обычной работе уходит в полёт с вытянутым хвостом.
-    if (changed) speedMovePending = (sim.phase !== 'running' || sim.paused) ? 1 : 2;
+    if (changed) speedMovePending = (sim.phase !== 'running' || activePaused()) ? 1 : 2;
     syncControls();
     state.hudAccum = 1;
     updateHud(0.2);
@@ -822,7 +891,7 @@
     return !!(state.manualPaused || state.settingsOpen || state.sceneHidden);
   }
   function audioShouldBeSuspended() {
-    return !!(state.manualPaused || state.sceneHidden || document.hidden);
+    return !!((world ? world.state.paused : state.manualPaused) || state.sceneHidden || document.hidden);
   }
   function syncAudioSuspension() {
     const should = !!(audio.started && audioShouldBeSuspended());
@@ -861,12 +930,14 @@
     updateHud(0.2);
   }
   function pauseGame() {
+    if (world) return setWorldPause(true);
     if (sim.phase !== 'running' || state.manualPaused) return false;
     state.manualPaused = true;
     syncPauseState();
     return true;
   }
   function resumeGame() {
+    if (world) return setWorldPause(false);
     if (sim.phase !== 'running') return false;
     const was = sim.paused;
     const hadSettings = state.settingsOpen;
@@ -878,6 +949,7 @@
     return sim.paused !== was;
   }
   function togglePause() {
+    if (world) return setWorldPause(!activePaused());
     if (sim.phase !== 'running') return false;
     const was = sim.paused;
     if (was) {
@@ -908,6 +980,7 @@
     syncPauseState();
   }
   function resetCamera() {
+    if (world) { world.resetCamera(); return; }
     vTheta = 0; vPhi = 0;
     camT.theta = CAM_DEFAULT.theta; camT.phi = CAM_DEFAULT.phi; camT.dist = CAM_DEFAULT.dist;
     cam.theta = CAM_DEFAULT.theta; cam.phi = CAM_DEFAULT.phi; cam.dist = CAM_DEFAULT.dist;
@@ -1001,15 +1074,12 @@
       return out;
     } catch (e) { return null; }
   }
-  // Точка назначения для зума варпа: сейчас маркер ЧД ('bh'); позже для
-  // полёта к Солнечной системе здесь будет 'sun' (см. TARGETS в bh-map.js).
-  function mapTarget() { return 'bh'; }
   // Якорь и координаты точки назначения в текущем виде карты (base=true —
   // покой rot=0, базовый наклон; иначе — текущий поворот/наклон).
-  function mapAnchor(ctrl, base, vw, vh) {
+  function mapAnchor(ctrl, base, vw, vh, kind = 'bh') {
     let a = null;
     try {
-      if (ctrl && typeof ctrl.targetAnchor === 'function') a = ctrl.targetAnchor(mapTarget(), base, vw, vh);
+      if (ctrl && typeof ctrl.targetAnchor === 'function') a = ctrl.targetAnchor(kind, base, vw, vh);
       else if (ctrl && typeof ctrl.armAnchor === 'function') a = ctrl.armAnchor(base, vw, vh);
     } catch (e) { a = null; }
     if (a && isFinite(a.x) && isFinite(a.y) && isFinite(a.angle)) return a;
@@ -1026,16 +1096,21 @@
     const rot = base ? 0 : (isFinite(anchor.rot) ? anchor.rot : 0);
     const ax = isFinite(anchor.ax) ? anchor.ax : 0;
     const ay = isFinite(anchor.ay) ? anchor.ay : 0;
-    const w = (vw > 1) ? Math.round(vw) : 0;
-    const h = (vh > 1) ? Math.round(vh) : 0;
+    let w = (vw > 1) ? Math.round(vw) : 0;
+    let h = (vh > 1) ? Math.round(vh) : 0;
     return {
       rot: rot, tilt: tilt, ax: ax, ay: ay,
+      resize: function (width, height) {
+        w = width; h = height;
+        return mapAnchor(ctrl, base, w, h, anchor.kind);
+      },
       render: function (zoom, px, py) {
         if (!ctrl || typeof ctrl.renderView !== 'function') return null;
         try {
           // Размер кадра — как у вьюпорта карты (stage), чтобы на Z→1 кадр
           // совпал с обычным видом карты.
-          const v = { zoom: zoom, ax: ax, ay: ay, tx: px, ty: py, rot: rot, tilt: tilt };
+          const v = { zoom: zoom, ax: ax, ay: ay, tx: px, ty: py, rot: rot, tilt: tilt,
+            pitch: anchor.pitch, distance: anchor.distance };
           if (w > 1 && h > 1) { v.w = w; v.h = h; }
           return ctrl.renderView(v);
         } catch (e) { return null; }
@@ -1043,7 +1118,10 @@
     };
   }
   function openMap(trigger) {
+    if (world) return backToGalaxy();
     if (!mapAvailable() || state.mapOpen || !mapCtrl) return false;
+    mapOrigin = 'bh';
+    mapCtrl.setOrigin(mapOrigin);
     try { audio.sfxUnlock(); } catch (e) {}
     forceFullScale();
     const active = document.activeElement;
@@ -1128,9 +1206,124 @@
     }
     return true;
   }
+  // Все дополнительные объекты используют один маршрут и один композитор.
+  // Рендерер объекта рисует как конечный кадр, так и приближение в варпе.
+  function drawDestination(proximity) {
+    const scene = visit.scene;
+    scene.render(Math.max(2, el.viewport.clientWidth), Math.max(2, el.viewport.clientHeight), proximity);
+    return scene.canvas;
+  }
+  function arriveAtObject() {
+    state.mapWarp = '';
+    setWarpSfx(null);
+    resetFrameClock();
+    drawDestination(1);
+    el.destination.hidden = false;
+    if (visit.scene.tick) switchWorld(visit.scene);
+    el.destinationBack.focus({ preventScroll: true });
+  }
+  function restoreGalaxy() {
+    state.mapWarp = '';
+    setWarpSfx(null);
+    resetFrameClock();
+    el.destination.hidden = true;
+    el.destinationView.replaceChildren();
+    const scene = visit.scene;
+    visit = null;
+    el.map.inert = false;
+    if (!mapCtrl.isOpen()) mapCtrl.open(true, true);
+    mapCtrl.redraw();
+    mapCtrl.resume();
+    mapCtrl.focusSelection();
+    if (!scene.tick && scene.destroy) scene.destroy();
+  }
+  function flyToObject(returning) {
+    const w = el.viewport.clientWidth, h = el.viewport.clientHeight;
+    const anchor = mapAnchor(mapCtrl, false, w, h, visit.id);
+    const view = mapView(mapCtrl, anchor, false, w, h);
+    const done = returning ? restoreGalaxy : arriveAtObject;
+    if (returning) el.destination.hidden = true;
+    else mapCtrl.close();
+    if (!warpCtrl || prefersReducedMotion()) {
+      done();
+      return;
+    }
+    try { audio.sfxUnlock(); } catch (e) {}
+    state.mapWarp = returning ? 'to-map' : 'to-object';
+    const started = warpCtrl.play(returning ? 'in' : 'out', {
+      view, anchor, live: returning ? drawDestination(1) : null,
+      onReveal: function () {
+        // Карта уже видна под полупрозрачным варпом, но ввод ещё заблокирован.
+        el.map.inert = true;
+        mapCtrl.open(true, true);
+      },
+      onDone: done
+    });
+    if (!started) done();
+  }
+  function travelTo(id) {
+    if (!state.mapOpen || state.mapWarp || visit || !mapCtrl.isOpen()) return false;
+    if (id === 'bh') return closeMap('bh');
+    const target = window.BHDestinations[id];
+    if (!target || typeof target.create !== 'function') return false;
+    try {
+      const scene = sceneCache.get(id) || target.create({
+        rotation, inertia: inertiaK, reduced: prefersReducedMotion, quality: () => state.resolvedQuality,
+        device: state.rendererKind === 'webgpu' ? state.renderer.device : null,
+        getSkyCube: () => state.renderer?.getSkyCube?.(),
+        mobile: () => !state.desktop || el.viewport.clientWidth<540,
+        closeSettings: () => setSettingsOpen(false),
+        pauseAtEvent: function () {
+          setWorldPause(true);
+          setSettingsOpen(false);
+          el.play.focus({preventScroll:true});
+        },
+        modeChanged: function () {
+          if (world && visit?.id === id) {
+            el.renderer.textContent = world.mode;
+            syncQualityUI();
+          }
+        }
+      });
+      visit = { id, scene };
+      drawDestination(0);
+      if (scene.tick) sceneCache.set(id, scene);
+    } catch (err) {
+      console.error('Ошибка инициализации сцены', id, err);
+      visit = null;
+      el.mapInfo.textContent = 'Не удалось открыть объект. Попробуйте ещё раз.';
+      return false;
+    }
+    el.destinationTitle.textContent = target.title;
+    el.destinationLabel.textContent = target.label;
+    el.destinationView.replaceChildren(visit.scene.canvas);
+    flyToObject(false);
+    return true;
+  }
+  function backToGalaxy() {
+    if (!visit || state.mapWarp) return false;
+    mapOrigin = visit.id;
+    mapCtrl.setOrigin(mapOrigin);
+    if (world) {
+      if (state.settingsOpen) setSettingsOpen(false);
+      world.cancel();
+      switchWorld(null);
+    }
+    flyToObject(true);
+    return true;
+  }
   function closeMap(source) {
     if (!state.mapOpen || !mapCtrl) return false;
+    if (visit) {
+      if (state.mapWarp === 'to-object') {
+        warpCtrl.cancel();
+        restoreGalaxy();
+        return true;
+      }
+      return backToGalaxy();
+    }
     if (state.mapWarp === 'out') return false;
+    if (source !== 'bh' && mapOrigin !== 'bh') return travelTo(mapOrigin);
     try { audio.sfxUnlock(); } catch (e) {}
     if (state.mapWarp === 'in') {
       // Закрытие во время открытия: варп сворачиваем, карту (если она уже
@@ -1377,16 +1570,14 @@
       camT.theta += vTheta * dt;
       camT.phi = stepPhi(camT.phi, vPhi * dt);
       if (camT.phi <= CAM_PHI_MIN || camT.phi >= CAM_PHI_MAX) vPhi = 0;
-      const k = inertiaK();
-      const friction = k > 0.001 ? FRICTION_BASE / k : 1000;
-      const decay = Math.exp(-dt * friction);
+      const decay = rotation.decay(dt, inertiaK());
       vTheta *= decay;
       vPhi *= decay;
       if (Math.abs(vTheta) < 0.002) vTheta = 0;
       if (Math.abs(vPhi) < 0.002) vPhi = 0;
       if (Math.abs(camT.theta) > 2000) { camT.theta %= TAU; cam.theta %= TAU; }
     }
-    const follow = 1 - Math.exp(-dt * FOLLOW);
+    const follow = rotation.follow(dt);
     const followDist = 1 - Math.exp(-dt * FOLLOW_DIST);
     cam.theta += (camT.theta - cam.theta) * follow;
     cam.phi += (camT.phi - cam.phi) * follow;
@@ -1493,7 +1684,7 @@
     vTheta = 0; vPhi = 0;
     gesture = {
       type: 'camera', id: id, lastX: x, lastY: y,
-      samples: [{ t: now, theta: camT.theta, phi: camT.phi }], lastT: now
+      samples: [{ t: now, theta: camT.theta, phi: camT.phi }]
     };
   }
   // Отпускание: средняя скорость цели за последние ~140 мс раскручивает
@@ -1503,18 +1694,10 @@
     if (!g || cancelled) return;
     if (sim.phase === 'running' && sim.paused) return;
     if (inertiaK() <= 0.001) return;
-    const samples = g.samples || [];
-    if (samples.length < 2) return;
-    const last = samples[samples.length - 1];
-    if (now - g.lastT >= 110) return;
-    let first = samples[0];
-    for (let i = 0; i < samples.length - 1; i++) {
-      if (last.t - samples[i].t >= 24) { first = samples[i]; break; }
-    }
-    const span = (last.t - first.t) / 1000;
-    if (span < 0.008) return;
-    vTheta = clamp((last.theta - first.theta) / span, -MAX_VTHETA, MAX_VTHETA);
-    vPhi = clamp((last.phi - first.phi) / span, -MAX_VPHI, MAX_VPHI);
+    const velocity = rotation.release(g.samples, now);
+    if (!velocity) return;
+    vTheta = velocity.theta;
+    vPhi = velocity.phi;
     if (camT.phi <= CAM_PHI_MIN && vPhi < 0) vPhi = 0;
     if (camT.phi >= CAM_PHI_MAX && vPhi > 0) vPhi = 0;
   }
@@ -1551,16 +1734,14 @@
     if (gesture && gesture.id === e.pointerId && gesture.type === 'camera') {
       const dx = e.clientX - gesture.lastX, dy = e.clientY - gesture.lastY;
       gesture.lastX = e.clientX; gesture.lastY = e.clientY;
-      camT.theta -= dx * 0.006;
-      camT.phi = stepPhi(camT.phi, dy * 0.0045);
+      camT.theta += rotation.yaw(dx);
+      camT.phi = stepPhi(camT.phi, rotation.pitch(dy));
       const now = performance.now();
       if (Math.abs(camT.theta) > 2000) {
         camT.theta %= TAU; cam.theta %= TAU;
         gesture.samples.length = 0;
       }
-      gesture.samples.push({ t: now, theta: camT.theta, phi: camT.phi });
-      while (gesture.samples.length > 2 && now - gesture.samples[0].t > 140) gesture.samples.shift();
-      gesture.lastT = now;
+      rotation.sample(gesture, now, camT.theta, camT.phi);
       markDirty();
     }
   }
@@ -1619,6 +1800,7 @@
     if (!el.settings) return false;
     if (state.settingsOpen === open && el.settings.hidden === !open) return false;
     state.settingsOpen = open;
+    if (open) el.settings.scrollTop = 0;
     if (open && el.viewport && el.settings.parentNode !== el.viewport) el.viewport.appendChild(el.settings);
     el.settings.hidden = !open;
     if (open) forceFullScale(); else resetDynWindow();
@@ -1703,6 +1885,7 @@
   }
   if (el.camReset) el.camReset.addEventListener('click', resetCamera);
   if (el.mapHint) el.mapHint.addEventListener('click', function () { openMap(el.mapHint); });
+  el.destinationBack.addEventListener('click', backToGalaxy);
   if (el.fullscreen) el.fullscreen.addEventListener('click', toggleFullscreen);
   if (el.settingsToggle) el.settingsToggle.addEventListener('click', function () { setSettingsOpen(!!(el.settings && el.settings.hidden)); });
   if (el.quality) {
@@ -1764,6 +1947,7 @@
   if (el.warnClose) el.warnClose.addEventListener('click', function () { hideWarn(true); });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape' && e.key !== 'Esc') return;
+    if (world && state.settingsOpen) { e.preventDefault(); setSettingsOpen(false); return; }
     if (state.mapOpen) { e.preventDefault(); closeMap(); return; }
     if (state.fullscreenPseudo) { e.preventDefault(); setPseudoFull(false); return; }
     if (document.fullscreenElement || document.webkitFullscreenElement) { toggleFullscreen(); return; }
@@ -1795,18 +1979,21 @@
     get rendererKind() { return state.rendererKind; },
     get ready() { return readyPromise; },
     get renderCount() { return state.renderCount; },
+    get solarInfo() { return world ? world.info : null; },
     get state() {
       return {
-        phase: sim.phase, paused: sim.paused, simTime: sim.simTime,
+        phase: sim.phase, paused: activePaused(), simTime: sim.simTime,
         renderCount: state.renderCount, islandOn: state.islandOn,
         qualityMode: state.qualityMode, resolvedQuality: state.resolvedQuality,
         inertia: state.inertia,
         muted: state.muted, musicVolume: state.musicVolume, effectsVolume: state.effectsVolume,
-        manualPaused: state.manualPaused, settingsOpen: state.settingsOpen,
+        manualPaused: world ? world.state.paused : state.manualPaused, settingsOpen: state.settingsOpen,
         sceneHidden: state.sceneHidden, audioSuspended: state.audioSuspended,
         fps: state.fps, fpsCap: state.fpsCap, renderScale: state.renderScale, fatal: state.fatal, warnVisible: state.warnVisible,
         rendererKind: state.rendererKind, ready: state.ready, starting: state.starting, desktop: state.desktop,
-        mapOpen: state.mapOpen, mapWarp: state.mapWarp, mapHint: state.mapHint,
+        mapOrigin: mapOrigin,
+        scene: visit ? visit.id : (state.mapOpen ? 'galaxy' : 'bh'),
+        mapOpen: state.mapOpen && !visit, mapWarp: state.mapWarp, mapHint: state.mapHint,
         mapMode: mapCtrl ? mapCtrl.mode : ''
       };
     },
@@ -1847,6 +2034,8 @@
     resetCamera: resetCamera,
     openMap: openMap,
     closeMap: closeMap,
+    travelTo: travelTo,
+    backToGalaxy: backToGalaxy,
     setInertia: function (v) { return setInertia(v); },
     setMuted: setMuted,
     setMusicVolume: setMusicVolume,
@@ -1885,7 +2074,7 @@
       setWarpSfx(null);
       // Карта Галактики открыта (варп завершён или reduced-motion): симуляция,
       // камера, инерция, звук и рендер стоят, карта крутит свой цикл.
-      if (state.mapOpen) {
+      if (state.mapOpen && !world) {
         resetFrameClock();
         return;
       }
@@ -1893,7 +2082,7 @@
       // сразу по явному действию (настройки/камера/ресайз/фуллскрин/качество).
       // Музыка при этом не глушится (например, при открытых настройках), а
       // продолжает обновляться по реальному времени кадров.
-      if (sim.phase === 'running' && sim.paused) {
+      if (!world && sim.phase === 'running' && sim.paused) {
         resetFrameClock();
         if (state.frameDirty) {
           state.frameDirty = false;
@@ -1919,6 +2108,19 @@
     if (raw > 1.5) raw = 1.5;
     const dt = Math.min(raw, 0.1);
 
+    if (world && !warpActive) {
+      if (state.sceneHidden) { resetFrameClock(); return; }
+      updateFps(raw);
+      world.tick(Math.max(.001, raw), activePaused(), el.viewport.clientWidth, el.viewport.clientHeight);
+      state.audioAccum += dt;
+      if (audio.started && !state.audioSuspended && state.audioAccum >= .09) {
+        state.audioAccum = 0;
+        audio.update({ solar: true, intensity: .18, paused: activePaused(), prox: 0, weight: 0, ...world.motion });
+      }
+      updateHud(dt);
+      return;
+    }
+
     if (warpActive) {
       const info = warpCtrl.tick(dt);
       setWarpSfx({
@@ -1943,7 +2145,10 @@
       }
       let live = null;
       let staticLive = true;
-      if (info.needLive) {
+      if (info.needLive && visit) {
+        live = drawDestination(info.stage === 'depart' ? 1 - info.p : info.p);
+        staticLive = false;
+      } else if (info.needLive) {
         if (sim.phase === 'running' && !sim.paused) {
           updateFps(raw);
           state.clock += dt;
@@ -1994,10 +2199,11 @@
   if (window.BHMap && el.map) {
     mapCtrl = window.BHMap.create({
       root: el.map, stage: el.mapStage, canvas: el.mapCanvas,
-      closeBtn: el.mapClose, bh: el.mapBh, sun: el.mapSun, info: el.mapInfo,
+      closeBtn: el.mapClose, info: el.mapInfo, onTravel: travelTo,
       quality: function () { return state.resolvedQuality; },
       fpsCap: function () { return state.fpsCap; },
       coarse: coarseDevice,
+      rotation: rotation,
       inertia: function () { return state.inertia; },
       force2d: params.get('map') === '2d',
       onMotion: function (m) { try { audio.sfxMap(m); } catch (e) {} },

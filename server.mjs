@@ -28,6 +28,10 @@ const types = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.mov': 'video/quicktime',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8'
 };
