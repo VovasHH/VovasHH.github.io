@@ -608,6 +608,8 @@
       const shared=device.createBindGroup({layout:globals,entries:[
         {binding:0,resource:{buffer:uniforms,size:256}}
       ]});
+      // Запоминаем размещение линий и групп точек в общем буфере.
+      const packed=[];
       const points=new Float32Array(3*18000);
       const vertices=device.createBuffer({size:points.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
       function texture(width,height,mipLevelCount=1) {
@@ -643,8 +645,8 @@
         return item;
       }
       const empty=texture(1,1);
-      const maps=window.BHSolarTextures.create(upload,item=>item.tex.destroy(),repaint,device.limits.maxTextureDimension2D);
-      const groups=new WeakMap();
+      const maps=window.BHSolarTextures.create(upload,item=>item.tex.destroy(),repaint,device.limits.maxTextureDimension2D,false);
+      let groups=new WeakMap();
       function bindTextures(b,list) {
         const old=groups.get(b);
         if(old && list.every((val,i)=>old.list[i]===val)) return old.group;
@@ -702,10 +704,17 @@
         values.set([0,0,1,1],skySlot+16);
         pass.setBindGroup(1,skyGroup);
         pass.draw(4);
-        for(const item of lines) {
-          const start=used;
-          points.set(item.xyz,start);
-          used+=item.xyz.length;
+        let firstChange=Infinity,endChange=0;
+        for(let k=0;k<lines.length;k++) {
+          const item=lines[k],start=used,prev=packed[k];
+          used+=item.xyz.length+(item.size?0:3);
+          if(prev?.item!==item || prev.version!==item.version || prev.start!==start) {
+            points.set(item.xyz,start);
+            if(!item.size) points.set(item.xyz.subarray(0,3),used-3);
+            firstChange=Math.min(firstChange,start);
+            endChange=used;
+            packed[k]={item,version:item.version,start};
+          }
           pass.setPipeline(item.size?rocks:orbit);
           const i=slot();
           values.set(item.tint,i+44);
@@ -715,8 +724,6 @@
           } else {
             values[i+14]=2/width;
             values[i+15]=2/height;
-            points.set(item.xyz.subarray(0,3),used);
-            used+=3;
             pass.setVertexBuffer(1,vertices,(start+3)*4,item.xyz.byteLength);
           }
           pass.setVertexBuffer(0,vertices,start*4,(used-start)*4);
@@ -748,8 +755,18 @@
         }
         pass.end();
         device.queue.writeBuffer(uniforms,0,values.buffer,0,index*stride);
-        if(used) device.queue.writeBuffer(vertices,0,points.buffer,0,used*4);
+        packed.length=lines.length;
+        if(endChange) device.queue.writeBuffer(vertices,firstChange*4,points.buffer,firstChange*4,(endChange-firstChange)*4);
         device.queue.submit([encoder.finish()]);
+      }
+      function suspend(focus) {
+        maps.suspend(focus);
+        groups=new WeakMap();
+        depth?.destroy();
+        depth=null;
+        // Кубокарта принадлежит ЧД. Удаляем только собственную проекцию неба.
+        backdrop?.tex.destroy();
+        backdrop=skySource=skyGroup=null;
       }
       function dispose() {
         disposed=true;
@@ -760,7 +777,7 @@
         depth?.destroy(); vertices.destroy(); uniforms.destroy();
         ctx.unconfigure();
       }
-      return {draw,mode:'WebGPU',report:maps.report,dispose};
+      return {draw,mode:'WebGPU',report:maps.report,suspend,dispose};
     } finally {
       device.popErrorScope().then(error=>{if(error) fail(error.message);});
     }

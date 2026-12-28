@@ -15,8 +15,7 @@
       data[0]=solarRadius/dist;
       data[1]=b.r/dist;
       const candidates=[];
-      for(const other of bodies) {
-        if(other.parent!==b && b.parent!==other) continue;
+      for(const other of b.occluders) {
         const x=other.p[0]-b.p[0],y=other.p[1]-b.p[1],z=other.p[2]-b.p[2];
         const along=x*b.light[0]+y*b.light[1]+z*b.light[2];
         if(along<=0 || along>=dist) continue;

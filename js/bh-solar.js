@@ -215,7 +215,7 @@
   }
 
   function create(controls) {
-    const prepareSky=createSky(controls);
+    let prepareSky=createSky(controls);
     const {rotation,inertia,reduced,quality}=controls;
     const {bodies,byId,update}=Data.create();
     const field=window.BHSolarBelt.create();
@@ -454,19 +454,51 @@
     for(const name of ['pointerup','pointercancel','lostpointercapture']) listen(name,end);
     window.addEventListener('blur',cancel);
 
+    // Храним слагаемые эллипса отдельно в double. Так для спутников
+    // сохраняется порядок сложения с центром орбиты до перевода в float32.
+    const orbits=new Map();
+    function track(b,count,origin,distance) {
+      let line=orbits.get(b);
+      if(!line || line.xyz.length!==count*3) {
+        line={id:b.id,xyz:new Float32Array(count*3),x:new Float64Array(count*3),
+          z:new Float64Array(count*3),version:0};
+        orbits.set(b,line);
+      }
+      const center=b.parent?.p || ZERO;
+      if(line.axis!==b.axis) {
+        const minor=b.axis*Math.sqrt(1-b.e*b.e);
+        for(let i=0;i<count;i++) {
+          const angle=TAU*i/count;
+          const x=b.axis*(Math.cos(angle)-b.e),z=minor*Math.sin(angle);
+          for(let j=0;j<3;j++) {
+            line.x[3*i+j]=x*b.basis[0][j];
+            line.z[3*i+j]=z*b.basis[1][j];
+          }
+        }
+        line.axis=b.axis;
+      } else if(line.distance===distance && center.every((v,i)=>v===line.center[i]) &&
+                origin.every((v,i)=>v===line.origin[i])) return line;
+      for(let j=0;j<3;j++) {
+        for(let i=j;i<line.xyz.length;i+=3)
+          line.xyz[i]=(center[j]+line.x[i]+line.z[i]-origin[j])/distance;
+      }
+      line.distance=distance;
+      line.center=center.slice();
+      line.origin=origin.slice();
+      line.version++;
+      return line;
+    }
+    const selectedTint=[.85,.81,.56,.52],planetTint=[.5,.68,.91,.32],moonTint=[.5,.68,.91,.26];
     function tracks(origin,distance) {
       const lines=[];
-      function vertex(arr,i,p) {
-        for(let j=0;j<3;j++) arr[i*3+j]=(p[j]-origin[j])/distance;
-      }
+      const count=quality()==='light'?128:256;
       if(paths.checked) for(const b of bodies) {
         if(b.minor && (!belt.checked || b!==focus)) continue;
         if(!b.a || b.axis/distance<.009 || b.axis/distance>250 || (b===focus && distance<20*b.r)) continue;
         if(b.parent && distance>b.parent.axis*.9 && focus!==b.parent) continue;
-        const count=quality()==='light'?128:256;
-        const xyz=new Float32Array(count*3);
-        for(let i=0;i<count;i++) vertex(xyz,i,Data.position(b,TAU*i/count));
-        lines.push({xyz,tint:b===focus?[.85,.81,.56,.52]:[.5,.68,.91,b.parent ? .26 : .32]});
+        const line=track(b,count,origin,distance);
+        line.tint=b===focus?selectedTint:b.parent?moonTint:planetTint;
+        lines.push(line);
       }
       return lines;
     }
@@ -628,6 +660,11 @@
     return {
       get canvas(){return canvas;},
       render,tick,select,cancel,resetSettings,resetCamera,state,speedLabels,closeCatalog:catalog.close,
+      suspend() {
+        renderer.suspend?.(focus);
+        prepareSky=createSky(controls);
+        dirty=true;
+      },
       get mode(){return renderer.mode;},
       get motion(){return audioMotion;},
       get info(){return {days,scale,focus:focus?.id||'',yaw,pitch,zoom,flight:!!flight,rate:rates[state.speed],

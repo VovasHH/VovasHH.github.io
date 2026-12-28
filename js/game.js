@@ -1238,7 +1238,9 @@
     mapCtrl.redraw();
     mapCtrl.resume();
     mapCtrl.focusSelection();
-    if (!scene.tick && scene.destroy) scene.destroy();
+    // Снимок для варпа уже использован. Сцена остаётся в sceneCache.
+    if (scene.tick) scene.suspend?.();
+    else scene.destroy?.();
   }
   function flyToObject(returning) {
     const w = el.viewport.clientWidth, h = el.viewport.clientHeight;

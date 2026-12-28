@@ -509,9 +509,11 @@
     const ball=program(quad,surface), line=program(paths,lineColor);
     // У WebGL2 контекст отдельный. Храним только видимый сектор с полями,
     // в экранных цветах RGBA8, без второй полноразмерной HDR-кубокарты.
-    const skyTex=gl.createTexture(), skyFbo=gl.createFramebuffer();
+    const skyFbo=gl.createFramebuffer();
+    let skyTex=null;
     let skyW=0,skyH=0;
     function drawSky(sky) {
+      skyTex ||= gl.createTexture();
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,skyTex);
       if(sky.refresh) {
@@ -578,11 +580,26 @@
         gl.drawElementsInstanced(gl.TRIANGLES,b.mesh.indices.length,gl.UNSIGNED_SHORT,0,b.count);
       } else gl.drawElements(gl.TRIANGLES,b.mesh.indices.length,gl.UNSIGNED_SHORT,0);
       gl.bindVertexArray(null);
-      gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
     }
-    const vbo=gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
-    gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+    // Один буфер на орбиту или группу точек, включая смену уровня детализации.
+    const pathsById=new Map();
+    function bindPath(item) {
+      let entry=pathsById.get(item.id);
+      if(!entry) {
+        entry={buffer:gl.createBuffer(),capacity:0};
+        pathsById.set(item.id,entry);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER,entry.buffer);
+      if(entry.item!==item || entry.version!==item.version) {
+        if(item.xyz.byteLength>entry.capacity) {
+          gl.bufferData(gl.ARRAY_BUFFER,item.xyz,gl.DYNAMIC_DRAW);
+          entry.capacity=item.xyz.byteLength;
+        } else gl.bufferSubData(gl.ARRAY_BUFFER,0,item.xyz);
+        entry.item=item;
+        entry.version=item.version;
+      }
+      gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+    }
     gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
     function upload(source) {
       const tex=gl.createTexture();
@@ -625,7 +642,7 @@
       gl.enableVertexAttribArray(0);
       const path=use(line);
       for (const item of lines) {
-        gl.bufferData(gl.ARRAY_BUFFER,item.xyz,gl.STREAM_DRAW);
+        bindPath(item);
         gl.uniform4fv(path.tint,item.tint);
         gl.uniform1f(path.pointSize,(item.size||1)*dpr);
         gl.drawArrays(item.size ? gl.POINTS : gl.LINE_LOOP,0,item.xyz.length/3);
@@ -637,10 +654,14 @@
         gl.uniform3fv(use(stones).origin,frame.origin.map(v=>v/frame.distance));
         for(const group of frame.rocks) if(group.count) drawMesh(group);
       }
-      let u;
+      let u,activeProgram;
       for (const b of bodies) {
         if (!b.visible || b.px < .26) continue;
-        u=use(b.mesh?terrain:ball);
+        const program=b.mesh?terrain:ball;
+        if(activeProgram!==program) {
+          u=use(program);
+          activeProgram=program;
+        }
         gl.uniform4fv(u['shadowData[0]'],b.shadow);
         const textures=maps.forBody(b);
         for(let i=0;i<4;i++) {
@@ -664,7 +685,18 @@
         else gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
       }
     }
-    return {draw,mode:'WebGL2',report:maps.report};
+    function suspend(focus) {
+      maps.suspend(focus);
+      if(skyTex) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER,skyFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,null,0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+        gl.deleteTexture(skyTex);
+        skyTex=null;
+        skyW=skyH=0;
+      }
+    }
+    return {draw,mode:'WebGL2',report:maps.report,suspend};
   }
   window.BHSolarGL={create};
 })();

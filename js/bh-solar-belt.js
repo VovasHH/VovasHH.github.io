@@ -60,7 +60,7 @@
     const dots=Array.from({length:3},()=>new Float32Array(counts.heavy*3));
     const colors=[[.71,.76,.87,.47],[.85,.75,.66,.58],[.99,.89,.73,.68]];
     const stats={total:0,dots:0,near:0,mid:0,groups:0};
-    let active=0, lastDays=-Infinity;
+    let active=0, lastDays=-Infinity, overview=null;
     function update(days,scale,activity) {
       const theta=TAU*(days%1591)/1591+activity*.017;
       const dist=window.BHSolarData.scaled(2.667,compressed(2.667),scale);
@@ -108,6 +108,17 @@
       const showModels=scale>.01 && distance<4.2 && !frame.flat;
       stats.total=total;
       positions(total,days,scale);
+      // На общем плане точки не меняются между обновлениями positions().
+      // У пролётов и объёмных камней остаётся покадровая отрисовка.
+      const canReuse=!target && !showModels && origin.every(v=>v===0);
+      if(canReuse && overview && overview.days===lastDays && overview.scale===scale &&
+         overview.total===total && overview.distance===distance &&
+         lens.every((v,i)=>v===overview.lens[i]) && m.every((v,i)=>v===overview.matrix[i])) {
+        frame.lines.push(...overview.lines);
+        stats.dots=overview.dots;
+        return;
+      }
+      overview=null;
       function addDot(b,x,y,z) {
         const k=b.shade<.52?0:b.shade<.89?1:2;
         const v=dots[k],j=sizes[k]++*3;
@@ -152,10 +163,13 @@
         dst[j+8]=albedo*(.94+.14*b.seed);dst[j+9]=albedo*.92;
         dst[j+10]=albedo*(1.01-.27*b.seed);dst[j+11]=.73+.54*b.seed;
       }
+      const first=frame.lines.length;
       for(let k=0;k<3;k++) {
-        if(sizes[k]) frame.lines.push({xyz:dots[k].subarray(0,sizes[k]*3),tint:colors[k],size:1+k*.29});
+        if(sizes[k]) frame.lines.push({id:'dust-'+k,xyz:dots[k].subarray(0,sizes[k]*3),tint:colors[k],size:1+k*.29});
         stats.dots+=sizes[k];
       }
+      if(canReuse) overview={days:lastDays,scale,total,distance,lens,matrix:m,
+        lines:frame.lines.slice(first),dots:stats.dots};
       stats.groups=meshGroups.filter(g=>g.count).length;
       frame.rocks=meshGroups;
     }

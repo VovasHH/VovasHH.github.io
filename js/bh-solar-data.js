@@ -72,12 +72,17 @@
       bodies.push(body);
       byId[id]=body;
     });
+    // Для затмений достаточно связей «родитель ↔ спутники».
+    for(const b of bodies) b.occluders=bodies.filter(other=>other.parent===b || b.parent===other);
+    let lastScale;
     function update(days, scale) {
+      const resize=lastScale!==scale;
+      lastScale=scale;
       for (const b of bodies) {
-        b.r = scaled(b.km/AU,b.size,scale);
+        if(resize) b.r = scaled(b.km/AU,b.size,scale);
         b.spin = TAU * (days % b.rotation) / b.rotation;
         if (!b.a) { b.p = [0,0,0]; continue; }
-        b.axis = scaled(b.a,b.orbit,scale);
+        if(resize) b.axis = scaled(b.a,b.orbit,scale);
         const E=anomaly(b,days);
         b.p = position(b,E);
         if(b.parent) {
