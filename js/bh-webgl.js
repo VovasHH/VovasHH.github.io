@@ -22,7 +22,7 @@
     return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : table.heavy;
   }
   const UNIFORMS = [
-    'uRes', 'uCamPos', 'uCamRight', 'uCamUp', 'uCamFwd', 'uTanH', 'uAspect',
+    'uPixelSpan', 'uCamPos', 'uCamRight', 'uCamUp', 'uCamFwd', 'uTanH', 'uAspect',
     'uTime', 'uMass', 'uSpin', 'uDiskOuter', 'uDBright', 'uFill', 'uQuasar', 'uAux',
     'uFlash', 'uExplosion', 'uDust', 'uExposure', 'uGrain', 'uSeed', 'uSteps', 'uOctaves', 'uDetail', 'uSkyOn'
   ];
@@ -66,7 +66,7 @@
       return prog;
     }
 
-    const sceneProg = link(GL.sceneVert, GL.sceneFrag, 'scene');
+    const sceneProg = link(GL.sceneVert, GL.scene(opts.transients), 'scene');
     const U = {};
     for (const n of UNIFORMS) U[n] = gl.getUniformLocation(sceneProg, n);
     const emptyVao = gl.createVertexArray();
@@ -111,15 +111,6 @@
     // аналитический skyProc в шейдере сцены (uSkyOn = 0), как на десктопе.
     const floatRT = !!gl.getExtension('EXT_color_buffer_float');
     let bakeProg = null, bakeU = null;
-    if (floatRT) {
-      try {
-        bakeProg = link(GL.bakeVert, GL.bakeFrag, 'bake');
-        bakeU = gl.getUniformLocation(bakeProg, 'uBake');
-      } catch (e) {
-        bakeProg = null;
-        if (typeof console !== 'undefined') console.warn('bh-webgl: bake shader:', (e && e.message) || e);
-      }
-    }
     // 1×1 кубическая текстура-заглушка: samplerCube в сцене всегда должен
     // указывать на полную текстуру, даже когда выбран fallback-ветка.
     const fallbackCube = gl.createTexture();
@@ -137,7 +128,7 @@
     gl.activeTexture(gl.TEXTURE0);
     gl.useProgram(sceneProg);
 
-    const stats = { skyOn: false, skySize: 0, skyMs: 0, skyOct: 0, skyDetail: 0, skyFallback: !bakeProg };
+    const stats = { skyOn: false, skySize: 0, skyMs: 0, skyOct: 0, skyDetail: 0, skyFallback: !floatRT };
     let skyTex = null, skyFbo = null, skyKey = '', skyOn = false;
     function destroySky() {
       if (skyTex) gl.deleteTexture(skyTex);
@@ -145,8 +136,16 @@
       skyTex = null; skyFbo = null; skyOn = false;
     }
     function ensureSky() {
-      // Десктоп (desktop = 1): небо аналитическое, кубокарта не создаётся.
-      // Без float-FBO (bakeProg = null) — тоже аналитический fallback.
+      // Компилируем запекание один раз и только при первом мобильном кадре.
+      if (!isDesktop && !bakeProg && !stats.skyFallback) {
+        try {
+          bakeProg = link(GL.bakeVert, GL.bakeFrag, 'bake');
+          bakeU = gl.getUniformLocation(bakeProg, 'uBake');
+        } catch (e) {
+          stats.skyFallback = true;
+          if (typeof console !== 'undefined') console.warn('bh-webgl: bake shader:', (e && e.message) || e);
+        }
+      }
       if (!bakeProg || isDesktop) {
         if (skyOn || skyKey) {
           destroySky();
@@ -241,7 +240,7 @@
       gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
 
       gl.useProgram(sceneProg);
-      if (U.uRes) gl.uniform2f(U.uRes, canvas.width, canvas.height);
+      gl.uniform1f(U.uPixelSpan, 2 * cam.tanHalfFov * Math.hypot(...cam.pos) / ch);
       if (U.uCamPos) gl.uniform3f(U.uCamPos, cam.pos[0], cam.pos[1], cam.pos[2]);
       if (U.uCamRight) gl.uniform3f(U.uCamRight, cam.right[0], cam.right[1], cam.right[2]);
       if (U.uCamUp) gl.uniform3f(U.uCamUp, cam.up[0], cam.up[1], cam.up[2]);

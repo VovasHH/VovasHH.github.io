@@ -48,12 +48,6 @@
 
     const W = window.BHWgsl;
     if (!W) throw new Error('Шейдеры WGSL не загружены');
-    const modScene = await compile(device, W.scene(), 'scene');
-    const modBright = await compile(device, W.bright(), 'bright');
-    const modBlur = await compile(device, W.blur(), 'blur');
-    const modComposite = await compile(device, W.composite(), 'composite');
-    const modBake = await compile(device, W.bake(), 'bake');
-    const modMip = await compile(device, W.mip(), 'mip');
 
     const F = GPUShaderStage.FRAGMENT;
     // Группа 0: uniform-параметры кадра + таблица шума 64³ для vnoise +
@@ -95,42 +89,22 @@
     const layoutBake = device.createPipelineLayout({ bindGroupLayouts: [bglFace] });
     const layoutMip = device.createPipelineLayout({ bindGroupLayouts: [bglTexture] });
 
-    const pipelineScene = await device.createRenderPipelineAsync({
-      label: 'bh-scene', layout: layoutScene,
-      vertex: { module: modScene, entryPoint: 'vs' },
-      fragment: { module: modScene, entryPoint: 'fs', targets: [{ format: SCENE_FORMAT }] },
-      primitive: { topology: 'triangle-list' }
-    });
-    const pipelineBright = await device.createRenderPipelineAsync({
-      label: 'bh-bright', layout: layoutPost,
-      vertex: { module: modBright, entryPoint: 'vs' },
-      fragment: { module: modBright, entryPoint: 'fs', targets: [{ format: SCENE_FORMAT }] },
-      primitive: { topology: 'triangle-list' }
-    });
-    const pipelineBlur = await device.createRenderPipelineAsync({
-      label: 'bh-blur', layout: layoutBlur,
-      vertex: { module: modBlur, entryPoint: 'vs' },
-      fragment: { module: modBlur, entryPoint: 'fs', targets: [{ format: SCENE_FORMAT }] },
-      primitive: { topology: 'triangle-list' }
-    });
-    const pipelineComposite = await device.createRenderPipelineAsync({
-      label: 'bh-composite', layout: layoutComposite,
-      vertex: { module: modComposite, entryPoint: 'vs' },
-      fragment: { module: modComposite, entryPoint: 'fs', targets: [{ format: canvasFormat }] },
-      primitive: { topology: 'triangle-list' }
-    });
-    const pipelineBake = await device.createRenderPipelineAsync({
-      label: 'bh-bake', layout: layoutBake,
-      vertex: { module: modBake, entryPoint: 'vs' },
-      fragment: { module: modBake, entryPoint: 'fs', targets: [{ format: SCENE_FORMAT }] },
-      primitive: { topology: 'triangle-list' }
-    });
-    const pipelineMip = await device.createRenderPipelineAsync({
-      label: 'bh-mip', layout: layoutMip,
-      vertex: { module: modMip, entryPoint: 'vs' },
-      fragment: { module: modMip, entryPoint: 'fs', targets: [{ format: SCENE_FORMAT }] },
-      primitive: { topology: 'triangle-list' }
-    });
+    // У каждого прохода свой небольшой модуль. Проверки и сборка независимы.
+    async function pipeline(name, layout, format = SCENE_FORMAT) {
+      const module = await compile(device, W[name](opts.transients), name);
+      return device.createRenderPipelineAsync({
+        label: 'bh-' + name, layout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+        primitive: { topology: 'triangle-list' }
+      });
+    }
+    const [pipelineScene, pipelineBright, pipelineBlur, pipelineComposite, pipelineBake, pipelineMip] =
+      await Promise.all([
+        pipeline('scene', layoutScene), pipeline('bright', layoutPost),
+        pipeline('blur', layoutBlur), pipeline('composite', layoutComposite, canvasFormat),
+        pipeline('bake', layoutBake), pipeline('mip', layoutMip)
+      ]);
 
     // Globals: 11 vec4f = 176 байт (p0..p6: камера, параметры диска, шаг/окт, aux).
     const globalsBuf = device.createBuffer({ label: 'bh-globals', size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -325,7 +299,8 @@
       qKey = key; q = cfg; isDesktop = !!desktop;
       if (sceneTex && cw === canvasW && ch === canvasH && sw === sceneW && sh === sceneH && bw === bloomW && bh === bloomH) return;
       canvasW = cw; canvasH = ch; sceneW = sw; sceneH = sh; bloomW = bw; bloomH = bh;
-      canvas.width = cw; canvas.height = ch;
+      if (canvas.width !== cw) canvas.width = cw;
+      if (canvas.height !== ch) canvas.height = ch;
       destroyTextures();
       const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
       sceneTex = device.createTexture({ size: [sw, sh, 1], format: SCENE_FORMAT, usage });
@@ -357,7 +332,9 @@
       g[0] = cam.pos[0]; g[1] = cam.pos[1]; g[2] = cam.pos[2]; g[3] = cam.tanHalfFov;
       g[4] = cam.right[0]; g[5] = cam.right[1]; g[6] = cam.right[2]; g[7] = cam.aspect;
       g[8] = cam.up[0]; g[9] = cam.up[1]; g[10] = cam.up[2]; g[11] = stats.skyOn ? 1 : 0;
-      g[12] = cam.fwd[0]; g[13] = cam.fwd[1]; g[14] = cam.fwd[2]; g[15] = 0;
+      g[12] = cam.fwd[0]; g[13] = cam.fwd[1]; g[14] = cam.fwd[2];
+      // Ширина пикселя по прицельному параметру луча у центра кадра.
+      g[15] = 2 * cam.tanHalfFov * Math.hypot(...cam.pos) / sceneH;
       g[16] = f.time; g[17] = f.mass; g[18] = f.spin; g[19] = f.diskOuter;
       g[20] = f.diskBright; g[21] = f.diskTemp; g[22] = f.fill; g[23] = f.quasar;
       g[24] = f.flash; g[25] = f.explosion; g[26] = f.dust; g[27] = f.exposure;

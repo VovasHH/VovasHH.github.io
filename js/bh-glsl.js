@@ -197,7 +197,8 @@ vec3 skyProc(vec3 dir, int oct, float detail) {
 }
 `;
 
-  const sceneFrag = `#version 300 es
+  function scene(transients = true) {
+    return `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler3D;
@@ -205,12 +206,14 @@ precision highp samplerCube;
 out vec4 fragColor;
 in vec2 vUv;
 
-uniform vec2 uRes;
+uniform float uPixelSpan;
 uniform vec3 uCamPos, uCamRight, uCamUp, uCamFwd;
 uniform float uTanH, uAspect;
-uniform float uTime, uMass, uSpin, uDiskOuter, uDBright, uFill, uQuasar;
+uniform float uTime, uMass, uSpin, uDiskOuter, uDBright, uFill;
+${transients ? 'uniform float uQuasar, uFlash, uExplosion;'
+            : 'const float uQuasar = 0.0, uFlash = 0.0, uExplosion = 0.0;'}
 uniform vec4 uAux;
-uniform float uFlash, uExplosion, uDust, uExposure, uGrain, uSeed, uDetail;
+uniform float uDust, uExposure, uGrain, uSeed, uDetail;
 uniform int uSteps, uOctaves;
 // Таблица шума 64³ (R16F, repeat + linear) создаётся рендерером один раз.
 uniform sampler3D uNoise;
@@ -287,25 +290,29 @@ vec3 photonRing(vec3 p0, vec3 v0, float h2, float spin, float bright,
                 float fill, float q, float dust, float detail) {
   float b = sqrt(max(h2, 0.0));
   float bc = 2.602 + 0.018 * spin;
-  if (abs(b - bc) > 0.36) return vec3(0.0);
+  float sigma = min(0.45, 0.52 * uPixelSpan);
+  if (abs(b - bc) > 0.36 + 2.4 * sigma) return vec3(0.0);
   bool hi = detail > 0.5;
   float tp = uAux.x;
   float w0 = 0.026 + 0.008 * tp;
   float w = hi ? w0 * 0.84 : w0;
-  float db = (b - bc) / w;
-  float core = exp(-db * db);
-  float halo = exp(-db * db * 0.085);
-  float dsub = (b - bc - 0.092) / (w * 0.52);
-  float sub = exp(-dsub * dsub);
-  if (core + 0.22 * halo + 0.30 * sub < 0.002) return vec3(0.0);
-  vec3 vn = normalize(v0);
-  float tca = -dot(p0, vn);
-  vec3 pca = normalize(p0 + vn * tca + vec3(0.00001, 0.0, 0.0));
-  vec3 vca = normalize(cross(cross(p0, vn), pca) + vec3(0.0, 0.00001, 0.0));
-  vec3 tang = normalize(cross(vec3(0.0, 1.0, 0.0), pca) + vec3(0.00001, 0.0, 0.00001));
-  float beta = clamp(1.0 * (1.0 + 0.32 * spin), 0.0, 0.64);
+  // Свёртка тонких колец с пятном пикселя. При расширении профиля
+  // уменьшаем его пик, чтобы сохранить суммарную яркость при отдалении.
+  vec4 width = w * vec4(1.0, 3.43, 0.52, 0.40);
+  vec4 inv = inversesqrt(width * width + vec4(sigma * sigma));
+  vec4 delta = (vec4(b - bc) - vec4(0.0, 0.0, 0.092, 0.185)) * inv;
+  vec4 rings = width * inv * exp(-delta * delta);
+  float core = rings.x;
+  float halo = rings.y;
+  float sub = rings.z;
+  if (core + 0.22 * halo + 0.30 * sub + 0.17 * rings.w < 0.002) { return vec3(0.0); }
+  // Направление вращения совпадает с diskShift. В точке сближения
+  // касательная луча параллельна исходному единичному направлению v0.
+  vec3 pca = p0 - v0 * dot(p0, v0);
+  vec3 tang = normalize(vec3(-pca.z, 0.00001, pca.x));
+  float beta = 0.43;
   float gam = inversesqrt(1.0 - beta * beta);
-  float dop = 1.0 / (gam * (1.0 + dot(tang, vca) * beta));
+  float dop = 1.0 / (gam * (1.0 + dot(tang, v0) * beta));
   float freq = clamp(dop * 0.86, 0.38, 2.3);
   float tc = 1.10 * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
   vec3 col0 = diskPalette(tc);
@@ -314,12 +321,11 @@ vec3 photonRing(vec3 p0, vec3 v0, float h2, float spin, float bright,
   float hotK = tp * (1.0 + 0.15 * q);
   float dk = clamp(dust, 0.2, 2.0);
   float ringK = 0.26 + 0.10 * dk;
-  float emis = 0.46 * bright * intenK * hotK * pow(freq, 1.85) * ringK;
+  float emis = 0.67 * bright * intenK * hotK * pow(freq, 1.45) * ringK;
   float shape = core * 1.30 + halo * 0.14 + sub * 0.34;
   if (hi) {
     // ПК: второе субкольцо (n = 2) и лёгкая азимутальная неоднородность.
-    float dsub2 = (b - bc - 0.185) / (w * 0.40);
-    float sub2 = exp(-dsub2 * dsub2);
+    float sub2 = rings.w;
     float ang = atan(pca.z, pca.x);
     float hot = 1.0 + 0.11 * sin(ang * 2.0 + 0.6) + 0.05 * sin(ang * 5.0 - 1.1);
     shape = (core * 1.42 + halo * 0.13 + sub * 0.36 + sub2 * 0.17) * hot;
@@ -373,11 +379,16 @@ struct DiskFast {
 DiskLayer diskLayer(float rx, float rz, float rho, float time, int oct, float detail) {
   float cph = rx / rho;
   float sph = rz / rho;
-  float n1 = fbm(vec3(rx * 0.70, rho * 0.50, rz * 0.70) + vec3(1.7, 3.1, 0.4) + vec3(time * 0.030, time * 0.018, -time * 0.036), oct);
-  float n2 = fbm(vec3(cph * 1.65 + 2.3, rho * 3.05 + (n1 - 0.5) * 1.7, sph * 1.65 - 1.1) + vec3(time * 0.041, time * 0.023, -time * 0.035), max(oct - 1, 1));
+  // Меньше октав на телефоне сдвигают среднюю плотность вниз. Компенсируем
+  // недостающий фон, чтобы между полосами не возникали ровные чёрные щели.
+  float n1 = fbm(vec3(rx * 0.70, rho * 0.50, rz * 0.70) + vec3(1.7, 3.1, 0.4) + vec3(time * 0.030, time * 0.018, -time * 0.036), oct)
+         + (oct == 2 ? 0.10 : 0.0);
+  float n2 = fbm(vec3(cph * 2.65 + 2.3, rho * 3.15 + (n1 - 0.5) * 2.6, sph * 2.65 - 1.1) + vec3(time * 0.041, time * 0.023, -time * 0.035), max(oct - 1, 1))
+         + (oct <= 3 ? (oct == 2 ? 0.22 : 0.10) : 0.0);
   float lane = smoothstep(0.36, 0.68, n2);
   float turb = smoothstep(0.22, 0.80, n1);
-  float ringPh = rho * 9.2 + (n1 - 0.5) * 4.4 + 1.1 * sin(cph * 2.0 + sph * 2.0 + rho * 3.1);
+  float ringPh = rho * 9.2 + (n1 - 0.5) * 7.8 + (n2 - 0.5) * 2.2
+             + 0.85 * sin(cph * 3.0 + sph * 2.0 + rho * 3.1);
   float rings = 0.5 + 0.5 * sin(ringPh);
   float ringHi = smoothstep(0.58, 0.96, rings);
   float ringLo = 1.0 - smoothstep(0.04, 0.42, rings);
@@ -396,7 +407,7 @@ DiskLayer diskLayer(float rx, float rz, float rho, float time, int oct, float de
 DiskFast diskFast(float rx, float rz, float rho, float n1, float n2, float time, float detail) {
   float cph = rx / rho;
   float sph = rz / rho;
-  float fib = vnoise(vec3(cph * 5.2 + (n2 - 0.5) * 2.2, rho * 7.8 + (n1 - 0.5) * 1.8, sph * 5.2 + 0.9) + vec3(0.0, time * 0.012, 0.0));
+  float fib = vnoise(vec3(cph * 6.4 + (n2 - 0.5) * 2.2, rho * 9.6 + (n1 - 0.5) * 2.5, sph * 6.4 + 0.9) + vec3(0.0, time * 0.012, 0.0));
   float fiber = smoothstep(0.54, 0.86, fib);
   float grain = vnoise(vec3(rx * 4.3, rho * 6.1, rz * 4.3) + vec3(0.0, time * 0.015, 0.0));
   float fiber2 = 0.0;
@@ -487,7 +498,7 @@ vec4 diskSample(vec3 p, float rho, vec3 rayDir, float time, float spin, float di
   float grain = wFA * fa.grain + wFB * fb.grain;
   float knotS = wFA * fa.knot + wFB * fb.knot;
 
-  float tex = 0.27 + 0.62 * lane + 0.56 * (turb - 0.5) + 0.24 * ringHi - 0.14 * ringLo + 0.26 * fiber;
+  float tex = 0.25 + 0.58 * lane + 0.62 * (turb - 0.5) + 0.16 * ringHi - 0.09 * ringLo + 0.36 * fiber;
   float fiber2 = 0.0;
   float spArm = 0.0;
   if (detail > 0.5) {
@@ -495,7 +506,10 @@ vec4 diskSample(vec3 p, float rho, vec3 rayDir, float time, float spin, float di
     spArm = wSA * la.spArm + wSB * lb.spArm;
     tex = tex * (0.90 + 0.16 * spArm + 0.22 * fiber2) + 0.12 * spArm + 0.16 * fiber2;
   }
-  tex = max(tex, 0.04) * (0.85 + 0.28 * grain);
+  // Тонкие полосы на ребре диска и вдалеке могут быть уже пикселя.
+  // Ослабляем их контраст, оставляя крупные вихри при любом масштабе.
+  float soften = smoothstep(0.065, 0.36, uPixelSpan / max(abs(rayDir.y), 0.065));
+  tex = mix(max(tex, 0.04) * (0.74 + 0.49 * grain), 0.32 + 0.65 * turb, soften * 0.75);
 
   float dk = clamp(dust, 0.2, 2.0);
   float radial = smoothstep(0.0, 0.016, rn) * (1.0 - smoothstep(0.58, 1.0, rn));
@@ -505,7 +519,7 @@ vec4 diskSample(vec3 p, float rho, vec3 rayDir, float time, float spin, float di
   float alphaE = 1.0 - exp(-tau);
   if (alphaE < 0.003) return vec4(0.0);
   // Тёмные пылевые прожилки вдоль колец: поглощают свет, не добавляя свечения.
-  float vein = smoothstep(0.42, 0.90, ringLo) * (0.40 + 0.60 * (1.0 - smoothstep(0.28, 0.64, lane))) * (0.60 + 0.40 * (1.0 - fiber));
+  float vein = (1.0 - 0.83 * soften) * smoothstep(0.42, 0.90, ringLo) * (0.40 + 0.60 * (1.0 - smoothstep(0.28, 0.64, lane))) * (0.60 + 0.40 * (1.0 - fiber));
   float tauD = 1.15 * (0.55 + 0.45 * dk) * vein * radial * (1.0 - 0.45 * rn);
   float alpha = 1.0 - exp(-(tau + tauD));
 
@@ -524,7 +538,8 @@ vec4 diskSample(vec3 p, float rho, vec3 rayDir, float time, float spin, float di
   float clumpSeed = 0.55 * turb + 0.32 * lane + 0.20 * fiber + 0.10 * ringHi;
   float clump = smoothstep(0.50, 0.82, clumpSeed) * (0.35 + 0.65 * smoothstep(0.02, 0.30, rn)) * (1.0 - smoothstep(0.55, 0.95, rn)) * (1.0 - 0.75 * vein);
   tc = tc * (1.0 - 0.09 * vein) + 0.08 * clump;
-  emisMod = emisMod * (1.0 - 0.34 * vein) + 0.28 * clump;
+  // Неоднородность яркости связана с вращением уже рассчитанных волокон.
+  emisMod = emisMod * (0.66 + 0.47 * grain + 0.18 * fiber - 0.29 * vein) + 0.26 * clump;
   // Квазар: внутренний край диска горячее и синее.
   tc += 0.16 * q * (1.0 - smoothstep(1.0, 2.4, x));
   vec3 col0 = diskPalette(tc);
@@ -534,8 +549,9 @@ vec4 diskSample(vec3 p, float rho, vec3 rayDir, float time, float spin, float di
   float ik = (x - 1.08) / 0.13;
   float isco = 1.0 + 0.46 * exp(-ik * ik);
   float radE = tn * tn * sqrt(tn) + 0.14 * tn;
-  float emis = 0.40 * bright * intenK * hotK * radE * pow(freq, 1.55) * (isco + 0.60 * knots) * emisMod;
-  return vec4(col * emis * alphaE, alpha);
+  float emis = 0.37 * bright * intenK * hotK * radE * pow(freq, 1.32) * (isco + 0.60 * knots)
+             * mix(emisMod, 0.80 + 0.46 * turb, 0.65 * soften);
+  return vec4(col * (emis * alphaE / (1.0 + 0.34 * max(0.0, emis - 0.55))), alpha);
 }
 // Плотность мягкой атмосферы над диском для одного поколения турбулентности.
 float diskGlowDens(vec3 p, float rho, float ang, float time, float hot, float detail) {
@@ -546,7 +562,7 @@ float diskGlowDens(vec3 p, float rho, float ang, float time, float hot, float de
   float cph = rx / rho;
   float sph = rz / rho;
   float nz = vnoise(vec3(rx * 0.95, rho * 1.35 + time * 0.02, rz * 0.95));
-  float band = 0.55 + 0.45 * sin(rho * 5.2 + 2.2 * cph + 1.8 * sph + 2.4 * nz);
+  float band = 0.55 + 0.45 * sin(rho * 5.2 + 2.2 * cph + 1.8 * sph + 4.1 * nz);
   float dens = smoothstep(0.15, 0.85, band) * (0.45 + 0.55 * nz) * (0.84 + 0.16 * sin(rho * 8.3 + 2.0 * sph - 1.4 * cph + 3.0 * nz));
   // Мягкие вихревые слои: широкие закрученные волны плотности в атмосфере.
   float swirl = 0.5 + 0.5 * sin(rho * 2.7 - 1.5 * cph + 2.1 * sph + 1.8 * nz + 0.9 * sin(rho * 1.6 + 2.0 * cph));
@@ -597,7 +613,7 @@ vec3 diskGlow(vec3 p, float rho, vec3 rayDir, float time, float spin, float disk
   float intenK = 0.66 + 0.28 * fill + 0.07 * q;
   float hotK = tp * (1.0 + 0.15 * q);
   float radE = tn * tn * sqrt(tn) + 0.14 * tn;
-  float emis = 0.38 * bright * intenK * hotK * radE * pow(freq, 1.55);
+  float emis = 0.27 * bright * intenK * hotK * radE * pow(freq, 1.24);
   float dk = clamp(dust, 0.2, 2.0);
   float glowK = 0.34 + 0.12 * dk;
   if (detail > 0.5) {
@@ -683,7 +699,7 @@ void main() {
     }
 
     // Тонкий диск: аналитическое пересечение плоскости y = 0 на этом шаге.
-    if (v.y * v.y > 1e-10) {
+    if (abs(p.y) <= abs(v.y) * dl && v.y * v.y > 1e-10) {
       float tc = -p.y / v.y;
       if (tc >= 0.0 && tc <= dl) {
         vec3 pc = p + v * tc;
@@ -733,7 +749,7 @@ void main() {
     col += skyCol * trans;
   }
   if (trans > 0.003) {
-    col += photonRing(uCamPos, rd, h2, uSpin, uDBright, uFill, uQuasar, uDust, uDetail) * trans;
+    col += photonRing(uCamPos, rd, h2, uSpin, uDBright, uFill, uQuasar, uDust, uDetail) * (trans * trans);
   }
 
   col *= uExposure * (1.0 + uFlash * 0.55);
@@ -753,6 +769,7 @@ void main() {
   fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 `;
+  }
 
   // Запекание неба: аналитическая формула main в 6 граней HDR-кубокарты.
   const bakeVert = `#version 300 es
@@ -788,5 +805,5 @@ void main() {
   fragColor = vec4(skyProc(normalize(d), int(uBake.x + 0.5), uBake.y), 1.0);
 }`;
 
-  window.BHGlsl = { sky: skyGlsl, sceneVert, sceneFrag, bakeVert, bakeFrag };
+  window.BHGlsl = { sky: skyGlsl, sceneVert, scene, get sceneFrag() { return scene(); }, bakeVert, bakeFrag };
 })();

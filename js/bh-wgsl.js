@@ -11,7 +11,7 @@ struct Globals {
   camPos: vec4f,   // xyz, tanHalfFov
   camRight: vec4f, // xyz, aspect
   camUp: vec4f,    // xyz, w = skyOn (1 — запечённая кубокарта, 0 — аналитика)
-  camFwd: vec4f,   // xyz, unused
+  camFwd: vec4f,   // xyz, ширина пикселя в плоскости центра ЧД
   p0: vec4f,       // time, mass, spin, diskOuter
   p1: vec4f,       // diskBrightness, diskTemperature, fill, quasar
   p2: vec4f,       // flash, explosion, dustDensity, exposure
@@ -21,14 +21,16 @@ struct Globals {
   p6: vec4f,       // tp, rin, omRef, gPhase
 };
 @group(0) @binding(0) var<uniform> G: Globals;
-// Таблица шума 64³ (R16F, repeat + linear) создаётся рендерером один раз.
-@group(0) @binding(1) var noiseTex: texture_3d<f32>;
-@group(0) @binding(2) var noiseSamp: sampler;
-
 struct VOut {
   @builtin(position) pos: vec4f,
   @location(0) uv: vec2f,
 };
+`;
+
+  const NOISE = String.raw`
+// Таблица шума 64³ (R16F, repeat + linear) создаётся рендерером один раз.
+@group(0) @binding(1) var noiseTex: texture_3d<f32>;
+@group(0) @binding(2) var noiseSamp: sampler;
 
 // Value-noise по 3D-текстуре: та же формула с smoothstep-весами, что и по
 // восьми hash31, но вместо арифметики углов — одна выборка текстуры. Координата
@@ -58,7 +60,7 @@ fn fbm(p0: vec3f, oct: i32) -> f32 {
 `;
 
   // Общие функции неба и тоновой компрессии для ЧД, кубокарты и Солнечной системы.
-  const SKY_A = String.raw`
+  const COLOR = String.raw`
 fn aces(x: vec3f) -> vec3f {
   let a = x * (2.51 * x + 0.03);
   let b = x * (2.43 * x + 0.59) + 0.14;
@@ -70,7 +72,8 @@ fn hash31(p: vec3f) -> f32 {
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);
 }
-
+`;
+  const SKY_A = COLOR + String.raw`
 fn hash33(p: vec3f) -> vec3f {
   var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
   q += dot(q, q.yxz + 33.33);
@@ -168,25 +171,29 @@ fn photonRing(p0: vec3f, v0: vec3f, h2: f32, spin: f32, bright: f32,
               fill: f32, q: f32, dust: f32, detail: f32) -> vec3f {
   let b = sqrt(max(h2, 0.0));
   let bc = 2.602 + 0.018 * spin;
-  if (abs(b - bc) > 0.36) { return vec3f(0.0); }
+  let sigma = min(0.45, 0.52 * G.camFwd.w);
+  if (abs(b - bc) > 0.36 + 2.4 * sigma) { return vec3f(0.0); }
   let hi = detail > 0.5;
   let tp = G.p6.x;
   let w0 = 0.026 + 0.008 * tp;
   let w = select(w0, w0 * 0.84, hi);
-  let db = (b - bc) / w;
-  let core = exp(-db * db);
-  let halo = exp(-db * db * 0.085);
-  let dsub = (b - bc - 0.092) / (w * 0.52);
-  let sub = exp(-dsub * dsub);
-  if (core + 0.22 * halo + 0.30 * sub < 0.002) { return vec3f(0.0); }
-  let vn = normalize(v0);
-  let tca = -dot(p0, vn);
-  let pca = normalize(p0 + vn * tca + vec3f(0.00001, 0.0, 0.0));
-  let vca = normalize(cross(cross(p0, vn), pca) + vec3f(0.0, 0.00001, 0.0));
-  let tang = normalize(cross(vec3f(0.0, 1.0, 0.0), pca) + vec3f(0.00001, 0.0, 0.00001));
-  let beta = clamp(1.0 * (1.0 + 0.32 * spin), 0.0, 0.64);
+  // Свёртка тонких колец с пятном пикселя. При расширении профиля
+  // уменьшаем его пик, чтобы сохранить суммарную яркость при отдалении.
+  let width = w * vec4f(1.0, 3.43, 0.52, 0.40);
+  let inv = inverseSqrt(width * width + vec4f(sigma * sigma));
+  let delta = (vec4f(b - bc) - vec4f(0.0, 0.0, 0.092, 0.185)) * inv;
+  let rings = width * inv * exp(-delta * delta);
+  let core = rings.x;
+  let halo = rings.y;
+  let sub = rings.z;
+  if (core + 0.22 * halo + 0.30 * sub + 0.17 * rings.w < 0.002) { return vec3f(0.0); }
+  // Направление вращения совпадает с diskShift. В точке сближения
+  // касательная луча параллельна исходному единичному направлению v0.
+  let pca = p0 - v0 * dot(p0, v0);
+  let tang = normalize(vec3f(-pca.z, 0.00001, pca.x));
+  let beta = 0.43;
   let gam = inverseSqrt(1.0 - beta * beta);
-  let dop = 1.0 / (gam * (1.0 + dot(tang, vca) * beta));
+  let dop = 1.0 / (gam * (1.0 + dot(tang, v0) * beta));
   let freq = clamp(dop * 0.86, 0.38, 2.3);
   let tc = 1.10 * tp * pow(freq, 0.72) * (1.0 + 0.05 * q);
   let col0 = diskPalette(tc);
@@ -195,13 +202,12 @@ fn photonRing(p0: vec3f, v0: vec3f, h2: f32, spin: f32, bright: f32,
   let hotK = tp * (1.0 + 0.15 * q);
   let dk = clamp(dust, 0.2, 2.0);
   let ringK = 0.26 + 0.10 * dk;
-  let emis = 0.46 * bright * intenK * hotK * pow(freq, 1.85) * ringK;
+  let emis = 0.67 * bright * intenK * hotK * pow(freq, 1.45) * ringK;
   var shape = core * 1.30 + halo * 0.14 + sub * 0.34;
   if (hi) {
     // ПК: второе субкольцо (n = 2) и лёгкая азимутальная неоднородность —
     // кольцо тоньше и чётче, с горячими сгустками на приближающейся стороне.
-    let dsub2 = (b - bc - 0.185) / (w * 0.40);
-    let sub2 = exp(-dsub2 * dsub2);
+    let sub2 = rings.w;
     let ang = atan2(pca.z, pca.x);
     let hot = 1.0 + 0.11 * sin(ang * 2.0 + 0.6) + 0.05 * sin(ang * 5.0 - 1.1);
     shape = (core * 1.42 + halo * 0.13 + sub * 0.36 + sub2 * 0.17) * hot;
@@ -396,11 +402,16 @@ struct DiskFast {
 fn diskLayer(rx: f32, rz: f32, rho: f32, time: f32, oct: i32, detail: f32) -> DiskLayer {
   let cph = rx / rho;
   let sph = rz / rho;
-  let n1 = fbm(vec3f(rx * 0.70, rho * 0.50, rz * 0.70) + vec3f(1.7, 3.1, 0.4) + vec3f(time * 0.030, time * 0.018, -time * 0.036), oct);
-  let n2 = fbm(vec3f(cph * 1.65 + 2.3, rho * 3.05 + (n1 - 0.5) * 1.7, sph * 1.65 - 1.1) + vec3f(time * 0.041, time * 0.023, -time * 0.035), max(oct - 1, 1));
+  // Меньше октав на телефоне сдвигают среднюю плотность вниз. Компенсируем
+  // недостающий фон, чтобы между полосами не возникали ровные чёрные щели.
+  let n1 = fbm(vec3f(rx * 0.70, rho * 0.50, rz * 0.70) + vec3f(1.7, 3.1, 0.4) + vec3f(time * 0.030, time * 0.018, -time * 0.036), oct)
+         + select(0.0, 0.10, oct == 2);
+  let n2 = fbm(vec3f(cph * 2.65 + 2.3, rho * 3.15 + (n1 - 0.5) * 2.6, sph * 2.65 - 1.1) + vec3f(time * 0.041, time * 0.023, -time * 0.035), max(oct - 1, 1))
+         + select(0.0, select(0.10, 0.22, oct == 2), oct <= 3);
   let lane = smoothstep(0.36, 0.68, n2);
   let turb = smoothstep(0.22, 0.80, n1);
-  let ringPh = rho * 9.2 + (n1 - 0.5) * 4.4 + 1.1 * sin(cph * 2.0 + sph * 2.0 + rho * 3.1);
+  let ringPh = rho * 9.2 + (n1 - 0.5) * 7.8 + (n2 - 0.5) * 2.2
+             + 0.85 * sin(cph * 3.0 + sph * 2.0 + rho * 3.1);
   let rings = 0.5 + 0.5 * sin(ringPh);
   let ringHi = smoothstep(0.58, 0.96, rings);
   let ringLo = 1.0 - smoothstep(0.04, 0.42, rings);
@@ -420,7 +431,7 @@ fn diskLayer(rx: f32, rz: f32, rho: f32, time: f32, oct: i32, detail: f32) -> Di
 fn diskFast(rx: f32, rz: f32, rho: f32, n1: f32, n2: f32, time: f32, detail: f32) -> DiskFast {
   let cph = rx / rho;
   let sph = rz / rho;
-  let fib = vnoise(vec3f(cph * 5.2 + (n2 - 0.5) * 2.2, rho * 7.8 + (n1 - 0.5) * 1.8, sph * 5.2 + 0.9) + vec3f(0.0, time * 0.012, 0.0));
+  let fib = vnoise(vec3f(cph * 6.4 + (n2 - 0.5) * 2.2, rho * 9.6 + (n1 - 0.5) * 2.5, sph * 6.4 + 0.9) + vec3f(0.0, time * 0.012, 0.0));
   let fiber = smoothstep(0.54, 0.86, fib);
   let grain = vnoise(vec3f(rx * 4.3, rho * 6.1, rz * 4.3) + vec3f(0.0, time * 0.015, 0.0));
   var fiber2 = 0.0;
@@ -515,7 +526,7 @@ fn diskSample(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter
   let grain = wFA * fa.grain + wFB * fb.grain;
   let knotS = wFA * fa.knot + wFB * fb.knot;
 
-  var tex = 0.27 + 0.62 * lane + 0.56 * (turb - 0.5) + 0.24 * ringHi - 0.14 * ringLo + 0.26 * fiber;
+  var tex = 0.25 + 0.58 * lane + 0.62 * (turb - 0.5) + 0.16 * ringHi - 0.09 * ringLo + 0.36 * fiber;
   var fiber2 = 0.0;
   var spArm = 0.0;
   if (detail > 0.5) {
@@ -523,7 +534,10 @@ fn diskSample(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter
     spArm = wSA * la.spArm + wSB * lb.spArm;
     tex = tex * (0.90 + 0.16 * spArm + 0.22 * fiber2) + 0.12 * spArm + 0.16 * fiber2;
   }
-  tex = max(tex, 0.04) * (0.85 + 0.28 * grain);
+  // Тонкие полосы на ребре диска и вдалеке могут быть уже пикселя.
+  // Ослабляем их контраст, оставляя крупные вихри при любом масштабе.
+  let soften = smoothstep(0.065, 0.36, G.camFwd.w / max(abs(rayDir.y), 0.065));
+  tex = mix(max(tex, 0.04) * (0.74 + 0.49 * grain), 0.32 + 0.65 * turb, soften * 0.75);
 
   // Оптическая толщина: плотнее внутри, прозрачнее в зазорах и у края.
   let dk = clamp(dust, 0.2, 2.0);
@@ -534,7 +548,7 @@ fn diskSample(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter
   let alphaE = 1.0 - exp(-tau);
   if (alphaE < 0.003) { return vec4f(0.0); }
   // Тёмные пылевые прожилки вдоль колец: поглощают свет, не добавляя свечения.
-  let vein = smoothstep(0.42, 0.90, ringLo) * (0.40 + 0.60 * (1.0 - smoothstep(0.28, 0.64, lane))) * (0.60 + 0.40 * (1.0 - fiber));
+  let vein = (1.0 - 0.83 * soften) * smoothstep(0.42, 0.90, ringLo) * (0.40 + 0.60 * (1.0 - smoothstep(0.28, 0.64, lane))) * (0.60 + 0.40 * (1.0 - fiber));
   let tauD = 1.15 * (0.55 + 0.45 * dk) * vein * radial * (1.0 - 0.45 * rn);
   let alpha = 1.0 - exp(-(tau + tauD));
 
@@ -557,7 +571,8 @@ fn diskSample(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter
   let clumpSeed = 0.55 * turb + 0.32 * lane + 0.20 * fiber + 0.10 * ringHi;
   let clump = smoothstep(0.50, 0.82, clumpSeed) * (0.35 + 0.65 * smoothstep(0.02, 0.30, rn)) * (1.0 - smoothstep(0.55, 0.95, rn)) * (1.0 - 0.75 * vein);
   tc = tc * (1.0 - 0.09 * vein) + 0.08 * clump;
-  emisMod = emisMod * (1.0 - 0.34 * vein) + 0.28 * clump;
+  // Неоднородность яркости связана с вращением уже рассчитанных волокон.
+  emisMod = emisMod * (0.66 + 0.47 * grain + 0.18 * fiber - 0.29 * vein) + 0.26 * clump;
   // Квазар: внутренний край диска горячее и синее.
   tc += 0.16 * q * (1.0 - smoothstep(1.0, 2.4, x));
   let col0 = diskPalette(tc);
@@ -567,8 +582,9 @@ fn diskSample(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter
   let ik = (x - 1.08) / 0.13;
   let isco = 1.0 + 0.46 * exp(-ik * ik);
   let radE = tn * tn * sqrt(tn) + 0.14 * tn;
-  let emis = 0.40 * bright * intenK * hotK * radE * pow(freq, 1.55) * (isco + 0.60 * knots) * emisMod;
-  return vec4f(col * emis * alphaE, alpha);
+  let emis = 0.37 * bright * intenK * hotK * radE * pow(freq, 1.32) * (isco + 0.60 * knots)
+             * mix(emisMod, 0.80 + 0.46 * turb, 0.65 * soften);
+  return vec4f(col * (emis * alphaE / (1.0 + 0.34 * max(0.0, emis - 0.55))), alpha);
 }
 
 // Плотность мягкой атмосферы над диском для одного поколения турбулентности.
@@ -580,7 +596,7 @@ fn diskGlowDens(p: vec3f, rho: f32, ang: f32, time: f32, hot: f32, detail: f32) 
   let cph = rx / rho;
   let sph = rz / rho;
   let nz = vnoise(vec3f(rx * 0.95, rho * 1.35 + time * 0.02, rz * 0.95));
-  let band = 0.55 + 0.45 * sin(rho * 5.2 + 2.2 * cph + 1.8 * sph + 2.4 * nz);
+  let band = 0.55 + 0.45 * sin(rho * 5.2 + 2.2 * cph + 1.8 * sph + 4.1 * nz);
   var dens = smoothstep(0.15, 0.85, band) * (0.45 + 0.55 * nz) * (0.84 + 0.16 * sin(rho * 8.3 + 2.0 * sph - 1.4 * cph + 3.0 * nz));
   // Мягкие вихревые слои: широкие закрученные волны плотности в атмосфере.
   let swirl = 0.5 + 0.5 * sin(rho * 2.7 - 1.5 * cph + 2.1 * sph + 1.8 * nz + 0.9 * sin(rho * 1.6 + 2.0 * cph));
@@ -635,7 +651,7 @@ fn diskGlow(p: vec3f, rho: f32, rayDir: vec3f, time: f32, spin: f32, diskOuter: 
   let intenK = 0.66 + 0.28 * fill + 0.07 * q;
   let hotK = tp * (1.0 + 0.15 * q);
   let radE = tn * tn * sqrt(tn) + 0.14 * tn;
-  let emis = 0.38 * bright * intenK * hotK * radE * pow(freq, 1.55);
+  let emis = 0.27 * bright * intenK * hotK * radE * pow(freq, 1.24);
   let dk = clamp(dust, 0.2, 2.0);
   var glowK = 0.34 + 0.12 * dk;
   if (detail > 0.5) {
@@ -684,7 +700,7 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
 
   // SKY общий для сцены (COMMON) и запекания кубокарты (BAKE).
   const SKY = SKY_A + SKY_B;
-  const COMMON = COMMON_HEAD + SKY + COMMON_A + COMMON_B;
+  const COMMON = COMMON_HEAD + NOISE + SKY + COMMON_A + COMMON_B;
 
   const VS = String.raw`
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> VOut {
@@ -716,8 +732,8 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
   let diskOuter = G.p0.w;
   let dBright = G.p1.x;
   let fill = G.p1.z;
-  let quasar = G.p1.w;
-  let explosion = G.p2.y;
+  let quasar = select(0.0, G.p1.w, TRANSIENTS);
+  let explosion = select(0.0, G.p2.y, TRANSIENTS);
   let dust = G.p2.z;
   let steps = i32(clamp(G.p3.x, 16.0, 320.0));
   let oct = i32(clamp(G.p3.y, 1.0, 6.0));
@@ -757,7 +773,7 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
     }
 
     // Тонкий диск: аналитическое пересечение плоскости y = 0 на этом шаге.
-    if (v.y * v.y > 1e-10) {
+    if (abs(p.y) <= abs(v.y) * dl && v.y * v.y > 1e-10) {
       let tc = -p.y / v.y;
       if (tc >= 0.0 && tc <= dl) {
         let pc = p + v * tc;
@@ -813,7 +829,7 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
     col += skyCol * trans;
   }
   if (trans > 0.003) {
-    col += photonRing(G.camPos.xyz, rd, h2, spin, dBright, fill, quasar, dust, detail) * trans;
+    col += photonRing(G.camPos.xyz, rd, h2, spin, dBright, fill, quasar, dust, detail) * (trans * trans);
   }
   return vec4f(max(col, vec3f(0.0)), 1.0);
 }
@@ -855,10 +871,9 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
 
 @fragment fn fs(input: VOut) -> @location(0) vec4f {
   let aspect = G.camRight.w;
-  let res = vec2f(G.p5.y, G.p5.z);
   let time = G.p0.x;
-  let flash = clamp(G.p2.x, 0.0, 1.0);
-  let explosion = clamp(G.p2.y, 0.0, 1.0);
+  let flash = select(0.0, clamp(G.p2.x, 0.0, 1.0), TRANSIENTS);
+  let explosion = select(0.0, clamp(G.p2.y, 0.0, 1.0), TRANSIENTS);
   let exposure = G.p2.w;
   let bloomStrength = G.p3.z;
   let grain = G.p3.w;
@@ -867,37 +882,32 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
   let cc = uv - 0.5;
   let ca = vec2f(cc.x * aspect, cc.y);
   let r = length(ca);
-  let ringR = 0.06 + explosion * 0.95;
-  let rd = (r - ringR) / 0.055;
-  let ring = exp(-rd * rd) * (1.0 - smoothstep(0.68, 1.0, explosion));
-  let pulse = smoothstep(0.0, 0.06, explosion) * (1.0 - smoothstep(0.15, 0.85, explosion)) * (1.0 - smoothstep(0.15, 0.95, r));
-  let dirC = normalize(ca + vec2f(0.00001, 0.0));
-  let wob = dirC * (ring * 0.015 + pulse * 0.006);
-  uv += vec2f(wob.x / aspect, wob.y);
-  let cc2 = uv - 0.5;
-  let chroma = 0.0012 + 0.0048 * (flash + 0.45 * explosion * (1.0 - smoothstep(0.0, 1.0, explosion)));
-  let uvR = 0.5 + cc2 * (1.0 + chroma);
-  let uvB = 0.5 + cc2 * (1.0 - chroma * 0.9);
   let lo = vec2f(0.001);
   let hi = vec2f(0.999);
-  let colR = textureSampleLevel(sceneTex, samp, clamp(uvR, lo, hi), 0.0).r;
-  let colG = textureSampleLevel(sceneTex, samp, clamp(uv, lo, hi), 0.0).g;
-  let colB = textureSampleLevel(sceneTex, samp, clamp(uvB, lo, hi), 0.0).b;
-  var col = vec3f(colR, colG, colB);
-
-  let bloom = textureSampleLevel(bloomTex, samp, clamp(uv, lo, hi), 0.0).rgb;
-  var streak = vec3f(0.0);
-  var wsum = 0.0;
-  for (var i = 1; i <= 5; i = i + 1) {
-    let fi = f32(i);
-    let off = fi * 0.018;
-    let w = exp(-fi * 0.55);
-    let s1 = textureSampleLevel(bloomTex, samp, clamp(uv + vec2f(off, 0.0), lo, hi), 0.0).rgb;
-    let s2 = textureSampleLevel(bloomTex, samp, clamp(uv - vec2f(off, 0.0), lo, hi), 0.0).rgb;
-    streak += (s1 + s2) * w;
-    wsum += 2.0 * w;
+  // При нулевой фазе взрыва луч попадает ровно в рассчитанную точку сцены.
+  if (explosion > 0.0) {
+    let rd = (r - (0.06 + explosion * 0.95)) / 0.055;
+    let ring = exp(-rd * rd) * (1.0 - smoothstep(0.68, 1.0, explosion));
+    let onset = smoothstep(0.0, 0.06, explosion);
+    let pulse = (1.0 - smoothstep(0.15, 0.85, explosion)) * (1.0 - smoothstep(0.15, 0.95, r));
+    uv += cc * (onset * (ring * 0.015 + pulse * 0.006) / max(r, 0.00001));
   }
-  streak = streak / wsum;
+  var col = textureSampleLevel(sceneTex, samp, uv, 0.0).rgb;
+  if (flash > 0.0 || explosion > 0.0) {
+    let chroma = 0.0048 * (flash + 0.45 * explosion * (1.0 - smoothstep(0.0, 1.0, explosion)));
+    let shift = (uv - 0.5) * chroma;
+    col.r = textureSampleLevel(sceneTex, samp, clamp(uv + shift, lo, hi), 0.0).r;
+    col.b = textureSampleLevel(sceneTex, samp, clamp(uv - shift * 0.9, lo, hi), 0.0).b;
+  }
+
+  let bloom = textureSampleLevel(bloomTex, samp, uv, 0.0).rgb;
+  // Две симметричные пары по уже размытой текстуре вместо пяти пар на пиксель.
+  let near = vec2f(0.024, 0.0);
+  let far = vec2f(0.064, 0.0);
+  let streak = 0.37 * (textureSampleLevel(bloomTex, samp, uv + near, 0.0).rgb +
+                       textureSampleLevel(bloomTex, samp, uv - near, 0.0).rgb)
+             + 0.13 * (textureSampleLevel(bloomTex, samp, uv + far, 0.0).rgb +
+                       textureSampleLevel(bloomTex, samp, uv - far, 0.0).rgb);
   let anam = mix(0.16, 0.55, explosion);
   col += bloom * bloomStrength + streak * vec3f(0.55, 0.72, 1.0) * bloomStrength * anam;
   col *= exposure * (1.0 + flash * 0.55);
@@ -905,8 +915,7 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
   col = aces(col);
   col = pow(max(col, vec3f(0.0)), vec3f(1.0 / 2.2));
 
-  let vd = length(vec2f(cc.x * aspect, cc.y));
-  let vig = 1.0 - smoothstep(0.38, 1.08, vd);
+  let vig = 1.0 - smoothstep(0.38, 1.08, r);
   col *= mix(0.66, 1.0, vig);
 
   // Устойчивый хеш зерна: sin-хеш при больших time терял точность на GPU
@@ -978,12 +987,17 @@ struct MipOut {
 }
 `;
 
+  // Постоянная известна при компиляции. Автономный рендерер сохраняет все эффекты.
+  function effects(enabled) {
+    return 'const TRANSIENTS = ' + (enabled !== false) + ';\n';
+  }
+
   window.BHWgsl = {
     sky: SKY,
-    scene: function () { return COMMON + VS + SCENE; },
-    bright: function () { return COMMON + VS + BRIGHT; },
-    blur: function () { return COMMON + VS + BLUR; },
-    composite: function () { return COMMON + VS + COMPOSITE; },
+    scene: function (enabled) { return effects(enabled) + COMMON + VS + SCENE; },
+    bright: function () { return COMMON_HEAD + VS + BRIGHT; },
+    blur: function () { return COMMON_HEAD + VS + BLUR; },
+    composite: function (enabled) { return effects(enabled) + COMMON_HEAD + COLOR + VS + COMPOSITE; },
     bake: function () { return BAKE; },
     mip: function () { return MIP; }
   };

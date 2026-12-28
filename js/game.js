@@ -320,13 +320,11 @@
   }
 
   // ---- Динамическое разрешение (render scale) ----
-  // Пока частота стабильна (>= 95% цели), рендер идёт в полном качестве.
-  // При устойчивой просадке ниже 85% цели (~1 с) внутреннее разрешение
-  // ступенчато снижается 1.0 → 0.9 → 0.8 → 0.7; после ~4.5 с стабильной
-  // работы возвращается к 1.0. В паузе, настройках, карте и варпе — всегда 1.0.
+  // Лимит кадров не задаёт частоту экрана. На ПК и при лимите 60 снижаем
+  // разрешение только при устойчивых 30 к/с и ниже. Для штатных 30 на
+  // телефоне оставляем запас на дрожание интервалов между кадрами.
   const DYN_SCALES = [1, 0.9, 0.8, 0.7];
   const DYN_WINDOW = 0.5;
-  const DYN_DOWN_RATIO = 0.85, DYN_UP_RATIO = 0.95;
   const DYN_DOWN_WINDOWS = 2, DYN_UP_WINDOWS = 9;
   function resetDynWindow() {
     state.dynFrames = 0;
@@ -353,15 +351,16 @@
     if (state.renderer) resizeAll();
   }
   function updateDynamicResolution(raw) {
-    if (!(raw > 0.0005) || raw > 0.25) { resetDynWindow(); return; }
+    if (!(raw > 0.0005)) { resetDynWindow(); return; }
     state.dynFrames++;
-    state.dynTime += raw;
+    state.dynTime += Math.min(raw, 0.25);
     if (state.dynTime < DYN_WINDOW) return;
     const got = state.dynFrames / state.dynTime;
     state.dynFrames = 0;
     state.dynTime = 0;
-    const cap = state.fpsCap;
-    if (got < cap * DYN_DOWN_RATIO) {
+    const limited = state.fpsCap <= 30;
+    // Допуск 0,05 к/с покрывает округление меток времени rAF на границе 30.
+    if (limited ? got < 28.5 : got <= 30.05) {
       state.dynGood = 0;
       state.dynLow++;
       if (state.dynLow >= DYN_DOWN_WINDOWS) {
@@ -371,11 +370,12 @@
       return;
     }
     state.dynLow = 0;
-    if (got >= cap * DYN_UP_RATIO) {
+    // Сначала накопить запас на более дорогой кадр, потом подняться на одну ступень.
+    if (state.dynScaleIdx > 0 && got >= (limited ? 29.5 : 40)) {
       state.dynGood++;
       if (state.dynGood >= DYN_UP_WINDOWS) {
         state.dynGood = 0;
-        if (state.dynScaleIdx > 0) setDynamicScaleLevel(0);
+        setDynamicScaleLevel(state.dynScaleIdx - 1);
       }
     } else {
       state.dynGood = 0;
@@ -504,6 +504,8 @@
     if (!forceWebgl) {
       try {
         const r = await window.BHWebGPU.create(renderCanvas, {
+          // В текущей сцене нет вспышек и джетов. Убираем их ветви из цикла луча.
+          transients: false,
           onLost: function (reason) { handleLost(r, 'webgpu', reason); }
         });
         if (token !== state.token) { try { r.dispose(); } catch (e) {} return false; }
@@ -517,6 +519,7 @@
     if (!state.renderer) {
       try {
         const r = await window.BHWebGL.create(renderCanvas, {
+          transients: false,
           onLost: function (reason) { handleLost(r, 'webgl', reason); }
         });
         if (token !== state.token) { try { r.dispose(); } catch (e) {} return false; }
