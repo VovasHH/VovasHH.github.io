@@ -23,7 +23,7 @@
   }
   const UNIFORMS = [
     'uPixelSpan', 'uCamPos', 'uCamRight', 'uCamUp', 'uCamFwd', 'uTanH', 'uAspect',
-    'uTime', 'uMass', 'uSpin', 'uDiskOuter', 'uDBright', 'uFill', 'uQuasar', 'uAux',
+    'uTime', 'uSpin', 'uDiskOuter', 'uDBright', 'uFill', 'uQuasar', 'uAux',
     'uFlash', 'uExplosion', 'uDust', 'uExposure', 'uGrain', 'uSeed', 'uSteps', 'uOctaves', 'uDetail', 'uSkyOn'
   ];
   // Порядок граней кубокарты для шейдера запекания: +X, -X, +Y, -Y, +Z, -Z.
@@ -236,27 +236,30 @@
       if (disposed || !f) return;
       ensureSky();
       const cam = f.camera;
+      // Трассировка и движение диска используют Rs = 1. Переводим только
+      // длины, сохраняя мировую камеру, направления лучей и ход времени.
+      const invRs = 1 / f.mass;
+      const outerRs = f.diskOuter * invRs;
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
 
       gl.useProgram(sceneProg);
-      gl.uniform1f(U.uPixelSpan, 2 * cam.tanHalfFov * Math.hypot(...cam.pos) / ch);
-      if (U.uCamPos) gl.uniform3f(U.uCamPos, cam.pos[0], cam.pos[1], cam.pos[2]);
+      gl.uniform1f(U.uPixelSpan, 2 * cam.tanHalfFov * Math.hypot(...cam.pos) * invRs / ch);
+      if (U.uCamPos) gl.uniform3f(U.uCamPos, cam.pos[0] * invRs, cam.pos[1] * invRs, cam.pos[2] * invRs);
       if (U.uCamRight) gl.uniform3f(U.uCamRight, cam.right[0], cam.right[1], cam.right[2]);
       if (U.uCamUp) gl.uniform3f(U.uCamUp, cam.up[0], cam.up[1], cam.up[2]);
       if (U.uCamFwd) gl.uniform3f(U.uCamFwd, cam.fwd[0], cam.fwd[1], cam.fwd[2]);
       if (U.uTanH) gl.uniform1f(U.uTanH, cam.tanHalfFov);
       if (U.uAspect) gl.uniform1f(U.uAspect, cam.aspect);
       if (U.uTime) gl.uniform1f(U.uTime, f.time);
-      if (U.uMass) gl.uniform1f(U.uMass, f.mass);
       if (U.uSpin) gl.uniform1f(U.uSpin, f.spin);
-      if (U.uDiskOuter) gl.uniform1f(U.uDiskOuter, f.diskOuter);
+      if (U.uDiskOuter) gl.uniform1f(U.uDiskOuter, outerRs);
       if (U.uDBright) gl.uniform1f(U.uDBright, f.diskBright);
       if (U.uFill) gl.uniform1f(U.uFill, f.fill);
       if (U.uQuasar) gl.uniform1f(U.uQuasar, f.quasar);
       const tp = Math.pow(Math.min(Math.max(f.diskTemp, 0.4), 2.0), 0.60);
       const rin = Math.max(2.8 - 1.1 * f.spin, 1.8);
-      const omRef = 0.35355339 * (1.0 + 0.35 * f.spin) * (Math.pow(rin, -1.5) + Math.pow(f.diskOuter, -1.5));
+      const omRef = 0.35355339 * (1.0 + 0.35 * f.spin) * (Math.pow(rin, -1.5) + Math.pow(outerRs, -1.5));
       const gTurns = omRef * f.time;
       const TAU = 6.283185307;
       if (U.uAux) gl.uniform4f(U.uAux, tp, rin, omRef, gTurns - TAU * Math.floor(gTurns / TAU));

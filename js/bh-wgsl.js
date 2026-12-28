@@ -12,7 +12,7 @@ struct Globals {
   camRight: vec4f, // xyz, aspect
   camUp: vec4f,    // xyz, w = skyOn (1 — запечённая кубокарта, 0 — аналитика)
   camFwd: vec4f,   // xyz, ширина пикселя в плоскости центра ЧД
-  p0: vec4f,       // time, mass, spin, diskOuter
+  p0: vec4f,       // time, mass, spin, diskOuter (в радиусах Шварцшильда, как camPos.xyz)
   p1: vec4f,       // diskBrightness, diskTemperature, fill, quasar
   p2: vec4f,       // flash, explosion, dustDensity, exposure
   p3: vec4f,       // maxSteps, octaves, bloomStrength, grain
@@ -745,7 +745,12 @@ fn jetSample(p: vec3f, rho: f32, time: f32, q: f32) -> vec3f {
   let shockR = 2.0 + explosion * 26.0;
 
   for (var i = 0; i < 320; i = i + 1) {
-    if (i >= steps) { break; }
+    if (i >= steps) {
+      // Вдали на лёгком профиле луч может не успеть дойти до горизонта.
+      // Для входящих лучей внутри b² < (3√3/2)² сохраняем свет диска без неба.
+      captured = h2 < 6.75 && dot(p, v) < 0.0;
+      break;
+    }
     let r2 = dot(p, p);
     let invR = inverseSqrt(r2);
     let r = r2 * invR;

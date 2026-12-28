@@ -246,8 +246,10 @@
 
                 <div class="bh-sliders">
                   <label class="bh-slider" for="bh-set-mass">
-                    <span class="bh-slider-top"><span>Масса чёрной дыры</span><output id="bh-val-mass" for="bh-set-mass">1.00×</output></span>
-                    <input type="range" id="bh-set-mass" data-setting="mass" min="0.6" max="1.8" step="0.01" value="1">
+                    <span class="bh-slider-top"><span id="bh-mass-title">Масса чёрной дыры</span><output id="bh-val-mass" for="bh-set-mass">1.00×</output></span>
+                    <input type="range" id="bh-set-mass" data-setting="mass" min="0.6" max="1.8" step="0.01" value="1"
+                           aria-labelledby="bh-mass-title" aria-describedby="bh-mass-note">
+                    <span class="bh-setting-note" id="bh-mass-note">Чем больше масса, тем крупнее тень и диск и тем сильнее искривляется свет звёзд.</span>
                   </label>
                   <label class="bh-slider" for="bh-set-spin">
                     <span class="bh-slider-top"><span>Спин (вращение)</span><output id="bh-val-spin" for="bh-set-spin">0.35</output></span>

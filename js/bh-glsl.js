@@ -209,7 +209,8 @@ in vec2 vUv;
 uniform float uPixelSpan;
 uniform vec3 uCamPos, uCamRight, uCamUp, uCamFwd;
 uniform float uTanH, uAspect;
-uniform float uTime, uMass, uSpin, uDiskOuter, uDBright, uFill;
+// uCamPos, uDiskOuter и uPixelSpan уже в радиусах Шварцшильда.
+uniform float uTime, uSpin, uDiskOuter, uDBright, uFill;
 ${transients ? 'uniform float uQuasar, uFlash, uExplosion;'
             : 'const float uQuasar = 0.0, uFlash = 0.0, uExplosion = 0.0;'}
 uniform vec4 uAux;
@@ -671,7 +672,12 @@ void main() {
   float shockR = 2.0 + uExplosion * 26.0;
 
   for (int i = 0; i < 320; i++) {
-    if (i >= uSteps) break;
+    if (i >= uSteps) {
+      // Вдали на лёгком профиле луч может не успеть дойти до горизонта.
+      // Для входящих лучей внутри b² < (3√3/2)² сохраняем свет диска без неба.
+      captured = h2 < 6.75 && dot(p, v) < 0.0;
+      break;
+    }
     float r2 = dot(p, p);
     float invR = inversesqrt(r2);
     float r = r2 * invR;

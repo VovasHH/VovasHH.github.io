@@ -1608,7 +1608,7 @@
     const shadow = {
       x: dot(toOrigin, right) / (zc * tanH * aspect),
       y: dot(toOrigin, up) / (zc * tanH),
-      r: 2.58 / (zc * tanH)
+      r: window.BHSim.shadowRadius(s.mass, s.spin, zc, tanH)
     };
     let dtSim = 0;
     if (sim.phase === 'idle') dtSim = dt * 0.6;
@@ -1616,10 +1616,10 @@
     dtSim = clamp(dtSim, 0, 0.4);
     // Ближний зум: камера подходит вплотную к диску, гасим экспозицию,
     // чтобы яркая внутренняя часть не выжигала полкадра в белое.
-    const exposure = clamp(dist / CAM_DEFAULT.dist, 0.5, 1);
+    const exposure = clamp(dist / (CAM_DEFAULT.dist * s.mass), 0.5, 1);
     const frame = {
       time: sim.visualTime, dtSim: dtSim, burst: 0,
-      mass: s.mass, spin: s.spin, diskOuter: 9.0 + 2.6 * s.mass,
+      mass: s.mass, spin: s.spin, diskOuter: window.BHSim.DISK_RADIUS * s.mass,
       diskBright: s.brightness, diskTemp: s.temperature,
       fill: 1.0,
       quasar: 0, flash: 0, explosion: 0,

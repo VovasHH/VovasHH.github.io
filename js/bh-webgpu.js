@@ -328,14 +328,18 @@
       if (disposed || !f || !sceneTex || !sceneView) return;
       ensureSky();
       const cam = f.camera;
+      // Трассировка и движение диска используют Rs = 1. Переводим только
+      // длины, сохраняя мировую камеру, направления лучей и ход времени.
+      const invRs = 1 / f.mass;
+      const outerRs = f.diskOuter * invRs;
       const g = globalsData;
-      g[0] = cam.pos[0]; g[1] = cam.pos[1]; g[2] = cam.pos[2]; g[3] = cam.tanHalfFov;
+      g[0] = cam.pos[0] * invRs; g[1] = cam.pos[1] * invRs; g[2] = cam.pos[2] * invRs; g[3] = cam.tanHalfFov;
       g[4] = cam.right[0]; g[5] = cam.right[1]; g[6] = cam.right[2]; g[7] = cam.aspect;
       g[8] = cam.up[0]; g[9] = cam.up[1]; g[10] = cam.up[2]; g[11] = stats.skyOn ? 1 : 0;
       g[12] = cam.fwd[0]; g[13] = cam.fwd[1]; g[14] = cam.fwd[2];
       // Ширина пикселя по прицельному параметру луча у центра кадра.
-      g[15] = 2 * cam.tanHalfFov * Math.hypot(...cam.pos) / sceneH;
-      g[16] = f.time; g[17] = f.mass; g[18] = f.spin; g[19] = f.diskOuter;
+      g[15] = 2 * cam.tanHalfFov * Math.hypot(...cam.pos) * invRs / sceneH;
+      g[16] = f.time; g[17] = f.mass; g[18] = f.spin; g[19] = outerRs;
       g[20] = f.diskBright; g[21] = f.diskTemp; g[22] = f.fill; g[23] = f.quasar;
       g[24] = f.flash; g[25] = f.explosion; g[26] = f.dust; g[27] = f.exposure;
       g[28] = q.steps; g[29] = q.octaves; g[30] = q.bloomStrength; g[31] = q.grain;
@@ -344,7 +348,7 @@
       // aux: температура, внутренний край, опорная угловая скорость и её фаза.
       const tp = Math.pow(Math.min(Math.max(f.diskTemp, 0.4), 2.0), 0.60);
       const rin = Math.max(2.8 - 1.1 * f.spin, 1.8);
-      const omRef = 0.35355339 * (1.0 + 0.35 * f.spin) * (Math.pow(rin, -1.5) + Math.pow(f.diskOuter, -1.5));
+      const omRef = 0.35355339 * (1.0 + 0.35 * f.spin) * (Math.pow(rin, -1.5) + Math.pow(outerRs, -1.5));
       const gTurns = omRef * f.time;
       const TAU = 6.283185307;
       g[40] = tp; g[41] = rin; g[42] = omRef; g[43] = gTurns - TAU * Math.floor(gTurns / TAU);

@@ -6,6 +6,8 @@
   'use strict';
 
   const DEFAULTS = { mass: 1, spin: 0.35, dust: 1, brightness: 1, temperature: 1 };
+  // В мировых координатах радиус Шварцшильда равен множителю массы.
+  const DISK_RADIUS = 11.6; // внешний край в радиусах Шварцшильда
   const LIMITS = {
     mass: [0.6, 1.8], spin: [0, 0.95], dust: [0.2, 2],
     brightness: [0.5, 1.8], temperature: [0.5, 1.8]
@@ -16,6 +18,13 @@
   };
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+
+  // Проекция центра профиля photonRing из WGSL/GLSL. Прицельный параметр
+  // b = dist * sin(угол луча), экранная координата пропорциональна tan(угол).
+  function shadowRadius(mass, spin, dist, tanHalfFov) {
+    const b = (2.602 + 0.018 * spin) * mass;
+    return b / (tanHalfFov * Math.sqrt(Math.max(dist * dist - b * b, 1e-8)));
+  }
 
   function sanitize(s) {
     for (const k in LIMITS) {
@@ -82,5 +91,5 @@
     return sim;
   }
 
-  window.BHSim = { create, DEFAULTS, LIMITS, PRESETS };
+  window.BHSim = { create, DEFAULTS, LIMITS, PRESETS, DISK_RADIUS, shadowRadius };
 })();
